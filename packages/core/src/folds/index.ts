@@ -7,9 +7,10 @@ const rulingIdOf = (pl: PayloadOf<'ruling.recorded'>) =>
   rulingId(pl.itemId as ItemId, pl.observation, pl.contentHash as Hex256, pl.tupleHash as Hex256);
 
 /**
- * Fold reducers: pure `(state, event) => state` for the T1 folds (seat, decision type,
- * item, ruling, verdict). The plane writes these rows in the same transaction as the
- * event; the verifier recomputes them from an export with this same code (check 2).
+ * Fold reducers: pure `(state, event) => state` for the folds (seat, decision type,
+ * item, ruling, verdict, and hold from T2). The plane writes these rows in the same
+ * transaction as the event; the verifier recomputes them from an export with this same
+ * code (check 2).
  * Every row carries the `seq` of the event that last changed it.
  *
  * State is plain JSON (records keyed by id) so two folds can be compared byte for byte
@@ -41,6 +42,8 @@ export interface ItemRow {
   receivedAt: string;
   firstOfKind: boolean;
   personWritten: boolean;
+  /** The pack manifest of the latest observation (T2): rulings must use its decision types. */
+  manifestHash: string;
   /** The seat that first observed the item; its ruling on a content version stands. */
   firstSeatId: string;
   observations: number;
@@ -72,18 +75,31 @@ export interface VerdictRow {
   lastSeq: number;
 }
 
+/** An item held by a seat (T2). Open until a person releases it (`hold.released`, T3). */
+export interface HoldRow {
+  holdId: string;
+  itemId: string;
+  reason: string;
+  raisedBy: string;
+  open: true;
+  raisedSeq: number;
+  lastSeq: number;
+}
+
 export interface FoldState {
   seats: Record<string, SeatRow>;
   decisionTypes: Record<string, DecisionTypeRow>;
   items: Record<string, ItemRow>;
   rulings: Record<string, RulingRow>;
   verdicts: Record<string, VerdictRow>;
+  /** Keyed by item id: at most one hold per item. */
+  holds: Record<string, HoldRow>;
 }
 
-export const FOLD_NAMES = ['seats', 'decisionTypes', 'items', 'rulings', 'verdicts'] as const;
+export const FOLD_NAMES = ['seats', 'decisionTypes', 'items', 'rulings', 'verdicts', 'holds'] as const;
 
 export function emptyState(): FoldState {
-  return { seats: {}, decisionTypes: {}, items: {}, rulings: {}, verdicts: {} };
+  return { seats: {}, decisionTypes: {}, items: {}, rulings: {}, verdicts: {}, holds: {} };
 }
 
 export class FoldError extends Error {
@@ -133,7 +149,7 @@ export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
         return { ...state, items: put(state.items, pl.itemId, {
           itemId: pl.itemId, channel: pl.channel, kind: pl.kind, contentHash: pl.contentHash,
           receivedAt: pl.receivedAt, firstOfKind: pl.firstOfKind, personWritten: pl.personWritten,
-          firstSeatId: pl.seatId, observations: 1, duplicates: 0, firstSeq: seq, lastSeq: seq,
+          manifestHash: pl.manifestHash, firstSeatId: pl.seatId, observations: 1, duplicates: 0, firstSeq: seq, lastSeq: seq,
         }) };
       }
       if (row.channel !== pl.channel || row.kind !== pl.kind) {
@@ -141,7 +157,7 @@ export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
       }
       if (row.contentHash === pl.contentHash) throw new FoldError(seq, `item ${pl.itemId} re-observed with unchanged content`);
       return { ...state, items: put(state.items, pl.itemId, {
-        ...row, contentHash: pl.contentHash, receivedAt: pl.receivedAt,
+        ...row, contentHash: pl.contentHash, receivedAt: pl.receivedAt, manifestHash: pl.manifestHash,
         observations: row.observations + 1, lastSeq: seq,
       }) };
     }
@@ -179,6 +195,15 @@ export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
       if (state.verdicts[pl.rulingId]) throw new FoldError(seq, `verdict on ruling ${pl.rulingId} already issued`);
       return { ...state, verdicts: put(state.verdicts, pl.rulingId, {
         rulingId: pl.rulingId, verdict: pl.verdict, reason: pl.reason, showsRuling: pl.showsRuling, lastSeq: seq,
+      }) };
+    }
+    case 'hold.raised': {
+      const pl = valid.payload as PayloadOf<'hold.raised'>;
+      if (!state.items[pl.itemId]) throw new FoldError(seq, `hold on unknown item ${pl.itemId}`);
+      if (state.holds[pl.itemId]) throw new FoldError(seq, `item ${pl.itemId} is already held`);
+      if (pl.raisedBy !== valid.actor_id) throw new FoldError(seq, `hold raised by ${pl.raisedBy} but written by ${valid.actor_id}`);
+      return { ...state, holds: put(state.holds, pl.itemId, {
+        holdId: pl.holdId, itemId: pl.itemId, reason: pl.reason, raisedBy: pl.raisedBy, open: true, raisedSeq: seq, lastSeq: seq,
       }) };
     }
     default:
@@ -220,5 +245,6 @@ function viewOf(state: FoldState, ev: ChainedEvent): FoldState {
     items: pick(state.items, p['itemId']),
     rulings: pick(state.rulings, p['rulingId']),
     verdicts: pick(state.verdicts, p['rulingId']),
+    holds: pick(state.holds, p['itemId']),
   };
 }

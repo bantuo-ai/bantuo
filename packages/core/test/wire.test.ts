@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { CAPS, ItemDigest, ItemsPost, Ruling, RulingsPost, Tuple, tupleHash } from '../src/wire.ts';
 import { decisionTypeId, parseDecisionType, rulingId } from '../src/ids.ts';
-import { CONTENT_1, CONTENT_2, ITEM, TUPLE, TUPLE_HASH } from './fixtures.ts';
+import { CONTENT_1, CONTENT_2, ITEM, MANIFEST_HASH, TUPLE, TUPLE_HASH } from './fixtures.ts';
 
 const span = (n: number) => ({ text: 'x'.repeat(n), start: 0, end: n });
 
 function digest(over: Record<string, unknown> = {}) {
   return {
-    channel: 'linkedin', kind: 'invite', externalRef: 'urn:li:invitation:7001',
+    channel: 'linkedin', kind: 'invite', manifestHash: MANIFEST_HASH, externalRef: 'urn:li:invitation:7001',
     deepLink: 'https://www.linkedin.com/mynetwork/invitation-manager/',
     contentHash: CONTENT_1, party: {}, receivedAt: '2026-12-01T08:55:00Z',
     triggerHits: [], firstOfKind: false, personWritten: false, spans: [span(10)], ...over,

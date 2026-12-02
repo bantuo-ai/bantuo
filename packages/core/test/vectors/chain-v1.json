@@ -3,7 +3,7 @@
   "chainVersion": 1,
   "personId": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
   "genesis": "db18b7b9dc54d8d37bf802baa53b9abdb221f320849fc5a2b1b038107baff368",
-  "head": "642f43797641aa22086d65afe65ea2286df7d31e2599f8c7ad9393353a524b4b",
+  "head": "c1a193126d59a7733a16ecc5ee57a89b703f3a2e42a7f3ae26e6af2fcfdae628",
   "events": [
     {
       "canonical": "{\"actor_id\":\"plane:exchange\",\"actor_kind\":\"plane\",\"at\":\"2026-12-01T09:00:00.000001Z\",\"content_hash\":null,\"idempotency_key\":\"seat:jti-0001\",\"payload\":{\"expiresAt\":\"2027-03-01T09:00:00Z\",\"scopes\":[\"items:write\",\"rulings:write\"],\"seatId\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"seat.created\"}",
@@ -44,7 +44,7 @@
       "hash": "eaaa0933ff1d014b10119b261759d6690176bcb4dd5b26d0818059685906a6c8"
     },
     {
-      "canonical": "{\"actor_id\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"actor_kind\":\"seat\",\"at\":\"2026-12-01T09:01:00.5Z\",\"content_hash\":\"549d3caca3a1e2ecb2151a558926772107139c9aef662f5587a06c487131e22d\",\"idempotency_key\":\"item:linkedin:711413e87b35edca754ade47bb333743aff2252a9ef1b8bd8ffe7ff7e0a540f3\",\"payload\":{\"channel\":\"linkedin\",\"contentHash\":\"af51277fa2b3b662bd62104a5b0cd50d856abbfebfec9640a71df47ce6244eee\",\"firstOfKind\":false,\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"invite\",\"personWritten\":false,\"receivedAt\":\"2026-12-01T08:55:00Z\",\"seatId\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"spanCount\":1,\"triggerHitCount\":0},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"item.observed\"}",
+      "canonical": "{\"actor_id\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"actor_kind\":\"seat\",\"at\":\"2026-12-01T09:01:00.5Z\",\"content_hash\":\"549d3caca3a1e2ecb2151a558926772107139c9aef662f5587a06c487131e22d\",\"idempotency_key\":\"item:linkedin:711413e87b35edca754ade47bb333743aff2252a9ef1b8bd8ffe7ff7e0a540f3\",\"payload\":{\"channel\":\"linkedin\",\"contentHash\":\"af51277fa2b3b662bd62104a5b0cd50d856abbfebfec9640a71df47ce6244eee\",\"firstOfKind\":false,\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"invite\",\"manifestHash\":\"46301467a4e70282dcc74bbfd876283f1df3fd2ccc867e5d46c93f3427837f11\",\"personWritten\":false,\"receivedAt\":\"2026-12-01T08:55:00Z\",\"seatId\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"spanCount\":1,\"triggerHitCount\":0},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"item.observed\"}",
       "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
       "type": "item.observed",
       "actor_kind": "seat",
@@ -61,12 +61,13 @@
         "personWritten": false,
         "triggerHitCount": 0,
         "spanCount": 1,
-        "seatId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+        "seatId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "manifestHash": "46301467a4e70282dcc74bbfd876283f1df3fd2ccc867e5d46c93f3427837f11"
       },
       "content_hash": "549d3caca3a1e2ecb2151a558926772107139c9aef662f5587a06c487131e22d",
       "seq": 30,
       "prev_hash": "eaaa0933ff1d014b10119b261759d6690176bcb4dd5b26d0818059685906a6c8",
-      "hash": "8f7c281e1696b781265129c1a1c36ce4e44eb18d2905746616ccded723987c4d"
+      "hash": "f80a7664d16f02a011e6b058f83538cb3cf08df2c0f83f36b09721753fbb8098"
     },
     {
       "canonical": "{\"actor_id\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"actor_kind\":\"seat\",\"at\":\"2026-12-01T09:01:02Z\",\"content_hash\":\"5af450c579399bfb2c391a02452bd2b41864b3e72db4ba7101920013e4375dcb\",\"idempotency_key\":\"ruling:11111111-2222-4333-8444-555555555555:1:af51277fa2b3b662bd62104a5b0cd50d856abbfebfec9640a71df47ce6244eee:7981bc6f11e1cf2888afa461d556a133346ac1d0acd17b0c76b3aa3d22adee12\",\"payload\":{\"answer\":\"settle\",\"basisKind\":\"quote\",\"confidence\":0.92,\"contentHash\":\"af51277fa2b3b662bd62104a5b0cd50d856abbfebfec9640a71df47ce6244eee\",\"decisionType\":\"linkedin.invite.ignore\",\"edgeChecks\":[],\"hasDraft\":false,\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"observation\":1,\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\",\"seatId\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"tupleHash\":\"7981bc6f11e1cf2888afa461d556a133346ac1d0acd17b0c76b3aa3d22adee12\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"ruling.recorded\"}",
@@ -92,8 +93,8 @@
       },
       "content_hash": "5af450c579399bfb2c391a02452bd2b41864b3e72db4ba7101920013e4375dcb",
       "seq": 40,
-      "prev_hash": "8f7c281e1696b781265129c1a1c36ce4e44eb18d2905746616ccded723987c4d",
-      "hash": "8ed0e5bdef290787aca83cc78ef08dbb6c39a9f717cfa69f0477f75848e3440c"
+      "prev_hash": "f80a7664d16f02a011e6b058f83538cb3cf08df2c0f83f36b09721753fbb8098",
+      "hash": "831aa2d6dd4e5a20a31cd660912654743f071adf443d14efcb92a951c9b2d05d"
     },
     {
       "canonical": "{\"actor_id\":\"plane:verdicts\",\"actor_kind\":\"plane\",\"at\":\"2026-12-01T09:01:02Z\",\"content_hash\":null,\"idempotency_key\":\"verdict:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\",\"payload\":{\"reason\":\"shadow\",\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\",\"showsRuling\":false,\"verdict\":\"card\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"verdict.issued\"}",
@@ -111,8 +112,27 @@
       },
       "content_hash": null,
       "seq": 50,
-      "prev_hash": "8ed0e5bdef290787aca83cc78ef08dbb6c39a9f717cfa69f0477f75848e3440c",
-      "hash": "642f43797641aa22086d65afe65ea2286df7d31e2599f8c7ad9393353a524b4b"
+      "prev_hash": "831aa2d6dd4e5a20a31cd660912654743f071adf443d14efcb92a951c9b2d05d",
+      "hash": "2b0951b8a81478765b20cfc3958fd1e965512616dae65cba8c4b12f3cdcc8e56"
+    },
+    {
+      "canonical": "{\"actor_id\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"actor_kind\":\"seat\",\"at\":\"2026-12-02T09:00:00Z\",\"content_hash\":\"e88f0124fa03f52fe38233aabe32312418449f746b93876868f7943e8ba4934f\",\"idempotency_key\":\"hold:11111111-2222-4333-8444-555555555555\",\"payload\":{\"holdId\":\"7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"raisedBy\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"reason\":\"instruction\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"hold.raised\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "type": "hold.raised",
+      "actor_kind": "seat",
+      "actor_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "at": "2026-12-02T09:00:00Z",
+      "idempotency_key": "hold:11111111-2222-4333-8444-555555555555",
+      "payload": {
+        "holdId": "7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "reason": "instruction",
+        "raisedBy": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+      },
+      "content_hash": "e88f0124fa03f52fe38233aabe32312418449f746b93876868f7943e8ba4934f",
+      "seq": 60,
+      "prev_hash": "2b0951b8a81478765b20cfc3958fd1e965512616dae65cba8c4b12f3cdcc8e56",
+      "hash": "c1a193126d59a7733a16ecc5ee57a89b703f3a2e42a7f3ae26e6af2fcfdae628"
     }
   ]
 }

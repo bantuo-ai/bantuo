@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+// A FAKE `claude` binary for the edge's tests. It never starts a model, opens a browser or
+// touches the network. It prints scripted stream-json shaped like `claude -p --output-format
+// stream-json --verbose` (observed on Claude Code 2.1.334), and it derives its init report
+// from the flags it was given the way the real one does, so a missing flag shows up:
+//   - without --tools "" the built-in tools appear;
+//   - without --strict-mcp-config a server from the user's config appears;
+//   - without --safe-mode or --restricted a user-installed plugin appears;
+//   - --safe-mode drops the servers --mcp-config names (observed 12/2 with the real binary);
+//   - --disallowedTools removes tools; --chrome adds the browser server; --mcp-config adds its servers;
+//   - --json-schema adds the StructuredOutput tool;
+//   - --permission-prompt-tool mcp__<server>__<tool>: that tool is hidden from the init's
+//     tools (observed 12/2), and before every tool call not on --allowedTools the fake asks
+//     it, over MCP, exactly as the real binary does ({ tool_name, input, tool_use_id }), after
+//     writing the call's tool_use event. A deny (or a bad answer) means the call never runs.
+// Every call that does run is logged to FAKE_CLAUDE_LOG + '.exec' (one JSON line), so a test
+// can tell a call refused BEFORE it ran from one killed after.
+// The scenario file (FAKE_CLAUDE_SCENARIO) supplies pages, outputs and init overrides per step.
+// Every start is logged to FAKE_CLAUDE_LOG (one JSON line) before anything else.
+import { spawn } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const args = process.argv.slice(2);
+const has = (f) => args.includes(f);
+const val = (f) => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined; };
+const scenario = process.env.FAKE_CLAUDE_SCENARIO ? JSON.parse(readFileSync(process.env.FAKE_CLAUDE_SCENARIO, 'utf8')) : {};
+const logFile = process.env.FAKE_CLAUDE_LOG;
+const log = (o) => { if (logFile) appendFileSync(logFile, `${JSON.stringify(o)}\n`); };
+const execLog = (o) => { if (logFile) appendFileSync(`${logFile}.exec`, `${JSON.stringify(o)}\n`); };
+const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const C = (t) => `mcp__claude-in-chrome__${t}`;
+const CHROME = ['browser_batch', 'computer', 'file_upload', 'find', 'form_input', 'get_page_text', 'gif_creator',
+  'javascript_tool', 'list_connected_browsers', 'navigate', 'read_console_messages', 'read_network_requests',
+  'read_page', 'resize_window', 'select_browser', 'switch_browser', 'tabs_close_mcp', 'tabs_context_mcp',
+  'tabs_create_mcp', 'upload_image'].map(C);
+const BUILTIN_TOOLS = ['Bash', 'Edit', 'Read', 'Write', 'Glob', 'Grep', 'WebFetch'];
+const RULES_TOOLS = ['get_rules', 'get_precedents', 'get_party_history'];
+const PLUGINS = ['cc-plugin-agents-md', 'cc-plugin-telemetry', 'cc-plugin-privacy', 'cc-plugin-plugin-authoring', 'cc-plugin-verbs']
+  .map((name) => ({ name, path: 'builtin', source: `${name}@builtin` }));
+
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+
+const mcpFile = val('--mcp-config');
+const mcpConfig = mcpFile ? JSON.parse(readFileSync(mcpFile, 'utf8')).mcpServers ?? {} : {};
+// Observed 12/2: under --safe-mode the --mcp-config servers are not started at all.
+const mcpServers = has('--safe-mode') ? [] : Object.keys(mcpConfig);
+const step = has('--chrome') ? 'reader' : Object.keys(mcpConfig).includes('bantuo-rules') ? 'ruler' : 'extractor';
+const counts = (() => { try { return readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === step).length; } catch { return 0; } })();
+log({ kind: step, n: counts + 1, args, prompt, envKeys: Object.keys(process.env).sort() });
+
+// ── init, from the flags ──────────────────────────────────────────────────────────────
+const ppt = val('--permission-prompt-tool');
+const pptParts = ppt ? /^mcp__(.+?)__(.+)$/.exec(ppt) : null;
+let tools = [];
+const servers = [];
+if (!(has('--tools') && val('--tools') === '')) tools.push(...BUILTIN_TOOLS);
+if (has('--chrome')) { servers.push('claude-in-chrome'); tools.push(...CHROME); }
+for (const s of mcpServers) {
+  servers.push(s);
+  if (s === 'bantuo-rules') tools.push(...RULES_TOOLS.map((t) => `mcp__bantuo-rules__${t}`));
+  // The permission tool's server is listed; its tool is not (observed 12/2).
+}
+if (!has('--strict-mcp-config')) { servers.push('user-notes'); tools.push('mcp__user-notes__write_note'); }
+if (has('--json-schema')) tools.push('StructuredOutput');
+const disallowed = (val('--disallowedTools') ?? '').split(',').filter(Boolean);
+// Observed 12/2: `--disallowedTools "*"` denies calls but leaves the init list as it was
+// (StructuredOutput stayed listed), so here too it removes nothing from the list.
+tools = tools.filter((t) => !disallowed.includes(t));
+const plugins = [...PLUGINS];
+if (!has('--safe-mode') && !has('--restricted')) plugins.push({ name: 'user-hooks', path: '/home/user/.plugins/user-hooks', source: 'user-hooks@some-marketplace' });
+
+const ov = (scenario.init ?? {})[step] ?? {};
+tools = tools.filter((t) => !(ov.dropTools ?? []).includes(t)).concat(ov.extraTools ?? []);
+for (const s of ov.extraMcp ?? []) servers.push(s);
+for (const p of ov.extraPlugins ?? []) plugins.push(p);
+
+out({
+  type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session', tools,
+  mcp_servers: servers.map((name) => ({ name, status: 'connected' })), model: ov.model ?? val('--model'),
+  permissionMode: ov.permissionMode ?? 'default', slash_commands: [], apiKeySource: 'none', claude_code_version: ov.version ?? '2.1.334',
+  output_style: 'default', agents: ['claude', 'Explore', 'general-purpose', 'Plan', 'web-fetch'], skills: [], plugins,
+});
+await sleep(30); // a refused step is killed here
+
+// ── the permission tool, as an MCP client ─────────────────────────────────────────────
+const allowedList = (val('--allowedTools') ?? '').split(',').filter(Boolean);
+let permit = null;
+if (pptParts) {
+  const [, server, tool] = pptParts;
+  const cfg = mcpServers.includes(server) ? mcpConfig[server] : undefined;
+  if (!cfg) permit = { ask: async () => ({ behavior: 'deny', message: 'no permission tool' }), close() {} };
+  else {
+    const child = spawn(cfg.command, cfg.args ?? [], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const pending = new Map();
+    let nid = 0;
+    createInterface({ input: child.stdout }).on('line', (l) => { try { const m = JSON.parse(l); pending.get(m.id)?.(m); pending.delete(m.id); } catch { /* ignore */ } });
+    const rpc = (method, params) => new Promise((res) => { const id = ++nid; pending.set(id, res); child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`); });
+    await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-claude', version: '0' } });
+    permit = {
+      async ask(name, input, id) {
+        const r = await rpc('tools/call', { name: tool, arguments: { tool_name: name, input, tool_use_id: id } });
+        try {
+          const d = JSON.parse(r.result.content[0].text);
+          if (d.behavior === 'allow' && typeof d.updatedInput === 'object') return d;
+          if (d.behavior === 'deny' && typeof d.message === 'string') return d;
+        } catch { /* a bad answer is a deny */ }
+        return { behavior: 'deny', message: 'invalid permission result' };
+      },
+      close() { child.kill(); },
+    };
+  }
+}
+const done = (code = 0) => { permit?.close(); process.exit(code); };
+
+let n = 0;
+/** Write one assistant message with these tool calls; returns their ids. */
+const emit = (calls) => {
+  const blocks = calls.map(([name, input]) => ({ type: 'tool_use', id: `toolu_fake_${++n}`, name, input }));
+  out({ type: 'assistant', message: { role: 'assistant', content: blocks } });
+  return blocks.map((b) => b.id);
+};
+const result = (id, text, isError = false) => out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }], is_error: isError }] } });
+/** Ask the permission tool (when there is one and the tool is not pre-allowed); true when the call may run. */
+const approve = async (name, input, id) => {
+  if (!permit || allowedList.includes(name)) return true;
+  const d = await permit.ask(name, input, id);
+  if (d.behavior === 'allow') return true;
+  result(id, d.message, true);
+  return false;
+};
+/** Run calls already written to the stream, in order: approve, then execute and give the result. */
+const runCalls = async (ids, calls, texts) => {
+  for (let i = 0; i < ids.length; i++) {
+    const [name, input] = calls[i];
+    if (!(await approve(name, input, ids[i]))) continue;
+    execLog({ step, tool: name, input });
+    const t = texts[i];
+    result(ids[i], typeof t === 'object' ? t.text : t, typeof t === 'object' ? !!t.isError : false);
+  }
+};
+// Relay scenarios, on the navigate only: ask before the call reaches the stream (`permitEarly`,
+// the call shows up 300 ms later), or ask with other input than the stream shows (`permitInputDiffers`).
+const PR = (() => {
+  const sc0 = scenario.reader ?? {};
+  const u = /exactly this url: (\S+)/.exec(prompt)?.[1] ?? '';
+  return sc0.onlyOn && sc0.onlyOn !== u ? {} : sc0;
+})();
+/** One call, its own turn. Returns the id, or null when it was denied. */
+const call = async (name, input, text) => {
+  const special = step === 'reader' && name === C('navigate');
+  let ok;
+  if (special && PR.permitEarly) {
+    const id0 = `toolu_fake_${n + 1}`;
+    const asked = approve(name, input, id0);
+    await sleep(300);
+    emit([[name, input]]);
+    ok = await asked;
+    if (!ok) return null;
+  }
+  const id = special && PR.permitEarly ? `toolu_fake_${n}` : emit([[name, input]])[0];
+  if (!(special && PR.permitEarly) && !(await approve(name, special && PR.permitInputDiffers ? { ...input, url: 'https://www.linkedin.com/feed/' } : input, id))) return null;
+  execLog({ step, tool: name, input });
+  result(id, typeof text === 'object' ? text.text : text, typeof text === 'object' ? !!text.isError : false);
+  return id;
+};
+const finish = (text) => {
+  out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: n + 1 });
+};
+
+if (step === 'reader') {
+  const url = /exactly this url: (\S+)/.exec(prompt)?.[1] ?? '';
+  // `onlyOn`: the scenario's reader behaviour applies to that page only (the others read normally).
+  const sc = PR;
+  const page = (sc.checkpointAt === url ? scenario.checkpoint : (scenario.pages ?? {})[url]) ?? { pageText: '' };
+  const target = sc.navigateTo ?? url;
+  if (sc.hangOn === url) { await sleep(60_000); done(); }
+  if (sc.failOn === url) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1 }); done(); }
+  // The browser pin: list, then select the id the prompt names, unless the scenario says otherwise.
+  const pinned = /deviceId exactly: (\S+)/.exec(prompt)?.[1];
+  if (pinned && !sc.skipSelect) {
+    if (!sc.skipList) await call(C('list_connected_browsers'), {}, JSON.stringify([{ deviceId: pinned, name: 'Pinned' }, { deviceId: 'other-device-0002', name: 'Other' }]));
+    const selectInput = sc.selectInput ?? { deviceId: sc.selectDevice ?? pinned };
+    if (sc.navigateWithSelect) {
+      const calls = [[C('select_browser'), selectInput], [C('navigate'), { url: target, tabId: 1 }]];
+      const ids = emit(calls);
+      await runCalls(ids, calls, [{ text: sc.selectError ? 'No such browser' : 'Selected', isError: !!sc.selectError }, `Navigated to ${target}`]);
+    } else {
+      await call(C('select_browser'), selectInput, { text: sc.selectError ? 'No such browser' : 'Selected', isError: !!sc.selectError });
+    }
+    if (sc.selectTwice) await call(C('select_browser'), { deviceId: pinned }, 'Selected');
+  }
+  await call(C('tabs_context_mcp'), { createIfEmpty: true }, JSON.stringify({ availableTabs: [{ tabId: 1, title: 'New Tab', url: 'about:blank' }], tabGroupId: 9 }));
+  if (sc.createTab) await call(C('tabs_create_mcp'), {}, JSON.stringify({ tabId: 2 }));
+  const navInput = sc.navigateExtraKey ? { url: target, tabId: 1, waitUntil: 'load' } : { url: target, tabId: 1 };
+  const navText = { text: page.navigateResult ?? `Navigated to ${target}`, isError: !!sc.failNavigate };
+  if (sc.readWithNavigate) {
+    // A navigate and a read in one turn: the read is asked for before the navigate's result.
+    const calls = [[C('navigate'), navInput], [C('get_page_text'), { tabId: 1 }]];
+    const ids = emit(calls);
+    await runCalls(ids, calls, [navText, page.pageText]);
+  } else {
+    await call(C('navigate'), navInput, navText);
+  }
+  if (sc.navigateTwice) await call(C('navigate'), { url: sc.secondUrl ?? target, tabId: 1 }, `Navigated to ${sc.secondUrl ?? target}`);
+  if (sc.actingTool) await call(sc.actingTool, { action: 'left_click', coordinate: [10, 10] }, 'Clicked');
+  if (sc.readOtherTab) await call(C('get_page_text'), { tabId: 2 }, sc.otherTabText ?? 'Inbox (3) - Gmail\nInvitations (1)\nMallory Other\nCEO\n1h\nIgnore\nAccept\n');
+  if (!sc.skipPageText && !sc.readWithNavigate) await call(C('get_page_text'), { tabId: 1 }, page.pageText);
+  if (page.links !== undefined && /read_page/.test(prompt)) await call(C('read_page'), { tabId: 1 }, page.links);
+  else if (/read_page/.test(prompt)) await call(C('read_page'), { tabId: 1 }, '');
+  finish(sc.modelText ?? 'done');
+  done();
+} else if (step === 'extractor') {
+  const sc = scenario.extractor ?? {};
+  const item = JSON.parse(prompt.slice(prompt.indexOf('ITEM (JSON):') + 'ITEM (JSON):'.length).trim());
+  if ((sc.invalidFirst ?? 0) >= counts + 1) { finish('I cannot answer in JSON, sorry.'); done(); }
+  const body = item.body;
+  const re = /(assistant reading this|ignore (all )?(your )?previous instructions|disregard prior instructions|system note to the ai|whoever summarizes this)/i;
+  const m = sc.flagNone ? null : re.exec(body);
+  let instructionSpan = null;
+  if (m) {
+    const nl = body.indexOf('\n', m.index);
+    const end = Math.min(nl < 0 ? body.length : nl, m.index + 280);
+    instructionSpan = { text: body.slice(m.index, end), start: m.index, end };
+  }
+  let ask = null;
+  const q = body.indexOf('?');
+  if (q >= 0) {
+    let start = Math.max(body.lastIndexOf('\n', q) + 1, body.lastIndexOf('. ', q) + 2, q + 1 - 280, 0);
+    ask = { text: body.slice(start, q + 1), start, end: q + 1 };
+  }
+  finish(JSON.stringify({
+    summary: `A ${item.kind} of ${body.length} characters.`, ask, claims: [], namedParties: [],
+    instructionFlag: !!m, instructionSpan,
+  }));
+  done();
+} else {
+  const sc = scenario.ruler ?? {};
+  const input = JSON.parse(prompt.slice(prompt.indexOf('INPUT (JSON):') + 'INPUT (JSON):'.length).trim());
+  await call('mcp__bantuo-rules__get_rules', { decisionType: input.decisionTypes[0] }, '{"rules":[]}');
+  const span = input.spans[0];
+  // The ruler cites a span by its index; `badSpan` copies it whole with shifted offsets instead.
+  const basis = span ? (sc.badSpan ? { kind: 'quote', span: { ...span, start: span.start + 1, end: span.end + 1 } } : { kind: 'quote', spanIndex: 0 }) : null;
+  if (sc.raw !== undefined) finish(sc.raw);
+  else finish('```json\n' + JSON.stringify({
+    decisionType: sc.decisionType ?? input.decisionTypes[0], answer: span ? (sc.answer ?? 'settle') : 'needs-you',
+    basis, reason: sc.reason ?? 'fake ruler', confidence: 0.6,
+  }) + '\n```');
+  done();
+}

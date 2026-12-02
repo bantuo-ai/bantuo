@@ -55,7 +55,7 @@ describe('large exports fold in linear time (finding 4)', () => {
       at: '2026-12-01T09:00:00.000Z', idempotency_key: `item:linkedin:${i.toString(16).padStart(64, '0')}`,
       payload: { itemId: `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`, channel: 'linkedin', kind: 'invite',
         contentHash: i.toString(16).padStart(64, 'a'), receivedAt: '2026-12-01T08:00:00.000Z', firstOfKind: false,
-        personWritten: false, triggerHitCount: 0, spanCount: 0, seatId: seat },
+        personWritten: false, triggerHitCount: 0, spanCount: 0, seatId: seat, manifestHash: 'c'.repeat(64) },
       content_hash: i.toString(16).padStart(64, 'b') as Hex256,
     }));
     let prev = genesisHash(PERSON);

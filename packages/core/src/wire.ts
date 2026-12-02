@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CHANNELS, DECISION_TYPE, SEGMENT, UUID } from './ids.ts';
+import { CHANNELS, DECISION_TYPE, SEGMENT, UUID, decisionTypeId, type DecisionTypeId } from './ids.ts';
 import { HEX256, hashCanonical, type Hex256 } from './hash.ts';
 
 /**
@@ -19,6 +19,9 @@ export const CAPS = {
   triggerHitsPerItem: 20,
   fieldsPerItem: 30,
   fieldValue: 280,
+  holdsPerPost: 100,
+  kindsPerManifest: 50,
+  actionsPerKind: 20,
 } as const;
 
 const uuid = z.string().regex(UUID);
@@ -55,10 +58,62 @@ export const PartyKeys = z.strictObject({
   profileUrl: z.url().max(512).optional(),
 });
 
+/** A version as `x.y.z` (numbers only: no pre-release or build suffix). */
+export const SEMVER = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
+const semver = z.string().regex(SEMVER);
+
+/**
+ * What an action does when it runs (design, "Pack contract"): `private` touches only the
+ * person's own view (archive, mark read); `under-name` acts under the person's name
+ * (reply, accept); `never` is a decision the edge may rule but never executes.
+ */
+export const ACTION_CLASSES = ['private', 'under-name', 'never'] as const;
+export const ActionClass = z.enum(ACTION_CLASSES);
+
+const unique = <T>(xs: readonly T[], key: (x: T) => string) => new Set(xs.map(key)).size === xs.length;
+
+export const PackAction = z.strictObject({ action: segment, class: ActionClass });
+export const PackKind = z.strictObject({
+  kind: segment,
+  actions: z.array(PackAction).min(1).max(CAPS.actionsPerKind)
+    .refine((as) => unique(as, (a) => a.action), { message: 'an action is listed twice in one kind' }),
+});
+
+/**
+ * A pack's manifest (T2, design "Pack contract"). The plane keeps manifests in its own
+ * table, keyed by `manifestHash`; every item names the manifest it was read under, and a
+ * ruling must use one of that manifest's decision types. `pack.registered` is not an
+ * event: a manifest is configuration shared by every person, not something that
+ * happened to one of them.
+ */
+export const PackManifest = z.strictObject({
+  id: z.string().regex(/^[a-z][a-z0-9-]{1,39}$/),
+  version: semver,
+  channel: ChannelEnum,
+  extractorVersion: semver,
+  kinds: z.array(PackKind).min(1).max(CAPS.kindsPerManifest)
+    .refine((ks) => unique(ks, (k) => k.kind), { message: 'a kind is listed twice' }),
+});
+export type PackManifest = z.infer<typeof PackManifest>;
+
+/** The manifest's identity: SHA-256 of its canonical JSON (keys sorted; list order kept). */
+export function manifestHash(m: PackManifest): Hex256 {
+  return hashCanonical(m);
+}
+
+/** Every decision type the manifest allows: `channel.kind.action` for each kind's actions. */
+export function manifestDecisionTypes(m: PackManifest): DecisionTypeId[] {
+  return m.kinds.flatMap((k) => k.actions.map((a) => decisionTypeId(m.channel, k.kind, a.action)));
+}
+
+export const PackPost = z.strictObject({ manifest: PackManifest });
+
 /** The only item fields that leave the edge. Spans, fields and party keys are content. */
 export const ItemDigest = z.strictObject({
   channel: ChannelEnum,
   kind: segment,
+  /** The registered manifest the item was read under; its kinds must include `kind`. */
+  manifestHash: hex256,
   externalRef: z.string().min(1).max(512),
   deepLink: z.url().max(1024),
   contentHash: hex256,
@@ -126,6 +181,15 @@ export const Ruling = z.strictObject({
 export type Ruling = z.infer<typeof Ruling>;
 
 export const RulingsPost = z.strictObject({ rulings: z.array(Ruling).min(1).max(CAPS.rulingsPerPost) });
+
+/** Why a seat holds an item: the extractor flagged an instruction, or a code check (trigger) fired. */
+export const HOLD_REASONS = ['instruction', 'trigger'] as const;
+export const HoldReason = z.enum(HOLD_REASONS);
+
+/** One hold from the edge: the item, why, and the instruction span (content, encrypted at the plane). */
+export const Hold = z.strictObject({ itemId: uuid, reason: HoldReason, span: Span });
+export type Hold = z.infer<typeof Hold>;
+export const HoldsPost = z.strictObject({ holds: z.array(Hold).min(1).max(CAPS.holdsPerPost) });
 
 export const VERDICTS = ['settle', 'batch', 'card', 'held', 'drop'] as const;
 export const VerdictKind = z.enum(VERDICTS);

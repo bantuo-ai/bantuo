@@ -71,7 +71,7 @@ describe('folds', () => {
   });
 
   it('refuse a ruling on stale content', () => {
-    const recs = changedStory().slice(0, 6);
+    const recs = changedStory().slice(0, story().length + 1); // the story, then the changed observation
     const recorded = story()[3]!;
     // A new tuple, so a new ruling id: the only thing wrong with it is the old content hash.
     const otherTuple = CONTENT_2;
