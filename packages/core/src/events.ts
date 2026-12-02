@@ -65,6 +65,7 @@ const payloads = {
   'ruling.recorded': z.strictObject({
     rulingId: p.hex256(),
     itemId: p.uuid(),
+    observation: z.int().min(1),
     decisionType: p.decisionType(),
     answer: Answer,
     basisKind: z.enum(BASIS_KINDS).nullable(),

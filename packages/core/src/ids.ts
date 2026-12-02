@@ -48,10 +48,14 @@ export function parseDecisionType(id: string): { channel: Channel; kind: string;
 }
 
 /**
- * The ruling id: SHA-256 over the canonical JSON of a domain tag, the item id, the
- * item's content hash and the tuple hash. A rerun under a new tuple, or a ruling on
- * changed content, is a new ruling; the same ruling posted twice has the same id.
+ * The ruling id: SHA-256 over the canonical JSON of a domain tag, the item id, which
+ * observation of the item it rules (1 for the first, n after n - 1 changes), the item's
+ * content hash and the tuple hash. A rerun under a new tuple, or a ruling on changed
+ * content, is a new ruling; the same ruling posted twice has the same id. The
+ * observation number comes from the log, so content that returns to an earlier version
+ * gets a fresh ruling, not the voided one.
  */
-export function rulingId(item: ItemId, contentHash: Hex256, tupleHash: Hex256): RulingId {
-  return hashCanonical(['bantuo/ruling/v1', item, contentHash, tupleHash]) as RulingId;
+export function rulingId(item: ItemId, observation: number, contentHash: Hex256, tupleHash: Hex256): RulingId {
+  if (!Number.isInteger(observation) || observation < 1) throw new Error('observation must be a positive integer');
+  return hashCanonical(['bantuo/ruling/v1', item, observation, contentHash, tupleHash]) as RulingId;
 }

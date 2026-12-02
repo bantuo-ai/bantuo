@@ -17,7 +17,7 @@ function chain(recs: EventRecord[]): ChainedEvent[] {
 }
 
 const SEAT_2 = '2a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
-const RULING_2 = rulingId(ITEM, CONTENT_2, TUPLE_HASH);
+const RULING_2 = rulingId(ITEM, 2, CONTENT_2, TUPLE_HASH);
 
 /** The story, then: the item changes under the same key, the old ruling is voided, a new one is made (F7); then a second seat sees it. */
 function changedStory(): EventRecord[] {
@@ -26,14 +26,14 @@ function changedStory(): EventRecord[] {
   const recorded = s[3]!;
   return [
     ...s,
-    { ...observed, at: '2026-12-01T10:00:00Z', idempotency_key: idem.itemChanged('linkedin', 'urn:li:invitation:7001', CONTENT_2),
+    { ...observed, at: '2026-12-01T10:00:00Z', idempotency_key: idem.itemChanged(ITEM, 2),
       payload: { ...observed.payload, contentHash: CONTENT_2, receivedAt: '2026-12-01T09:59:00Z' } },
     { person_id: PERSON, type: 'ruling.voided', actor_kind: 'plane', actor_id: 'plane:rulings', at: '2026-12-01T10:00:00Z',
       idempotency_key: idem.rulingVoided(RULING), payload: { rulingId: RULING, reason: 'content-changed', replacedContentHash: CONTENT_2 }, content_hash: null },
-    { ...recorded, at: '2026-12-01T10:00:05Z', idempotency_key: idem.ruling(ITEM, CONTENT_2, TUPLE_HASH),
-      payload: { ...recorded.payload, rulingId: RULING_2, contentHash: CONTENT_2 }, content_hash: CIPHER_RULING },
+    { ...recorded, at: '2026-12-01T10:00:05Z', idempotency_key: idem.ruling(ITEM, 2, CONTENT_2, TUPLE_HASH),
+      payload: { ...recorded.payload, rulingId: RULING_2, observation: 2, contentHash: CONTENT_2 }, content_hash: CIPHER_RULING },
     { person_id: PERSON, type: 'item.duplicate', actor_kind: 'seat', actor_id: SEAT_2, at: '2026-12-01T10:05:00Z',
-      idempotency_key: idem.itemDuplicate(SEAT_2 as never, 'linkedin', 'urn:li:invitation:7001', CONTENT_2),
+      idempotency_key: idem.itemDuplicate(SEAT_2 as never, ITEM, 2),
       payload: { itemId: ITEM, seatId: SEAT_2, contentHash: CONTENT_2 }, content_hash: null },
   ];
 }
@@ -76,8 +76,21 @@ describe('folds', () => {
     // A new tuple, so a new ruling id: the only thing wrong with it is the old content hash.
     const otherTuple = CONTENT_2;
     const stale = { ...recorded, idempotency_key: 'ruling:stale', at: '2026-12-01T10:01:00Z',
-      payload: { ...recorded.payload, rulingId: rulingId(ITEM, CONTENT_1, otherTuple), tupleHash: otherTuple } };
+      payload: { ...recorded.payload, observation: 2, rulingId: rulingId(ITEM, 2, CONTENT_1, otherTuple), tupleHash: otherTuple } };
     expect(() => foldAll(chain([...recs, stale]))).toThrow(/stale content/);
+  });
+
+  it('refuse a ruling whose id is not derived from what it rules, or that names the wrong observation', () => {
+    const s = story();
+    const recorded = s[3]!;
+    const forged = { ...recorded, payload: { ...recorded.payload, rulingId: CONTENT_2 } };
+    expect(() => foldAll(chain([...s.slice(0, 3), forged]))).toThrow(/not derived/);
+    const wrongObs = { ...recorded, payload: { ...recorded.payload, observation: 2, rulingId: rulingId(ITEM, 2, CONTENT_1, TUPLE_HASH) } };
+    expect(() => foldAll(chain([...s.slice(0, 3), wrongObs]))).toThrow(/observation 2/);
+  });
+
+  it('record which seat first observed the item', () => {
+    expect(foldAll(chain(changedStory())).items[ITEM]!.firstSeatId).toBe(SEAT);
   });
 
   it('refuse a re-observation with unchanged content (that is a duplicate, not a change)', () => {

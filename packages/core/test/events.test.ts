@@ -116,10 +116,17 @@ describe('the payload lint keeps content out of the log', () => {
 });
 
 describe('idempotency keys follow the contract table', () => {
+  it('no two key builders can produce the same key: each has its own prefix', () => {
+    const keys = [idem.item('email', CONTENT_1), idem.itemChanged(ITEM, 2), idem.itemDuplicate(SEAT as never, ITEM, 2),
+      idem.ruling(ITEM, 1, CONTENT_1, CONTENT_1), idem.hold(ITEM), idem.rulingVoided(CONTENT_1 as never), idem.verdict(CONTENT_1 as never)];
+    expect(new Set(keys.map((k) => k.split(':')[0])).size).toBe(keys.length);
+  });
+
   it('spells each key the way the design does', () => {
-    expect(idem.item('linkedin', 'urn:li:invitation:7001')).toBe('linkedin:urn:li:invitation:7001');
+    expect(idem.item('linkedin', CONTENT_1)).toBe(`item:linkedin:${CONTENT_1}`);
     expect(idem.hold(ITEM)).toBe(`hold:${ITEM}`);
-    expect(idem.ruling(ITEM, CONTENT_1, CONTENT_1)).toBe(`ruling:${ITEM}:${CONTENT_1}:${CONTENT_1}`);
+    expect(idem.ruling(ITEM, 2, CONTENT_1, CONTENT_1)).toBe(`ruling:${ITEM}:2:${CONTENT_1}:${CONTENT_1}`);
+    expect(idem.itemChanged(ITEM, 3)).toBe(`chg:${ITEM}:3`);
     expect(idem.execution('run-1')).toBe('exec:run-1');
     expect(idem.outcome(ITEM, 'replied')).toBe(`outcome:${ITEM}:replied`);
     expect(idem.receipt(SEAT as never, 7)).toBe(`receipt:${SEAT}:7`);

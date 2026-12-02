@@ -88,9 +88,12 @@ describe('ids', () => {
   });
 
   it('the ruling id is fixed by item, content and tuple, and changes with any of them', () => {
-    const id = rulingId(ITEM, CONTENT_1, TUPLE_HASH);
-    expect(rulingId(ITEM, CONTENT_1, TUPLE_HASH)).toBe(id);
-    expect(rulingId(ITEM, CONTENT_2, TUPLE_HASH)).not.toBe(id);
-    expect(rulingId(ITEM, CONTENT_1, tupleHash({ ...TUPLE, extractorVersion: '0.1.1' }))).not.toBe(id);
+    const id = rulingId(ITEM, 1, CONTENT_1, TUPLE_HASH);
+    expect(rulingId(ITEM, 1, CONTENT_1, TUPLE_HASH)).toBe(id);
+    expect(rulingId(ITEM, 1, CONTENT_2, TUPLE_HASH)).not.toBe(id);
+    expect(rulingId(ITEM, 1, CONTENT_1, tupleHash({ ...TUPLE, extractorVersion: '0.1.1' }))).not.toBe(id);
+    // Content that returns to an earlier version is a later observation: a fresh ruling, not the voided one.
+    expect(rulingId(ITEM, 3, CONTENT_1, TUPLE_HASH)).not.toBe(id);
+    expect(() => rulingId(ITEM, 0, CONTENT_1, TUPLE_HASH)).toThrow();
   });
 });

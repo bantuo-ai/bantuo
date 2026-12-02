@@ -1,5 +1,10 @@
 import type { PayloadOf } from '../events.ts';
 import { validateEvent, type ChainedEvent } from '../record.ts';
+import { rulingId, type ItemId } from '../ids.ts';
+import type { Hex256 } from '../hash.ts';
+
+const rulingIdOf = (pl: PayloadOf<'ruling.recorded'>) =>
+  rulingId(pl.itemId as ItemId, pl.observation, pl.contentHash as Hex256, pl.tupleHash as Hex256);
 
 /**
  * Fold reducers: pure `(state, event) => state` for the T1 folds (seat, decision type,
@@ -36,6 +41,8 @@ export interface ItemRow {
   receivedAt: string;
   firstOfKind: boolean;
   personWritten: boolean;
+  /** The seat that first observed the item; its ruling on a content version stands. */
+  firstSeatId: string;
   observations: number;
   duplicates: number;
   firstSeq: number;
@@ -45,6 +52,7 @@ export interface ItemRow {
 export interface RulingRow {
   rulingId: string;
   itemId: string;
+  observation: number;
   decisionType: string;
   answer: string;
   basisKind: string | null;
@@ -125,7 +133,7 @@ export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
         return { ...state, items: put(state.items, pl.itemId, {
           itemId: pl.itemId, channel: pl.channel, kind: pl.kind, contentHash: pl.contentHash,
           receivedAt: pl.receivedAt, firstOfKind: pl.firstOfKind, personWritten: pl.personWritten,
-          observations: 1, duplicates: 0, firstSeq: seq, lastSeq: seq,
+          firstSeatId: pl.seatId, observations: 1, duplicates: 0, firstSeq: seq, lastSeq: seq,
         }) };
       }
       if (row.channel !== pl.channel || row.kind !== pl.kind) {
@@ -148,10 +156,12 @@ export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
       const item = state.items[pl.itemId];
       if (!item) throw new FoldError(seq, `ruling on unknown item ${pl.itemId}`);
       if (item.contentHash !== pl.contentHash) throw new FoldError(seq, `ruling on stale content of item ${pl.itemId}`);
+      if (item.observations !== pl.observation) throw new FoldError(seq, `ruling on observation ${pl.observation} of item ${pl.itemId}, which is at ${item.observations}`);
+      if (rulingIdOf(pl) !== pl.rulingId) throw new FoldError(seq, `ruling id ${pl.rulingId} is not derived from what it rules`);
       if (!state.decisionTypes[pl.decisionType]) throw new FoldError(seq, `ruling under unknown type ${pl.decisionType}`);
       if (state.rulings[pl.rulingId]) throw new FoldError(seq, `ruling ${pl.rulingId} already recorded`);
       return { ...state, rulings: put(state.rulings, pl.rulingId, {
-        rulingId: pl.rulingId, itemId: pl.itemId, decisionType: pl.decisionType, answer: pl.answer,
+        rulingId: pl.rulingId, itemId: pl.itemId, observation: pl.observation, decisionType: pl.decisionType, answer: pl.answer,
         basisKind: pl.basisKind, contentHash: pl.contentHash, tupleHash: pl.tupleHash, seatId: pl.seatId,
         voided: false, recordedSeq: seq, lastSeq: seq,
       }) };

@@ -13,6 +13,8 @@ export const ITEM = '11111111-2222-4333-8444-555555555555' as ItemId;
 const h = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
 export const CONTENT_1 = h('item ciphertext v1');
 export const CONTENT_2 = h('item ciphertext v2');
+/** The item's ref key: an HMAC of its external ref under the person's data key (computed by the plane). */
+export const REF_KEY = h('hmac of urn:li:invitation:7001');
 export const CIPHER_ITEM = h('event_content row for item.observed');
 export const CIPHER_RULING = h('event_content row for ruling.recorded');
 
@@ -24,7 +26,7 @@ export const TUPLE: Tuple = {
   harness: 'claude-code',
 };
 export const TUPLE_HASH = tupleHash(TUPLE);
-export const RULING = rulingId(ITEM, CONTENT_1, TUPLE_HASH);
+export const RULING = rulingId(ITEM, 1, CONTENT_1, TUPLE_HASH);
 
 export function story(): EventRecord[] {
   return [
@@ -42,7 +44,7 @@ export function story(): EventRecord[] {
     },
     {
       person_id: PERSON, type: 'item.observed', actor_kind: 'seat', actor_id: SEAT,
-      at: '2026-12-01T09:01:00.5Z', idempotency_key: idem.item('linkedin', 'urn:li:invitation:7001'),
+      at: '2026-12-01T09:01:00.5Z', idempotency_key: idem.item('linkedin', REF_KEY),
       payload: {
         itemId: ITEM, channel: 'linkedin', kind: 'invite', contentHash: CONTENT_1,
         receivedAt: '2026-12-01T08:55:00Z', firstOfKind: false, personWritten: false,
@@ -52,9 +54,9 @@ export function story(): EventRecord[] {
     },
     {
       person_id: PERSON, type: 'ruling.recorded', actor_kind: 'seat', actor_id: SEAT,
-      at: '2026-12-01T09:01:02Z', idempotency_key: idem.ruling(ITEM, CONTENT_1, TUPLE_HASH),
+      at: '2026-12-01T09:01:02Z', idempotency_key: idem.ruling(ITEM, 1, CONTENT_1, TUPLE_HASH),
       payload: {
-        rulingId: RULING, itemId: ITEM, decisionType: 'linkedin.invite.ignore', answer: 'settle',
+        rulingId: RULING, itemId: ITEM, observation: 1, decisionType: 'linkedin.invite.ignore', answer: 'settle',
         basisKind: 'quote', confidence: 0.92, contentHash: CONTENT_1, tupleHash: TUPLE_HASH,
         edgeChecks: [], hasDraft: false, seatId: SEAT,
       },
