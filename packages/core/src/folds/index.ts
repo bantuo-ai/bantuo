@@ -1,0 +1,183 @@
+import type { PayloadOf } from '../events.ts';
+import { validateEvent, type ChainedEvent } from '../record.ts';
+
+/**
+ * Fold reducers: pure `(state, event) => state` for the T1 folds (seat, decision type,
+ * item, ruling, verdict). The plane writes these rows in the same transaction as the
+ * event; the verifier recomputes them from an export with this same code (check 2).
+ * Every row carries the `seq` of the event that last changed it.
+ *
+ * State is plain JSON (records keyed by id) so two folds can be compared byte for byte
+ * through canonical JSON. Reducers never mutate their input.
+ */
+
+export interface SeatRow {
+  seatId: string;
+  scopes: string[];
+  expiresAt: string;
+  revoked: boolean;
+  revokedReason: string | null;
+  createdSeq: number;
+  lastSeq: number;
+}
+
+export interface DecisionTypeRow {
+  decisionType: string;
+  state: 'shadow';
+  createdSeq: number;
+  lastSeq: number;
+}
+
+export interface ItemRow {
+  itemId: string;
+  channel: string;
+  kind: string;
+  contentHash: string;
+  receivedAt: string;
+  firstOfKind: boolean;
+  personWritten: boolean;
+  observations: number;
+  duplicates: number;
+  firstSeq: number;
+  lastSeq: number;
+}
+
+export interface RulingRow {
+  rulingId: string;
+  itemId: string;
+  decisionType: string;
+  answer: string;
+  basisKind: string | null;
+  contentHash: string;
+  tupleHash: string;
+  seatId: string;
+  voided: boolean;
+  recordedSeq: number;
+  lastSeq: number;
+}
+
+export interface VerdictRow {
+  rulingId: string;
+  verdict: string;
+  reason: string;
+  showsRuling: boolean;
+  lastSeq: number;
+}
+
+export interface FoldState {
+  seats: Record<string, SeatRow>;
+  decisionTypes: Record<string, DecisionTypeRow>;
+  items: Record<string, ItemRow>;
+  rulings: Record<string, RulingRow>;
+  verdicts: Record<string, VerdictRow>;
+}
+
+export const FOLD_NAMES = ['seats', 'decisionTypes', 'items', 'rulings', 'verdicts'] as const;
+
+export function emptyState(): FoldState {
+  return { seats: {}, decisionTypes: {}, items: {}, rulings: {}, verdicts: {} };
+}
+
+export class FoldError extends Error {
+  readonly seq: number;
+  constructor(seq: number, message: string) {
+    super(`seq ${seq}: ${message}`);
+    this.name = 'FoldError';
+    this.seq = seq;
+  }
+}
+
+function put<T>(table: Record<string, T>, key: string, row: T): Record<string, T> {
+  return { ...table, [key]: row };
+}
+
+/** Apply one event. Validates it against the vocabulary first; refuses reserved types. */
+export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
+  const valid = validateEvent(ev);
+  const seq = ev.seq;
+  switch (valid.type) {
+    case 'seat.created': {
+      const pl = valid.payload as PayloadOf<'seat.created'>;
+      if (state.seats[pl.seatId]) throw new FoldError(seq, `seat ${pl.seatId} already exists`);
+      return { ...state, seats: put(state.seats, pl.seatId, {
+        seatId: pl.seatId, scopes: [...pl.scopes].sort(), expiresAt: pl.expiresAt,
+        revoked: false, revokedReason: null, createdSeq: seq, lastSeq: seq,
+      }) };
+    }
+    case 'seat.revoked': {
+      const pl = valid.payload as PayloadOf<'seat.revoked'>;
+      const row = state.seats[pl.seatId];
+      if (!row) throw new FoldError(seq, `revoke of unknown seat ${pl.seatId}`);
+      if (row.revoked) throw new FoldError(seq, `seat ${pl.seatId} already revoked`);
+      return { ...state, seats: put(state.seats, pl.seatId, { ...row, revoked: true, revokedReason: pl.reason, lastSeq: seq }) };
+    }
+    case 'type.created': {
+      const pl = valid.payload as PayloadOf<'type.created'>;
+      if (state.decisionTypes[pl.decisionType]) throw new FoldError(seq, `type ${pl.decisionType} already exists`);
+      return { ...state, decisionTypes: put(state.decisionTypes, pl.decisionType, {
+        decisionType: pl.decisionType, state: 'shadow', createdSeq: seq, lastSeq: seq,
+      }) };
+    }
+    case 'item.observed': {
+      const pl = valid.payload as PayloadOf<'item.observed'>;
+      const row = state.items[pl.itemId];
+      if (!row) {
+        return { ...state, items: put(state.items, pl.itemId, {
+          itemId: pl.itemId, channel: pl.channel, kind: pl.kind, contentHash: pl.contentHash,
+          receivedAt: pl.receivedAt, firstOfKind: pl.firstOfKind, personWritten: pl.personWritten,
+          observations: 1, duplicates: 0, firstSeq: seq, lastSeq: seq,
+        }) };
+      }
+      if (row.channel !== pl.channel || row.kind !== pl.kind) {
+        throw new FoldError(seq, `item ${pl.itemId} re-observed under another channel or kind`);
+      }
+      if (row.contentHash === pl.contentHash) throw new FoldError(seq, `item ${pl.itemId} re-observed with unchanged content`);
+      return { ...state, items: put(state.items, pl.itemId, {
+        ...row, contentHash: pl.contentHash, receivedAt: pl.receivedAt,
+        observations: row.observations + 1, lastSeq: seq,
+      }) };
+    }
+    case 'item.duplicate': {
+      const pl = valid.payload as PayloadOf<'item.duplicate'>;
+      const row = state.items[pl.itemId];
+      if (!row) throw new FoldError(seq, `duplicate of unknown item ${pl.itemId}`);
+      return { ...state, items: put(state.items, pl.itemId, { ...row, duplicates: row.duplicates + 1, lastSeq: seq }) };
+    }
+    case 'ruling.recorded': {
+      const pl = valid.payload as PayloadOf<'ruling.recorded'>;
+      const item = state.items[pl.itemId];
+      if (!item) throw new FoldError(seq, `ruling on unknown item ${pl.itemId}`);
+      if (item.contentHash !== pl.contentHash) throw new FoldError(seq, `ruling on stale content of item ${pl.itemId}`);
+      if (!state.decisionTypes[pl.decisionType]) throw new FoldError(seq, `ruling under unknown type ${pl.decisionType}`);
+      if (state.rulings[pl.rulingId]) throw new FoldError(seq, `ruling ${pl.rulingId} already recorded`);
+      return { ...state, rulings: put(state.rulings, pl.rulingId, {
+        rulingId: pl.rulingId, itemId: pl.itemId, decisionType: pl.decisionType, answer: pl.answer,
+        basisKind: pl.basisKind, contentHash: pl.contentHash, tupleHash: pl.tupleHash, seatId: pl.seatId,
+        voided: false, recordedSeq: seq, lastSeq: seq,
+      }) };
+    }
+    case 'ruling.voided': {
+      const pl = valid.payload as PayloadOf<'ruling.voided'>;
+      const row = state.rulings[pl.rulingId];
+      if (!row) throw new FoldError(seq, `void of unknown ruling ${pl.rulingId}`);
+      if (row.voided) throw new FoldError(seq, `ruling ${pl.rulingId} already voided`);
+      return { ...state, rulings: put(state.rulings, pl.rulingId, { ...row, voided: true, lastSeq: seq }) };
+    }
+    case 'verdict.issued': {
+      const pl = valid.payload as PayloadOf<'verdict.issued'>;
+      if (!state.rulings[pl.rulingId]) throw new FoldError(seq, `verdict on unknown ruling ${pl.rulingId}`);
+      if (state.verdicts[pl.rulingId]) throw new FoldError(seq, `verdict on ruling ${pl.rulingId} already issued`);
+      return { ...state, verdicts: put(state.verdicts, pl.rulingId, {
+        rulingId: pl.rulingId, verdict: pl.verdict, reason: pl.reason, showsRuling: pl.showsRuling, lastSeq: seq,
+      }) };
+    }
+    default:
+      // validateEvent already refused reserved and unknown types; this is unreachable.
+      throw new FoldError(seq, `no reducer for ${valid.type}`);
+  }
+}
+
+/** Fold a person's events in `seq` order into the full state. */
+export function foldAll(events: readonly ChainedEvent[]): FoldState {
+  return events.reduce(applyEvent, emptyState());
+}
