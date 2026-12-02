@@ -51,6 +51,29 @@ export interface ParsedExport {
 
 export type ParseResult = { ok: true; file: ParsedExport } | { ok: false; problem: string };
 
+/**
+ * Keys that change an object's prototype or shadow its built-ins when a parser copies
+ * them by assignment. A `__proto__` key in a fold table would hide a row from the
+ * comparison (found in review, 12/2). The export never needs them, so any occurrence,
+ * at any depth, makes the file unreadable.
+ */
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_DEPTH = 64;
+
+function badKey(v: unknown, depth: number): string | null {
+  if (depth > MAX_DEPTH) return `nesting deeper than ${MAX_DEPTH}`;
+  if (Array.isArray(v)) {
+    for (const x of v) { const b = badKey(x, depth + 1); if (b) return b; }
+  } else if (v !== null && typeof v === 'object') {
+    for (const k of Object.keys(v)) {
+      if (FORBIDDEN_KEYS.has(k)) return `the key "${k}"`;
+      const b = badKey((v as Record<string, unknown>)[k], depth + 1);
+      if (b) return b;
+    }
+  }
+  return null;
+}
+
 /** Read and shape-check an export. A file this version cannot read is reported, never guessed at. */
 export function parseExport(text: string): ParseResult {
   let json: unknown;
@@ -59,6 +82,8 @@ export function parseExport(text: string): ParseResult {
   } catch {
     return { ok: false, problem: 'not JSON' };
   }
+  const bad = badKey(json, 0);
+  if (bad) return { ok: false, problem: `not a readable export: ${bad}` };
   const r = ExportFile.safeParse(json);
   if (!r.success) {
     const i = r.error.issues[0]!;

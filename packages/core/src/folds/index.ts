@@ -187,7 +187,38 @@ export function applyEvent(state: FoldState, ev: ChainedEvent): FoldState {
   }
 }
 
-/** Fold a person's events in `seq` order into the full state. */
+/**
+ * Fold a person's events in `seq` order into the full state. Runs in linear time: the
+ * reducers copy a whole table per event, so folding many events by repeated applyEvent
+ * would be quadratic. Here each table is updated in place on a state only this function
+ * holds. Any refusal (a FoldError, or an event the vocabulary refuses) is reported as a
+ * FoldError at the event's `seq`.
+ */
 export function foldAll(events: readonly ChainedEvent[]): FoldState {
-  return events.reduce(applyEvent, emptyState());
+  const state = emptyState();
+  for (const ev of events) {
+    let next: FoldState;
+    try {
+      next = applyEvent(viewOf(state, ev), ev);
+    } catch (e) {
+      if (e instanceof FoldError) throw e;
+      throw new FoldError(ev.seq, (e as Error).message);
+    }
+    for (const fold of FOLD_NAMES) Object.assign(state[fold], next[fold]);
+  }
+  return state;
+}
+
+/** The rows one event can touch, as a small state, so applyEvent copies only those. */
+function viewOf(state: FoldState, ev: ChainedEvent): FoldState {
+  const p = ev.payload;
+  const pick = <T>(table: Record<string, T>, key: unknown): Record<string, T> =>
+    typeof key === 'string' && Object.hasOwn(table, key) ? { [key]: table[key]! } : {};
+  return {
+    seats: pick(state.seats, p['seatId']),
+    decisionTypes: pick(state.decisionTypes, p['decisionType']),
+    items: pick(state.items, p['itemId']),
+    rulings: pick(state.rulings, p['rulingId']),
+    verdicts: pick(state.verdicts, p['rulingId']),
+  };
 }
