@@ -1,0 +1,32 @@
+name: Auto-approve owner PRs
+
+# Auto-approves PRs opened by `shyan-ai` (the maintainer), so a required
+# 1-approval rule on `main` does not block the mirror sync.
+#
+# This repo is a mirror: every change is synced from the place Bantuo is
+# developed, by the maintainer's account. Pull requests from anyone else
+# (forks included) are never auto-approved; they are read by a person and
+# adopted upstream first.
+#
+# Needs "Allow GitHub Actions to create and approve pull requests" enabled
+# (org Settings > Actions > General, then the same on this repo); without
+# it the approve step fails with a 422.
+#
+# This file lives only in the mirror; the sync preserves .github/.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  auto-approve:
+    runs-on: ubuntu-latest
+    if: github.actor == 'shyan-ai' && github.event.pull_request.user.login == 'shyan-ai'
+    steps:
+      - name: Approve PR
+        uses: hmarr/auto-approve-action@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
