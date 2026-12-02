@@ -1,5 +1,5 @@
 import {
-  applyEvent, canonicalize, emptyState, genesisHash, verifyChain, FOLD_NAMES,
+  canonicalize, foldAll, genesisHash, verifyChain, FoldError, FOLD_NAMES,
   type FoldState,
 } from '@bantuo/core';
 import type { ParsedExport } from './export-file.ts';
@@ -22,6 +22,13 @@ export interface CheckResult {
   detail?: string;
 }
 
+/**
+ * What check 1 cannot see in this version, stated on every pass. Without day signatures
+ * and digest heads, a log cut off after any event still verifies, and `seq` is not inside
+ * the hash, so consistently renumbered events verify too.
+ */
+export const CHAIN_LIMITS = 'detects edits, insertions and deletions inside the chain; not a cut-off tail and not renumbered seqs (day signatures and digest heads are not in this version)';
+
 /** Check 1: the hash chain. Day signatures and digest heads arrive in a later version. */
 export function checkChain(x: ParsedExport): CheckResult {
   const name = 'hash chain';
@@ -30,28 +37,28 @@ export function checkChain(x: ParsedExport): CheckResult {
   }
   const r = verifyChain(x.personId, x.events);
   if (!r.ok) return { id: 1, name, status: 'fail', seq: r.seq, detail: r.reason };
-  return { id: 1, name, status: 'pass', detail: `${r.count} events; head ${r.head}; day signatures not in this version` };
+  return { id: 1, name, status: 'pass', detail: `${r.count} events; head ${r.head}; ${CHAIN_LIMITS}` };
 }
 
 /** Check 2: fold the exported events with core and compare to the fold state the export carries. */
 export function checkFolds(x: ParsedExport): CheckResult {
   const name = 'folds recompute';
-  let state: FoldState = emptyState();
-  for (const ev of x.events) {
-    try {
-      state = applyEvent(state, ev);
-    } catch (e) {
-      return { id: 2, name, status: 'fail', seq: ev.seq, detail: `cannot fold: ${(e as Error).message}` };
-    }
+  let state: FoldState;
+  try {
+    state = foldAll(x.events);
+  } catch (e) {
+    const seq = e instanceof FoldError ? e.seq : undefined;
+    return { id: 2, name, status: 'fail', ...(seq !== undefined ? { seq } : {}), detail: `cannot fold: ${(e as Error).message}` };
   }
   const diffs: Array<{ seq: number | undefined; where: string }> = [];
   for (const fold of FOLD_NAMES) {
     const ours = state[fold] as Record<string, { lastSeq?: number }>;
     const theirs = (x.folds[fold] ?? {}) as Record<string, { lastSeq?: number }>;
     for (const key of new Set([...Object.keys(ours), ...Object.keys(theirs)])) {
-      const a = ours[key];
-      const b = theirs[key];
-      if (a !== undefined && b !== undefined && canonicalize(a) === canonicalize(b)) continue;
+      // Own keys only: an inherited name (toString, constructor) is never a row.
+      const a = Object.hasOwn(ours, key) ? ours[key] : undefined;
+      const b = Object.hasOwn(theirs, key) ? theirs[key] : undefined;
+      if (a !== undefined && b !== undefined && sameRow(a, b)) continue;
       const lastSeq = a?.lastSeq ?? b?.lastSeq;
       diffs.push({ seq: typeof lastSeq === 'number' ? lastSeq : undefined, where: `${fold}.${key}: ${a === undefined ? 'not in the events' : b === undefined ? 'missing from the export' : 'differs'}` });
     }
@@ -76,10 +83,28 @@ const LATER: Array<[number, string]> = [
   [7, 'receipts and events match'],
 ];
 
+/** Rows compare by canonical text; a row that cannot be canonicalized differs. */
+function sameRow(a: unknown, b: unknown): boolean {
+  try {
+    return canonicalize(a) === canonicalize(b);
+  } catch {
+    return false;
+  }
+}
+
+/** A check that throws is a failed check, never a crash without a report. */
+function guarded(id: number, name: string, run: () => CheckResult): CheckResult {
+  try {
+    return run();
+  } catch (e) {
+    return { id, name, status: 'fail', detail: `the check could not run: ${(e as Error).name}` };
+  }
+}
+
 export function runChecks(x: ParsedExport): CheckResult[] {
   return [
-    checkChain(x),
-    checkFolds(x),
+    guarded(1, 'hash chain', () => checkChain(x)),
+    guarded(2, 'folds recompute', () => checkFolds(x)),
     ...LATER.map(([id, name]): CheckResult => ({ id, name, status: 'not-in-this-version' })),
   ];
 }

@@ -29,6 +29,16 @@ be verified. Exit 2 when the command is used wrongly or the file can't be read.
 A check that isn't in this version is reported as `not in this version`, never as
 passing.
 
+**What check 1 cannot see yet.** Without day signatures and digest heads, a log cut off
+after any event still verifies, and `seq` is not inside the hash, so events renumbered
+consistently verify too. Check 1 catches edits, insertions and deletions inside the
+chain. Every pass says so in its detail line.
+
+**Hostile files.** A key named `__proto__`, `constructor` or `prototype` anywhere in the
+file, or nesting deeper than 64 levels, makes the file unreadable rather than risk a
+hidden row. A check that throws is reported as failed, with a report. Folding runs in
+linear time: 20,000 items verify in a few seconds.
+
 ## What the export holds
 
 A header (format version 1, vocabulary version, chain version, person id, genesis), then
