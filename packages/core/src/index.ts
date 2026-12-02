@@ -2,6 +2,7 @@ export * from './canonical.ts';
 export * from './hash.ts';
 export * from './ids.ts';
 export * from './wire.ts';
+export * from './span-check.ts';
 export * from './payload.ts';
 export * from './events.ts';
 export * from './payload-lint.ts';

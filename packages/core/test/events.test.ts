@@ -31,9 +31,9 @@ describe('the vocabulary is closed at version 1', () => {
     expect([...EVENT_TYPES].sort()).toEqual([...DESIGN_EVENTS].sort());
   });
 
-  it('T1 defines payloads for exactly eight types', () => {
+  it('T1 and T2 define payloads for exactly nine types (T2 adds hold.raised)', () => {
     expect([...IMPLEMENTED_EVENT_TYPES].sort()).toEqual([
-      'item.duplicate', 'item.observed', 'ruling.recorded', 'ruling.voided',
+      'hold.raised', 'item.duplicate', 'item.observed', 'ruling.recorded', 'ruling.voided',
       'seat.created', 'seat.revoked', 'type.created', 'verdict.issued',
     ]);
   });

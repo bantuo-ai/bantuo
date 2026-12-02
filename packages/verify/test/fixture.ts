@@ -10,6 +10,7 @@ const SEAT = '5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b';
 const ITEM_1 = '0b1c2d3e-4f5a-4b6c-8d7e-8f9a0b1c2d3e' as ItemId;
 const ITEM_2 = '1c2d3e4f-5a6b-4c7d-8e8f-9a0b1c2d3e4f' as ItemId;
 const h = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
+const MANIFEST_HASH = h('manifest linkedin 0.1.0');
 const TH = tupleHash({ rules: [], model: 'claude-sonnet-5-5', promptHash: h('prompt'), extractorVersion: '0.1.0', harness: 'claude-code' });
 
 function at(i: number) {
@@ -22,7 +23,7 @@ export function records(): EventRecord[] {
   const item = (itemId: ItemId, c: string, key: string) => ({
     person_id: PERSON, type: 'item.observed', actor_kind: 'seat' as const, actor_id: SEAT, at: '', idempotency_key: key,
     payload: { itemId, channel: 'linkedin', kind: 'invite', contentHash: h(c), receivedAt: '2026-12-01T08:00:00.000Z',
-      firstOfKind: false, personWritten: false, triggerHitCount: 0, spanCount: 1, seatId: SEAT },
+      firstOfKind: false, personWritten: false, triggerHitCount: 0, spanCount: 1, seatId: SEAT, manifestHash: MANIFEST_HASH },
     content_hash: h(`cipher ${c}`),
   });
   const ruling = (itemId: ItemId, c: string, rid: Hex256) => ({
@@ -50,6 +51,18 @@ export function records(): EventRecord[] {
       payload: { rulingId: r1, reason: 'content-changed', replacedContentHash: h('c1b') }, content_hash: null },
   ];
   return list.map((r, i) => ({ ...r, at: at(i) }));
+}
+
+/** The same story, then a seat holds the first item (T2). */
+export function recordsWithHold(): EventRecord[] {
+  const recs = records();
+  const last = recs.at(-1)!;
+  return [...recs, {
+    person_id: PERSON, type: 'hold.raised', actor_kind: 'seat', actor_id: SEAT, at: '2026-12-02T09:00:00.000Z',
+    idempotency_key: idem.hold(ITEM_1),
+    payload: { holdId: '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d', itemId: ITEM_1, reason: 'instruction', raisedBy: SEAT },
+    content_hash: h(`cipher hold after ${last.idempotency_key}`),
+  }];
 }
 
 export function chained(recs = records()): ChainedEvent[] {

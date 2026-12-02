@@ -39,6 +39,10 @@ export const ExportFile = z.strictObject({
   events: z.array(Event),
   folds: z.strictObject({
     seats: FoldTable, decisionTypes: FoldTable, items: FoldTable, rulings: FoldTable, verdicts: FoldTable,
+    // Added in T2 without a format bump: an export made before holds existed has no
+    // holds table and reads as an empty one. Check 2 still folds every hold event, so a
+    // file that drops the table while its events raise holds fails there.
+    holds: FoldTable.default({}),
   }),
 });
 

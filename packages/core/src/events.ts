@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CHANNELS } from './ids.ts';
 import { p } from './payload.ts';
-import { Answer, EDGE_CHECK_CODES, VERDICTS, VERDICT_REASONS } from './wire.ts';
+import { Answer, EDGE_CHECK_CODES, HOLD_REASONS, VERDICTS, VERDICT_REASONS } from './wire.ts';
 
 /**
  * The closed event vocabulary, version 1 (design, "Event vocabulary and plane schema",
@@ -56,6 +56,8 @@ const payloads = {
     triggerHitCount: z.int().nonnegative(),
     spanCount: z.int().nonnegative(),
     seatId: p.uuid(),
+    /** The registered pack manifest the item was read under (T2). */
+    manifestHash: p.hex256(),
   }),
   'item.duplicate': z.strictObject({
     itemId: p.uuid(),
@@ -81,6 +83,18 @@ const payloads = {
     reason: z.enum(['content-changed']),
     replacedContentHash: p.hex256(),
   }),
+  /**
+   * A seat holds an item (T2): the extractor found an instruction, or a code check fired.
+   * The instruction span is content (encrypted); the payload holds ids and the reason only.
+   * Only a person releases a hold (`hold.released`, reserved until T3).
+   */
+  'hold.raised': z.strictObject({
+    holdId: p.uuid(),
+    itemId: p.uuid(),
+    reason: z.enum(HOLD_REASONS),
+    /** The seat that raised it; equal to the event's actor id. */
+    raisedBy: p.uuid(),
+  }),
   'verdict.issued': z.strictObject({
     rulingId: p.hex256(),
     verdict: z.enum(VERDICTS),
@@ -99,7 +113,7 @@ export const EVENTS = {
   'item.duplicate': { group: 'items', actors: ['seat'], payload: payloads['item.duplicate'], content: 'none' },
   'outcome.observed': reserved('items', ['seat'], 'optional'),
   // Holds
-  'hold.raised': reserved('holds', ['seat'], 'required'),
+  'hold.raised': { group: 'holds', actors: ['seat'], payload: payloads['hold.raised'], content: 'required' },
   'hold.released': reserved('holds', ['person']),
   // Rulings
   'ruling.recorded': { group: 'rulings', actors: ['seat'], payload: payloads['ruling.recorded'], content: 'required' },
