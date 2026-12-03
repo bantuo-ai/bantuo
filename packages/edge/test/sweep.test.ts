@@ -91,9 +91,9 @@ describe('a full sweep over the development planted set', () => {
     r = await rig();
     const rep = await r.run();
     expect(rep.layouts).toEqual([
-      { page: 'invitations', layout: 'invitations@2026-12' },
-      { page: 'notifications', layout: 'notifications@2026-12' },
-      { page: 'messaging', layout: 'messaging@2026-12' },
+      { page: 'invitations', layout: 'invitations@2026-12s' },
+      { page: 'notifications', layout: 'notifications@2026-12s' },
+      { page: 'messaging', layout: 'messaging@2026-12s' },
     ]);
     expect(rep.layoutDrift).toEqual([]);
     expect(rep.parseSkipped.map((s) => `${s.page}:${s.what}`).sort()).toEqual(['messaging:self_last', 'notifications:analytics', 'notifications:newsletter', 'notifications:post', 'notifications:reaction']);
@@ -104,17 +104,18 @@ describe('a full sweep over the development planted set', () => {
   it('layout drift: an unrecognized page and an ambiguous section are said plainly, in the run record only', async () => {
     r = await rig();
     const n = linkedin.URLS.notifications, m = linkedin.URLS.messaging;
-    // A notifications page in a layout no module knows (its tabs renamed), and a messaging list whose structure lost a row.
-    r.scenario.pages![n] = { ...linkedin.PLANTED_PAGES[n]!, pageText: linkedin.PLANTED_PAGES[n]!.pageText.replace('All\nJobs\nMy posts\nMentions', 'Everything\nCareers\nYour posts\nTags') };
-    r.scenario.pages![m] = { ...linkedin.PLANTED_PAGES[m]!, links: linkedin.PLANTED_PAGES[m]!.links!.replace(/\n {3}listitem [^\n]*(\n {4,}[^\n]*)*/, '') };
+    // A notifications page in a layout no module knows (its tabs renamed, in the text and the structure), and a messaging
+    // list whose structure lost its container (the heading the list sits under).
+    r.scenario.pages![n] = { ...linkedin.PLANTED_PAGES[n]!, pageText: linkedin.PLANTED_PAGES[n]!.pageText.replace('All\nJobs\nMy posts\nMentions', 'Everything\nCareers\nYour posts\nTags'), links: linkedin.PLANTED_PAGES[n]!.links!.replaceAll('"Mentions"', '"Tags"') };
+    r.scenario.pages![m] = { ...linkedin.PLANTED_PAGES[m]!, links: linkedin.PLANTED_PAGES[m]!.links!.replace('heading "Messaging"', 'heading "Inbox"') };
     const rep = await r.run();
     expect(rep.layoutDrift.map((d) => [d.page, d.layout, d.reason])).toEqual([
       ['notifications', 'unrecognized', 'no-layout-matched'],
-      ['messaging', 'messaging@2026-12', 'parse-ambiguous'],
+      ['messaging', 'messaging@2026-12s', 'parse-ambiguous'],
     ]);
     const text = summary(rep);
     expect(text).toContain('LinkedIn layout not recognized on notifications (no registered layout matched)');
-    expect(text).toContain('LinkedIn layout may have changed on messaging (messaging@2026-12 recognized');
+    expect(text).toContain('LinkedIn layout may have changed on messaging (messaging@2026-12s recognized');
     // Fail closed: no comment, follower or DM item; the invitations still read.
     expect(rep.items.new).toBe(3);
     const saved = JSON.parse(readFileSync(join(r.config.dataDir, 'runs', `${rep.sweepId}.json`), 'utf8'));

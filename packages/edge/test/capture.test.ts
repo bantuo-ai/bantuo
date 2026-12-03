@@ -69,29 +69,43 @@ describe('DMs from read rows where the other person spoke last (founder call, 12
     expect(JSON.stringify(r.api.requests)).not.toContain('speaker_unknown');
   });
 
-  it('a messaging row confirmed by the structure but out of shape is skipped alone; the run record and summary count it by code, never sent', async () => {
+  it('a messaging row element out of shape is skipped alone; the run record and summary count it by code, never sent', async () => {
     r = await rig();
     const m = linkedin.URLS.messaging;
     const read = linkedin.PLANTED_PAGES[m]!;
-    // Lane's row with no date line, in the text and the structure alike.
+    // Lane's row with no date, in the text and the structure alike.
     r.scenario.pages![m] = { ...read, pageText: read.pageText.replace('\n\nNov 22\n\n', '\n\nActive now\n\n'), links: read.links!.replace('"Nov 22"', '"Active now"') };
     const rep = await r.run();
-    expect(rep.rowSkipped).toEqual([{ page: 'messaging', section: 'messaging', code: 'row_no_date', count: 1 }]);
+    expect(rep.itemSkipped).toEqual([{ page: 'messaging', section: 'messaging', code: 'item_shape', count: 1 }]);
     expect(rep.parseAmbiguous).toEqual([]);
     expect(rep.layoutDrift).toEqual([]);
     expect(items(r).filter((i) => i['kind'] === 'dm')).toHaveLength(3);
-    expect(summary(rep)).toContain('rows skipped (did not fit; the rest of the section read): messaging row_no_date 1');
-    expect(JSON.stringify(r.api.requests)).not.toContain('row_no_date');
+    expect(summary(rep)).toContain('items skipped (did not fit; the rest of the section read): messaging item_shape 1');
+    expect(JSON.stringify(r.api.requests)).not.toContain('item_shape');
     // A sweep with nothing skipped says nothing about it.
     const other = await rig();
     try {
       const clean = await other.run();
-      expect(clean.rowSkipped).toEqual([]);
-      expect(summary(clean)).not.toContain('rows skipped');
+      expect(clean.itemSkipped).toEqual([]);
+      expect(summary(clean)).not.toContain('items skipped');
     } finally { await other.close(); }
   });
 
-  it('text rows past the structure\'s last row are passed over: the run record and summary count them (rows_unconfirmed), never items, never sent', async () => {
+  it('every row skipped: the summary says the layout may have changed (items-skipped drift), never sent', async () => {
+    r = await rig();
+    const m = linkedin.URLS.messaging;
+    const read = linkedin.PLANTED_PAGES[m]!;
+    // Every date line reads differently in the text than in its node: no row can be located.
+    r.scenario.pages![m] = { ...read, pageText: read.pageText.replace(/\n\n(9:10 AM|Nov \d\d)\n\n/g, '\n\n$1 (edited)\n\n') };
+    const rep = await r.run();
+    expect(rep.itemSkipped).toEqual([{ page: 'messaging', section: 'messaging', code: 'item_text_not_found', count: 6 }]);
+    expect(rep.layoutDrift.map((d) => [d.page, d.layout, d.reason])).toEqual([['messaging', 'messaging@2026-12s', 'items-skipped']]);
+    expect(items(r).filter((i) => i['kind'] === 'dm')).toHaveLength(0);
+    expect(summary(rep)).toContain('LinkedIn layout may have changed on messaging (messaging@2026-12s recognized, but 6 item(s) skipped against 0 read: item_text_not_found 6)');
+    expect(JSON.stringify(r.api.requests)).not.toContain('item_text_not_found');
+  });
+
+  it('text rows the structure does not list are not read: no items from them, no count, nothing sent', async () => {
     r = await rig();
     const m = linkedin.URLS.messaging;
     const read = linkedin.PLANTED_PAGES[m]!;
@@ -99,20 +113,13 @@ describe('DMs from read rows where the other person spoke last (founder call, 12
     const extra = ['Tail Example', 'Nov 10', 'zq-tail-preview-one', 'Tail Sample', 'Nov 9', 'zq-tail-preview-two'].join('\n\n');
     r.scenario.pages![m] = { ...read, pageText: read.pageText.replace('\n\nMore inboxes\n\n', `\n\n${extra}\n\nMore inboxes\n\n`) };
     const rep = await r.run();
-    expect(rep.rowsUnconfirmed).toEqual([{ page: 'messaging', section: 'messaging', code: 'rows_unconfirmed', count: 2 }]);
+    expect(rep.itemSkipped).toEqual([]);
     expect(rep.parseAmbiguous).toEqual([]);
     expect(rep.layoutDrift).toEqual([]);
     expect(items(r).filter((i) => i['kind'] === 'dm')).toHaveLength(4);
-    expect(summary(rep)).toContain("rows unconfirmed (in the page text past the page structure's rows; not read, not items): messaging rows_unconfirmed 2");
     const sent = JSON.stringify(r.api.requests);
-    expect(sent).not.toContain('rows_unconfirmed');
     expect(sent).not.toContain('zq-tail-preview');
-    const other = await rig();
-    try {
-      const clean = await other.run();
-      expect(clean.rowsUnconfirmed).toEqual([]);
-      expect(summary(clean)).not.toContain('rows unconfirmed');
-    } finally { await other.close(); }
+    expect(sent).not.toContain('Tail Example');
   });
 });
 

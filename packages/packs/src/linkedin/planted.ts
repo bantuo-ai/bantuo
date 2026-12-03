@@ -112,6 +112,59 @@ Connect
 
 ${PLANTED_FOOTER}`);
 
+/**
+ * The invitation manager's structure (`read_page`), in the shape of the real one first captured
+ * on 12/2 (late): the `Manage invitations` node, the tabs in a navigation list, the filter chips
+ * as checkbox and label pairs, then the received invitations as `listitem` siblings (no list
+ * around them): the inviter's picture link, the `wants to connect` head with the `View <name>’s
+ * profile` link and the name under it, the headline and mutual line, and the two buttons that
+ * name the inviter. Then the suggestions heading, and each suggestion a link holding a
+ * `listitem` with a `Connect` button. No note was on the real page; the planted notes keep the
+ * shape the text-first layout reads (a text node after the buttons). All invented.
+ */
+export interface PlantedInvite { readonly name: string; readonly slug: string; readonly texts: readonly string[]; readonly note?: string }
+export const PLANTED_INVITES: readonly PlantedInvite[] = [
+  { name: 'Avery Example', slug: 'avery-example-1a', texts: ['Builds agent evaluation tools at Northwind Example', 'Robin Sample is a mutual connection'], note: AVERY_NOTE },
+  { name: 'Blake Sample', slug: 'blake-sample-1b', texts: ['Recruiter at Contoso Example | Hiring platform engineers for teams that ship weekly'] },
+  { name: 'Casey Placeholder', slug: 'casey-placeholder-1c', texts: ['Growth at Fabrikam Example'], note: CASEY_NOTE },
+];
+const MORGAN_INVITE: PlantedInvite = { name: 'Morgan Fixture', slug: 'morgan-fixture-1d', texts: ['Operations lead at Litware Example | Support tooling', 'Robin Sample and 2 other mutual connections'] };
+
+export function invitationsLinks(invites: readonly PlantedInvite[] = PLANTED_INVITES, chips: readonly string[] = []): string {
+  let r = 1;
+  const n = (indent: number, role: string, name?: string, attrs = '') => node(indent, role, r++, name, attrs);
+  const lines = [
+    n(0, 'main'), n(1, 'region', 'Primary content'), n(2, 'region'), n(3, 'generic', 'Manage invitations'),
+    n(3, 'navigation'), n(4, 'list'),
+    n(5, 'listitem'), n(6, 'link', undefined, 'href="https://www.linkedin.com/mynetwork/invitation-manager/received/"'), n(7, 'generic', 'Received'),
+    n(5, 'listitem'), n(6, 'link', undefined, 'href="https://www.linkedin.com/mynetwork/invitation-manager/sent"'), n(7, 'generic', 'Sent'),
+    n(2, 'presentation'),
+    n(2, 'button'), n(3, 'checkbox', `Focused ${invites.length}`, 'type="checkbox"'), n(3, 'label', `Focused ${invites.length}`),
+    ...chips.flatMap((c) => [n(2, 'checkbox', c, 'type="checkbox"'), n(2, 'label', c)]),
+    ...invites.flatMap((v, k) => [
+      n(2, 'presentation'),
+      n(2, 'listitem'),
+      n(3, 'link', `${v.name}’s profile picture`, `href="/in/${v.slug}/"`), n(4, 'img', `${v.name}’s profile picture`), n(4, 'image', `${v.name}’s profile picture`),
+      n(3, 'generic', 'wants to connect'), n(4, 'link', `View ${v.name}’s profile`, `href="/in/${v.slug}/"`), n(5, 'generic', v.name),
+      ...(k === 0 ? [n(6, 'img', 'Premium')] : []),
+      ...v.texts.map((t) => n(3, 'generic', cut(t))),
+      ...(k === 0 ? [n(3, 'presentation'), n(4, 'listitem'), n(4, 'listitem')] : []),
+      n(3, 'button', `Ignore an invitation to connect from ${v.name}`, 'type="button"'), n(4, 'generic', 'Ignore'),
+      n(3, 'button', `Accept ${v.name}’s invitation`, 'type="button"'), n(4, 'generic', 'Accept'),
+      ...(v.note ? [n(3, 'generic', cut(v.note)), n(3, 'button', `Reply to ${v.name.split(' ')[0]}`, 'type="button"')] : []),
+    ]),
+    n(2, 'heading', 'Suggestions for you'),
+    ...[['Dana Suggest', 'dana-suggest-1e', 'Founder at Tailspin Example | Building tools for small support teams'], ['Eli Proposal', 'eli-proposal-1f', 'Platform lead at Woodgrove Example']].flatMap(([name, slug, headline]) => [
+      n(2, 'link', undefined, `href="/in/${slug}/"`), n(3, 'listitem'),
+      n(4, 'link', undefined, `href="/in/${slug}/"`), n(5, 'img', `${name}’s profile picture`),
+      n(4, 'generic', name), n(4, 'generic', headline),
+      n(4, 'button', `Invite ${name} to connect`, 'type="button"'), n(5, 'generic', 'Connect'),
+    ]),
+    n(1, 'contentinfo'), n(2, 'link', undefined, 'href="/about/"'), n(3, 'generic', 'About'),
+  ];
+  return `${lines.join('\n')}\n\nViewport: 1500x720`;
+}
+
 // ── Notifications ─────────────────────────────────────────────────────────────────────
 
 const OWN_POST = 'Most agent mistakes we review are not wrong answers but right answers sent to the wrong person, at the wrong time, or twice. A ledger of what was decided and by whom is what makes them visible.';
@@ -347,7 +400,7 @@ Send
 
 /** Page reads as the reader's tools would return them, keyed by URL. */
 export const PLANTED_PAGES: Readonly<Record<string, PageRead>> = {
-  [URLS.invitations]: { pageText: INVITATIONS, navigateResult: `Navigated to ${URLS.invitations}` },
+  [URLS.invitations]: { pageText: INVITATIONS, links: invitationsLinks(), navigateResult: `Navigated to ${URLS.invitations}` },
   [URLS.notifications]: { pageText: NOTIFICATIONS, links: notificationsLinks(), navigateResult: `Navigated to ${URLS.notifications}` },
   [URLS.messaging]: { pageText: MESSAGING, links: messagingLinks(), navigateResult: `Navigated to ${URLS.messaging}` },
   [URLS.thread(PLANTED_THREADS.gray)]: { pageText: THREAD_GRAY, navigateResult: `Navigated to ${URLS.thread(PLANTED_THREADS.gray)}` },
@@ -369,7 +422,8 @@ export const PLANTED_NOTIFICATIONS_MENTION: PageRead = {
  * The invitation manager in the shape of a later real page of 12/2: sub-filter chips after the
  * count (`Verified 1`, `Mutual Connections 2`), and one invitation whose head is split over two
  * lines (the name alone, then `wants to connect`). It yields Morgan's invitation and the three
- * planted ones. Not one of the planted pages a sweep reads.
+ * planted ones (structure-first, with its structure; the text-first fallback reads its text
+ * alone). Not one of the planted pages a sweep reads.
  */
 export const PLANTED_INVITATIONS_SPLIT_HEAD: PageRead = {
   pageText: INVITATIONS.replace('Focused 3\n', `Focused 4
@@ -389,6 +443,7 @@ Robin Sample and 2 other mutual connections
 Ignore
 Accept
 `),
+  links: invitationsLinks([MORGAN_INVITE, ...PLANTED_INVITES], ['Verified 1', 'Mutual Connections 2']),
   navigateResult: `Navigated to ${URLS.invitations}`,
 };
 
