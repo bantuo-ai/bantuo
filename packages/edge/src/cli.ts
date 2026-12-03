@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { linkedinPack } from '@bantuo/packs';
 import { deleteAllCaptures, deleteExpiredCaptures, formatAge, listCaptures, type BackupExcluder } from './captures.ts';
 import { loadConfig } from './config.ts';
+import { MIN_CLAUDE_CODE_VERSION } from './startup-check.ts';
 import { KeychainSecrets, type SecretStore } from './secrets.ts';
 import { latestSettled } from './settled-log.ts';
 import { EXIT, sweep, type SweepReport } from './sweep.ts';
@@ -43,6 +44,9 @@ export function summary(r: SweepReport): string {
     ...(r.rowsUnconfirmed.length ? [`  rows unconfirmed (in the page text past the page structure's rows; not read, not items): ${r.rowsUnconfirmed.map((u) => `${u.page} ${u.code} ${u.count}`).join(', ')}`] : []),
     `  model calls: ${r.modelCalls} of ${r.budgetHit ? 'the budget (reached)' : 'the budget'} (reader ${r.callsByStep.reader}, extractor ${r.callsByStep.extractor}, ruler ${r.callsByStep.ruler})`,
     `  ${r.holdSummary}`,
+    ...r.newBuiltins.map((b) => `  WARNING: new built-in plugin ${b.name} on Claude Code ${b.version}: allowed by its @builtin source; review`),
+    ...r.unknownVersions.map((v) => `  Claude Code ${v} is not on the edge's known-version record: accepted (at or above the minimum ${MIN_CLAUDE_CODE_VERSION}); information only`),
+    ...r.allowedPlugins.map((a) => `  allowed by your config: ${a.name} (${a.source})`),
     ...r.refusals.map((x) => `  refused: ${x.step}${x.page ? ` ${x.page}` : ''} ${x.code}: ${x.detail}`),
     ...r.stops.map((s) => `  stop: ${s}`),
     ...(r.capture ? [r.capture.pages

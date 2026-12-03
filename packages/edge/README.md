@@ -25,24 +25,44 @@ each agent step as its own `claude -p` process with a fixed tool list:
 | Validate, post | code | the plane's seat API |
 
 **The startup check.** Each process's first event reports what it can reach. The step is
-refused (killed before it does anything) unless its tools and MCP servers equal the step's
-allowlist exactly, its model is the pinned one, its permission mode is `default`, and every
-plugin it loaded is a built-in of its Claude Code version, by name AND by its
-`<name>@builtin` source (the list is pinned per version in `src/startup-check.ts`; an
-unknown version is refused). Any refusal stops every agent step for the rest of the sweep.
+refused (killed before it does anything) unless:
+- its Claude Code version is **2.1.334 or later** (`MIN_CLAUDE_CODE_VERSION`, compared part by
+  part as numbers; a pre-release of 2.1.334 is below it). An older or unreadable version is
+  refused `VERSION_TOO_OLD` or `BAD_INIT`, and the summary tells you to update Claude Code;
+- its tools and MCP servers equal the step's allowlist exactly, its model is the pinned one,
+  and its permission mode is `default`;
+- every plugin it loaded is built in, its source exactly `<name>@builtin`, or is named in your
+  config's `allowPlugins`. Any other plugin is refused `PLUGIN_NOT_BUILTIN`, by name.
+
+Any refusal stops every agent step for the rest of the sweep.
+
+**Claude Code versions.** Claude Code updates itself, so the edge does not pin a version: any
+version at or above the minimum runs. The tools, MCP server, model and permission-mode checks
+are the real guard, whatever the version. `src/startup-check.ts` keeps a record of the
+built-in plugins each version reported (`KNOWN_BUILTIN_PLUGINS`), and the sweep reports
+against it, without refusing:
+- a `@builtin` plugin no known version reported is allowed, and the summary and run record
+  say `WARNING: new built-in plugin <name> on Claude Code <version>: allowed by its @builtin
+  source; review`. Check it against the Claude Code docs. A tool such a plugin adds is still
+  refused by the tools check;
+- a version not on the record is noted as information.
 
 Some built-ins appear only in some processes: a built-in mod such as `cc-plugin-easel` (on by
 default for subscription sign-ins) shows up in one `claude -p` and not the next on the same
-version. It is on the list because the Claude Code docs list it as built-in, not because its
-source label says so. A tool such a mod adds is still refused by the tools check. When a new
-plugin is refused, check it against the Claude Code docs before adding it to the list.
+version.
+
+**Plugins that are not built in** (an organization-managed plugin, say) are refused by
+default: a plugin can carry hooks that run code whatever the step's tools, and no per-process
+flag turns a managed plugin's hooks off. To allow one, review it and name it in
+`allowPlugins`. A name there passes with any source, and every sweep's summary lists it:
+`allowed by your config: <name> (<source>)`.
 
 The extractor runs with `--safe-mode`. The reader and the ruler run with `--restricted`
 instead, because `--safe-mode` also drops the MCP servers `--mcp-config` names (seen with
 Claude Code 2.1.334), and each of them needs one: the ruler its rules server, the reader its
 permission server. `--restricted` ignores your user, project and local settings files, so no
-hook, plugin or allow rule from them applies; the startup check still requires exactly the
-built-in plugins.
+hook, plugin or allow rule from them applies; the startup check still refuses any plugin
+that is not built in or allowed.
 
 **While a step runs**, every tool call must be on its allowlist. The reader's calls must also
 follow its rules: the pinned browser first; then exactly one `navigate`, to the page it was
@@ -153,7 +173,8 @@ A JSON file named by `BANTUO_EDGE_CONFIG` (or `--config <file>`):
 }
 ```
 
-Optional: `dataDir` (default `~/.bantuo/edge`), `claudeBin`, `claudeEnv`, `passEnv`, `models`
+Optional: `dataDir` (default `~/.bantuo/edge`), `claudeBin`, `claudeEnv`, `passEnv`,
+`allowPlugins` (default `[]`: plugin names allowed whatever their source; see the startup check), `models`
 (reader, extractor, ruler), `authStatusCommand`, `keychainService` (default `bantuo-edge`),
 `retentionDays` (at most 90), `stepTimeoutMs`, `post`. Commands are argv arrays, run without
 a shell. The seat token is read from the keychain:

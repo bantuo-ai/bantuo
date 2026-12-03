@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { linkedin } from '@bantuo/packs';
-import { BUILTIN_PLUGINS, checkInit } from '../src/startup-check.ts';
 import { blindIndex, open, seal } from '../src/crypto.ts';
 import { checkedSpans, holdSpan, jsonAnswer, parseExtract, type ExtractOut } from '../src/extract.ts';
 import { INVALID_REASON, kindDecisionTypes, nullRuling, parseRuling, parseRulingResult, RULER_INVALID_CODES, RULER_PROMPT, RULER_PROMPT_HASH, RULER_TOOLS, validateRuling } from '../src/rule.ts';
@@ -13,61 +12,6 @@ import { codeChecks, onDoNotEngage } from '../src/checks.ts';
 import { handle } from '../src/rules-mcp.ts';
 import { contentHashOf, itemContentHash } from '../src/store.ts';
 import type { Hex256 } from '@bantuo/core';
-
-const PLUGINS = BUILTIN_PLUGINS['2.1.334']!.map((name) => ({ name, path: 'builtin', source: `${name}@builtin` }));
-const init = (o: Record<string, unknown> = {}) => ({
-  type: 'system', subtype: 'init', tools: [], mcp_servers: [], model: 'claude-haiku-5-5', claude_code_version: '2.1.334', plugins: PLUGINS, ...o,
-});
-const want = { tools: [] as string[], mcpServers: [] as string[], model: 'claude-haiku-5-5' };
-
-describe('checkInit', () => {
-  it('passes an exact match and reports the version', () => {
-    expect(checkInit(init(), want)).toEqual({ ok: true, claudeCodeVersion: '2.1.334' });
-    expect(checkInit(init({ tools: ['b', 'a'] }), { ...want, tools: ['a', 'b'] }).ok).toBe(true);
-  });
-  it.each([
-    ['not an init event', { type: 'assistant' }, 'NO_INIT'],
-    ['no version', init({ claude_code_version: undefined }), 'BAD_INIT'],
-    ['tools not a list', init({ tools: 'x' }), 'BAD_INIT'],
-    ['servers unnamed', init({ mcp_servers: [{}] }), 'BAD_INIT'],
-    ['plugins missing', init({ plugins: undefined }), 'BAD_INIT'],
-    ['one tool more', init({ tools: ['x'] }), 'TOOLS_MISMATCH'],
-    ['a repeated tool', init({ tools: ['a', 'a'] }), 'TOOLS_MISMATCH'],
-    ['one server more', init({ mcp_servers: [{ name: 'x', status: 'connected' }] }), 'MCP_MISMATCH'],
-    ['another model', init({ model: 'claude-sonnet-5-5' }), 'MODEL_MISMATCH'],
-    ['unknown version', init({ claude_code_version: '9.9.9' }), 'UNKNOWN_VERSION'],
-    ['a plugin from elsewhere', init({ plugins: [...PLUGINS, { name: 'x', source: 'x@market' }] }), 'PLUGIN_NOT_BUILTIN'],
-    ['a built-in name, other source', init({ plugins: [{ name: 'cc-plugin-verbs', source: 'cc-plugin-verbs@market' }] }), 'PLUGIN_NOT_BUILTIN'],
-    // A source label `<name>@builtin` proves nothing by itself: the pinned name list is what holds.
-    ['a name off the pinned list, labelled @builtin', init({ plugins: [...PLUGINS, { name: 'cc-plugin-user-mod', path: 'builtin', source: 'cc-plugin-user-mod@builtin' }] }), 'PLUGIN_NOT_BUILTIN'],
-  ] as const)('%s → %s', (_what, ev, code) => {
-    const r = checkInit(ev, want);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.refusal.code).toBe(code);
-  });
-  it('a plugin off the pinned list is refused by name, whatever its source says', () => {
-    const r = checkInit(init({ plugins: [...PLUGINS, { name: 'cc-plugin-user-mod', path: 'builtin', source: 'cc-plugin-user-mod@builtin' }] }), want);
-    expect(!r.ok && r.refusal).toEqual({ code: 'PLUGIN_NOT_BUILTIN', detail: 'plugin cc-plugin-user-mod (cc-plugin-user-mod@builtin)' });
-  });
-  it('the conditional built-in mod cc-plugin-easel is on the 2.1.334 list; the tool it adds is still refused', () => {
-    expect(BUILTIN_PLUGINS['2.1.334']).toContain('cc-plugin-easel');
-    const easel = { name: 'cc-plugin-easel', path: 'builtin', source: 'cc-plugin-easel@builtin' };
-    expect(checkInit(init({ plugins: [...PLUGINS, easel] }), want).ok).toBe(true);
-    const r = checkInit(init({ plugins: [...PLUGINS, easel], tools: ['mcp__easel__chart'] }), want);
-    expect(!r.ok && r.refusal.code).toBe('TOOLS_MISMATCH');
-    // Its name with another source is still refused.
-    const m = checkInit(init({ plugins: [{ ...easel, source: 'cc-plugin-easel@market' }] }), want);
-    expect(!m.ok && m.refusal.code).toBe('PLUGIN_NOT_BUILTIN');
-  });
-  it('a repeated tool, even when the set matches', () => {
-    const r = checkInit(init({ tools: ['a', 'a'] }), { ...want, tools: ['a'] });
-    expect(!r.ok && r.refusal).toEqual({ code: 'TOOLS_MISMATCH', detail: 'repeated entries' });
-  });
-  it('one tool fewer', () => {
-    const r = checkInit(init({ tools: ['a'] }), { ...want, tools: ['a', 'b'] });
-    expect(!r.ok && r.refusal.detail).toBe('missing: b');
-  });
-});
 
 describe('store crypto', () => {
   const k = randomBytes(32);

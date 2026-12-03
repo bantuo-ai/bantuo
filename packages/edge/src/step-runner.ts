@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { hashCanonical } from '@bantuo/core';
-import { checkInit, type Refusal, type StepExpectation } from './startup-check.ts';
+import { checkInit, type InitNotes, type Refusal, type StepExpectation } from './startup-check.ts';
 
 /**
  * Runs one agent step as its own `claude -p` process (roadmap P3.2), in an empty temporary
@@ -79,6 +79,8 @@ export type StepResult =
   | {
     readonly ok: true;
     readonly claudeCodeVersion: string;
+    /** What the startup check passed but reported: new built-ins, an unknown version, plugins allowed by the config. */
+    readonly initNotes: InitNotes;
     readonly toolUses: ToolUse[];
     readonly toolResults: Map<string, ToolResult>;
     /** The `result` event's text: the model's final answer. */
@@ -94,6 +96,8 @@ export interface RunnerOptions {
   readonly env?: Readonly<Record<string, string>>;
   /** Names of further variables passed through from the edge's own environment (the config's `passEnv`). */
   readonly passEnv?: readonly string[];
+  /** Plugin names the person allowed whatever their source (the config's `allowPlugins`). */
+  readonly allowPlugins?: readonly string[];
   /** The environment the step's variables are taken from (default: this process's). */
   readonly baseEnv?: NodeJS.ProcessEnv;
 }
@@ -139,6 +143,7 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
   return new Promise<StepResult>((resolve) => {
     let settled = false;
     let version: string | undefined;
+    let notes: InitNotes | undefined;
     let sawFirst = false;
     let resultText: string | null = null;
     let resultError = false;
@@ -219,12 +224,13 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
 
         if (!sawFirst) {
           sawFirst = true;
-          const check = checkInit(ev, spec.expect);
+          const check = checkInit(ev, spec.expect, { allowPlugins: opts.allowPlugins ?? [] });
           if (!check.ok) {
             if (typeof ev['claude_code_version'] === 'string') version = ev['claude_code_version'];
             return fail(check.refusal.code, check.refusal.detail, true);
           }
           version = check.claudeCodeVersion;
+          notes = check.notes;
           return;
         }
 
@@ -266,7 +272,7 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
         if (settled || exitCode === undefined || !linesDone) return;
         if (!sawFirst) return fail('NO_INIT', `the process ended without an init event (exit ${exitCode}) ${stderr.slice(0, 200)}`, true);
         if (resultText === null || resultError) return fail('STEP_FAILED', `exit ${exitCode}, no successful result`);
-        finish({ ok: true, claudeCodeVersion: version!, toolUses, toolResults, resultText, permitted });
+        finish({ ok: true, claudeCodeVersion: version!, initNotes: notes!, toolUses, toolResults, resultText, permitted });
       };
       rl.on('close', () => { linesDone = true; end(); });
       c.on('close', (code) => { exitCode = code; end(); });
