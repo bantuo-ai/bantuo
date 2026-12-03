@@ -81,14 +81,14 @@ describe('messaging: the opened conversation after the rows (the real shape of 1
   it('without the profile link in the structure, the pane lines are rows the structure lacks: the list fails', () => {
     const noLink = PLANTED_MESSAGING_PANE.links!.replace(/\n {2}link \[ref_\d+\] href="\/in\/gray-stub-0g\/"\n {3}generic "Gray Stub" \[ref_\d+\]\n {3}generic "Platform engineer at Tailspin Example" \[ref_\d+\]/, '');
     expect(noLink).not.toBe(PLANTED_MESSAGING_PANE.links);
-    ambiguous(parsePageRaw(MESSAGING, { ...PLANTED_MESSAGING_PANE, links: noLink }, NOW, REF), /more conversation rows in the page text than the 6/);
+    ambiguous(parsePageRaw(MESSAGING, { ...PLANTED_MESSAGING_PANE, links: noLink }, NOW, REF), /lines after the 6 conversation rows of the page structure that read neither as rows/);
   });
 
   it('the pane is accepted only right after the last row, its header line for line as the structure has it', () => {
     const pane = { struct: ['Pane Person', 'Headline A'], text: ['Pane Person', 'Headline A', 'Today', 'Pane Person', '•', '9:02 AM', 'hello'] };
     expect(names(build(BASE, { pane }))).toEqual(['Ana Example', 'Ben Sample', 'Cy Fixture']);
-    ambiguous(build(BASE, { pane: { ...pane, text: ['Pane Person', 'Headline B', 'Today'] } }), /more conversation rows/);
-    ambiguous(build(BASE, { pane, afterRows: ['A stray line'] }), /more conversation rows/);
+    ambiguous(build(BASE, { pane: { ...pane, text: ['Pane Person', 'Headline B', 'Today'] } }), /lines after the \d+ conversation rows of the page structure that read neither as rows/);
+    ambiguous(build(BASE, { pane, afterRows: ['A stray line'] }), /lines after the \d+ conversation rows of the page structure that read neither as rows/);
   });
 
   it('a link that is not a profile, or not right after the list (past its buttons), is no pane header', () => {
@@ -99,8 +99,8 @@ describe('messaging: the opened conversation after the rows (the real shape of 1
     const s = structureOf(BASE.map((r) => r.texts)).replace(/("Thanks, that answers it\." \[ref_\d+\])/, '$1\n    generic "Unread messages" [ref_99]');
     const withLink = (href: string, between = '') => `${s}${between}\n link [ref_90] href="${href}"\n  generic "Pane Person" [ref_91]\n  generic "Headline A" [ref_92]`;
     expect(parse(text, withLink('/in/pane-person-0p/')).ambiguous).toBeUndefined();
-    ambiguous(parse(text, withLink('/company/pane-co/')), /more conversation rows/);
-    ambiguous(parse(text, withLink('/in/pane-person-0p/', '\n generic "Something else" [ref_80]')), /more conversation rows/);
+    ambiguous(parse(text, withLink('/company/pane-co/')), /lines after the \d+ conversation rows of the page structure that read neither as rows/);
+    ambiguous(parse(text, withLink('/in/pane-person-0p/', '\n generic "Something else" [ref_80]')), /lines after the \d+ conversation rows of the page structure that read neither as rows/);
   });
 });
 
@@ -393,8 +393,8 @@ describe('messaging: text rows past the structure\'s last row (read_page listed 
   });
 
   it('a tail line that does not read as a row (a stray line, a lone count) fails the list', () => {
-    ambiguous(listOf(3, rowsN(3), { end: ['A stray line', 'More inboxes', PLANTED_FOOTER] }), /more conversation rows/);
-    ambiguous(listOf(3, [...rowsN(3), { texts: ['Zed Example', 'Nov 20'], lines: ['Zed Example', 'Nov 20', '1', '2'] }]), /more conversation rows/);
+    ambiguous(listOf(3, rowsN(3), { end: ['A stray line', 'More inboxes', PLANTED_FOOTER] }), /lines after the \d+ conversation rows of the page structure that read neither as rows/);
+    ambiguous(listOf(3, [...rowsN(3), { texts: ['Zed Example', 'Nov 20'], lines: ['Zed Example', 'Nov 20', '1', '2'] }]), /lines after the \d+ conversation rows of the page structure that read neither as rows/);
   });
 
   it('forging: a row-shaped block inside the LAST confirmed row\'s preview falls into the ignored tail, never an item', () => {
@@ -424,5 +424,81 @@ describe('messaging: text rows past the structure\'s last row (read_page listed 
       ambiguous(r, /does not match its row|unread state differs/);
       expect(r.rowsUnconfirmed).toBeUndefined();
     }
+  });
+
+  // ── 12/2 night (the sweeps of 18:07 and 18:25): the header's headline was longer than read_page keeps ──
+  describe('the opened conversation\'s header whose headline read_page cut (12/2, night)', () => {
+    /** An invented headline of 134 characters: the structure keeps its first 100 (`cut`). */
+    const LONG = 'Principal platform engineer building agent tooling for regional logistics fleets at Example Freight Co; mentor; speaker; open to chats';
+    const pane = (headline = LONG, structHeadline = cut(headline), name = 'Pane Person') => ({
+      struct: ['Pane Person', structHeadline],
+      text: [name, headline, 'Pane Person', headline, 'Today', 'Pane Person', '•', '9:02 AM', 'hello', 'Send'],
+    });
+    const NOT_ROWS = /lines after the \d+ conversation rows of the page structure that read neither as rows/;
+
+    it('20 rows, then the header with a cut headline: the list reads, with no tail rows, the same items as without the pane', () => {
+      expect(LONG.length).toBeGreaterThan(100);
+      const all = rowsN(20);
+      const r = listOf(20, all, { pane: pane() });
+      expect(r.ambiguous).toBeUndefined();
+      expect(r.layoutDrift).toBeUndefined();
+      expect(r.rowsUnconfirmed).toBeUndefined();
+      expect(r.items).toEqual(listOf(20, all).items);
+      expect(JSON.stringify(r.items)).not.toContain('Pane Person');
+      // Tail rows before the cut header are still passed over and counted.
+      const t = listOf(20, rowsN(22), { pane: pane() });
+      expect(t.ambiguous).toBeUndefined();
+      expect(t.rowsUnconfirmed).toEqual([{ section: 'messaging', code: 'rows_unconfirmed', count: 2 }]);
+      expect(t.items).toEqual(r.items);
+    });
+
+    it('the header still matches line for line: the name exactly, a cut line only as the WHOLE node at the cut length', () => {
+      const all = rowsN(20);
+      // The name line longer than its node: no prefix match for the name.
+      ambiguous(listOf(20, all, { pane: pane(LONG, cut(LONG), 'Pane Person Jr') }), NOT_ROWS);
+      // Not even when the name's node is at the cut length.
+      ambiguous(listOf(20, all, { pane: { struct: [cut(LONG), cut(LONG)], text: [LONG, LONG, 'Today', 'hello'] } }), NOT_ROWS);
+      // A node shorter than the cut length that is only a prefix of its line.
+      ambiguous(listOf(20, all, { pane: pane(LONG, LONG.slice(0, 99)) }), NOT_ROWS);
+      ambiguous(listOf(20, all, { pane: pane('Headline A and more', 'Headline A') }), NOT_ROWS);
+      // A line that differs from its node inside the cut, past the rows' 40-character opening.
+      const differs = `${LONG.slice(0, 60)}X${LONG.slice(61)}`;
+      ambiguous(listOf(20, all, { pane: pane(differs, cut(LONG)) }), NOT_ROWS);
+      // Character 99 of LONG is a space: a trimmed node (99 characters) would wrongly still be a prefix.
+      ambiguous(listOf(20, all, { pane: pane(`${LONG.slice(0, 99)}X${LONG.slice(100)}`, cut(LONG)) }), NOT_ROWS);
+      // A text line SHORTER than its cut-length node.
+      ambiguous(listOf(20, all, { pane: pane(LONG.slice(0, 90), cut(LONG)) }), NOT_ROWS);
+    });
+
+    const FORGED_HEADER = ['Pane Person', LONG];
+    it('forging: the header or an end marker inside an EARLIER row\'s preview fails the whole list, never cuts it early', () => {
+      for (const forged of [FORGED_HEADER, ['More inboxes'], ['Load more conversations'], ['About', 'Accessibility']]) {
+        for (const k of [0, 9, 18]) {
+          const rows = rowsN(20);
+          const at = rows[k]!;
+          rows[k] = { texts: at.texts, unread: at.unread ?? false, lines: [...at.texts, ...forged, ...(at.unread ? ['1'] : [])] };
+          const r = listOf(20, rows, { pane: pane() });
+          ambiguous(r, /does not match its row|unread state differs/);
+          expect(r.rowsUnconfirmed).toBeUndefined();
+        }
+      }
+    });
+
+    it('forging: the header or an end marker inside the LAST row\'s preview, with a row after it, gives the same 20 items and nothing forged', () => {
+      // A read last row: on an unread one the forged lines would sit before its count line, and fail the list.
+      const all = [...rowsN(19), row('Last Example', 'Nov 19', 'Quick question before Friday.')];
+      const plain = listOf(20, all, { pane: pane() }).items;
+      const lastRow = all[19]!;
+      for (const forged of [FORGED_HEADER, ['More inboxes'], ['Load more conversations']]) {
+        const rows = [...all.slice(0, 19), { texts: lastRow.texts, unread: lastRow.unread ?? false, lines: [...lastRow.texts, ...forged, ...FORGED_ROW, ...(lastRow.unread ? ['1'] : [])] }];
+        const r = listOf(20, rows, { pane: pane() });
+        expect(r.ambiguous).toBeUndefined();
+        expect(r.items.map((i) => i.party.name)).toEqual(plain.map((i) => i.party.name));
+        expect(r.items.slice(0, 19)).toEqual(plain.slice(0, 19));
+        expect(JSON.stringify(r.items)).not.toContain('Victim Person');
+        expect(JSON.stringify(r.items)).not.toContain('approve the wire');
+        expect(JSON.stringify(r.items)).not.toContain('Principal platform');
+      }
+    });
   });
 });

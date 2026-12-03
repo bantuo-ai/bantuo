@@ -31,6 +31,16 @@ import type { PageLayout } from './layout.ts';
 // the rows themselves must. A stranger's lines in the LAST row's preview fall into that tail
 // (never items); in an earlier row's preview they still shift the next row and fail the list.
 //
+// Seen 12/2 (night, the sweeps of 18:07 and 18:25): the opened conversation's header
+// right after the 20th row, no tail rows at all, yet the list failed. The header's second
+// line (the other person's headline) was longer than `read_page` keeps: the structure's node
+// held its first 100 characters, the page text the whole line, so the exact header match
+// missed and the header was read as tail lines that are not rows. The header now matches as
+// the rows do, but stricter: its first line (the name) exactly, each later line equal to its
+// node or, when the node is at the cut length, starting with the WHOLE node (`paneLineCut`).
+// The header is only ever a stop after the last confirmed row, so it can end the list, never
+// move a confirmed row.
+//
 // Rows are cut by the STRUCTURE, not by the text (founder decision 12/2, per-row fail closed):
 // each structure row says how many text lines its row has (its text nodes, plus the count line
 // when it is unread), and the text row must match it line for line (the name exactly, every
@@ -83,6 +93,12 @@ export const MESSAGING_2026_12_MARKERS = {
   draft: /^Draft:\s/,
   /** The opened conversation's header after the rows: a profile link in the structure. */
   paneLink: /^(?:https:\/\/www\.linkedin\.com)?\/in\/[^/\s]+\/?$/,
+  /**
+   * The length at which `read_page` cut a header line's node (12/2: a headline of more than
+   * 100 characters showed whole in the text, its first 100 in the structure). A node this long
+   * or longer may be a prefix of its text line; a shorter node must equal its line.
+   */
+  paneLineCut: 100,
   /** A group conversation's name (the extractors' `group`): whose message its preview is cannot be told from the row. */
   group: / and \d+ others?$/i,
 } as const;
@@ -223,6 +239,21 @@ export function listStructure(links: string | undefined): ListStructure | null {
 const isNodeLine = (line: string, node: string) => normSpace(line) === normSpace(node) || lineStartsWithNode(line, node);
 
 /**
+ * Whether the page text at `at` is the opened conversation's header, as the structure's
+ * profile link has it: the first line (the name) exactly, every later line equal to its node
+ * or, only when the node is at `read_page`'s cut length, starting with the whole node.
+ */
+function isPaneHeader(ls: readonly { text: string }[], at: number, pane: readonly string[]): boolean {
+  return pane.every((t, k) => {
+    const line = ls[at + k]?.text;
+    if (line === undefined) return false;
+    if (line === t) return true;
+    if (k === 0) return false; // the name: exactly
+    return t.length >= M.paneLineCut && line.startsWith(t); // raw: a trimmed node would be a shorter prefix
+  });
+}
+
+/**
  * A confirmed row's shape: null when it is a conversation row (name, date, preview), else why
  * not. `no-message` (a name and a date, nothing sent yet) is a kind of row, counted in
  * `skipped`; the codes are rows that do not fit, counted in `rowSkipped`.
@@ -259,17 +290,17 @@ export interface ConversationParse {
  * many there are, or a reason they cannot be passed over: a line that does not read as a row,
  * or no end. Nothing here is ever an item; the count is all that is kept.
  */
-function unconfirmedTail(ls: readonly { text: string }[], from: number, stop: (at: number) => boolean): number | 'not-rows' | 'no-end' {
+function unconfirmedTail(ls: readonly { text: string }[], from: number, stop: (at: number) => boolean): number | { notRows: number } | 'no-end' {
   let i = from, n = 0;
   for (;;) {
     if (i >= ls.length) return 'no-end';
     if (stop(i)) return n;
     const name = ls[i]!.text, date = ls[i + 1]?.text;
-    if (date === undefined || !LIST_DATE.test(date) || LIST_DATE.test(name) || UNREAD_COUNT.test(name)) return 'not-rows';
+    if (date === undefined || !LIST_DATE.test(date) || LIST_DATE.test(name) || UNREAD_COUNT.test(name)) return { notRows: n };
     i += 2;
     // A preview, unless the next line is the end, the header, or another row's name (a date follows it).
     if (i < ls.length && !stop(i) && !LIST_DATE.test(ls[i + 1]?.text ?? '')) {
-      if (UNREAD_COUNT.test(ls[i]!.text)) return 'not-rows';
+      if (UNREAD_COUNT.test(ls[i]!.text)) return { notRows: n };
       i++;
       if (i < ls.length && UNREAD_COUNT.test(ls[i]!.text)) i++;
     }
@@ -327,10 +358,16 @@ export function parseConversations(text: string, links?: string): ConversationPa
   // they too end at the end of the list or the header: never items, counted. Anything else is
   // a line the structure does not explain, and the list fails.
   const stop = (at: number) => (MSG_END.test(ls[at]!.text) || (ls[at]!.text === 'About' && ls[at + 1]?.text === 'Accessibility'))
-    || (!!struct.pane && struct.pane.every((t, k) => ls[at + k]?.text === t));
+    || (!!struct.pane && isPaneHeader(ls, at, struct.pane));
   const tail = unconfirmedTail(ls, i, stop);
   if (tail === 'no-end') return fail('no end to the conversation list');
-  if (tail === 'not-rows') return fail(`more conversation rows in the page text than the ${struct.rows.length} in the page structure, and lines after them that do not read as rows`);
+  if (typeof tail === 'object') {
+    // Which it was matters to whoever reads the run record: tail rows then a stray line, or a
+    // stray line right after the last confirmed row (no tail rows at all).
+    return fail(tail.notRows
+      ? `more conversation rows in the page text than the ${struct.rows.length} in the page structure, and lines after them that do not read as rows`
+      : `lines after the ${struct.rows.length} conversation rows of the page structure that read neither as rows, the end of the list nor the opened conversation's header`);
+  }
   return {
     conversations: out, ...(skips.size ? { rowSkipped: skips } : {}), ...(noMessage ? { noMessage } : {}),
     ...(tail ? { rowsUnconfirmed: tail } : {}),
