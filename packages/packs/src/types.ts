@@ -134,6 +134,17 @@ export interface ParseRowSkip {
   readonly count: number;
 }
 
+/**
+ * Rows in the page text past the last row of the page structure (12/2, messaging only): the
+ * first N text rows matched the N structure rows one for one, and the text went on. Those
+ * extra rows cannot be confirmed, so they are passed over: no items, counted. Never their text.
+ */
+export interface ParseRowsUnconfirmed {
+  readonly section: string;
+  readonly code: 'rows_unconfirmed';
+  readonly count: number;
+}
+
 export interface LayoutDrift {
   readonly page: string;
   /** The layout that was recognized and then failed its checks, or `unrecognized`. */
@@ -156,6 +167,8 @@ export interface ParseResult {
    * structure confirmed the row's boundaries, but its shape did not fit. Counted per code.
    */
   readonly rowSkipped?: ParseRowSkip[];
+  /** Rows in the page text past the structure's last row, passed over (messaging only). Counted per section. */
+  readonly rowsUnconfirmed?: ParseRowsUnconfirmed[];
   /**
    * The registered layout the page was recognized as (e.g. `notifications@2026-12`), or
    * `unrecognized` when the page has a parser but no registered layout matched it.

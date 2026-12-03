@@ -23,6 +23,14 @@ import type { PageLayout } from './layout.ts';
 // (the other person's name and headline, the two text nodes of a profile link that follows
 // the row list in the structure), then the thread itself. That pane is never read.
 //
+// Seen 12/2 (the first scheduled sweep): the page text held more conversation rows than the
+// 20 the structure listed (`read_page` most likely caps or virtualizes the list). When the
+// first N text rows match the N structure rows under every check below, the text rows after
+// the Nth are passed over: no items, counted as `rows_unconfirmed`. They must each read as a
+// row by text shape and end at the end of the list or the opened conversation's header, as
+// the rows themselves must. A stranger's lines in the LAST row's preview fall into that tail
+// (never items); in an earlier row's preview they still shift the next row and fail the list.
+//
 // Rows are cut by the STRUCTURE, not by the text (founder decision 12/2, per-row fail closed):
 // each structure row says how many text lines its row has (its text nodes, plus the count line
 // when it is unread), and the text row must match it line for line (the name exactly, every
@@ -236,6 +244,37 @@ export interface ConversationParse {
   readonly rowSkipped?: ReadonlyMap<RowSkipCode, number>;
   /** Confirmed rows with no message yet: never items. */
   readonly noMessage?: number;
+  /**
+   * Rows in the page text past the structure's last row (12/2, first scheduled sweep): read as
+   * row-shaped lines up to the end of the list or the opened conversation's header, never items.
+   */
+  readonly rowsUnconfirmed?: number;
+}
+
+/**
+ * The rows in the page text after the structure's last row, up to the end of the list or the
+ * opened conversation's header (12/2, the first scheduled sweep: `read_page` listed 20 rows
+ * while the text went on). Each must read as a row by its TEXT shape alone: a name (not a date
+ * or a count), a date line, then an optional preview and an optional count line. Returns how
+ * many there are, or a reason they cannot be passed over: a line that does not read as a row,
+ * or no end. Nothing here is ever an item; the count is all that is kept.
+ */
+function unconfirmedTail(ls: readonly { text: string }[], from: number, stop: (at: number) => boolean): number | 'not-rows' | 'no-end' {
+  let i = from, n = 0;
+  for (;;) {
+    if (i >= ls.length) return 'no-end';
+    if (stop(i)) return n;
+    const name = ls[i]!.text, date = ls[i + 1]?.text;
+    if (date === undefined || !LIST_DATE.test(date) || LIST_DATE.test(name) || UNREAD_COUNT.test(name)) return 'not-rows';
+    i += 2;
+    // A preview, unless the next line is the end, the header, or another row's name (a date follows it).
+    if (i < ls.length && !stop(i) && !LIST_DATE.test(ls[i + 1]?.text ?? '')) {
+      if (UNREAD_COUNT.test(ls[i]!.text)) return 'not-rows';
+      i++;
+      if (i < ls.length && UNREAD_COUNT.test(ls[i]!.text)) i++;
+    }
+    n++;
+  }
 }
 
 export function parseConversations(text: string, links?: string): ConversationParse {
@@ -283,13 +322,19 @@ export function parseConversations(text: string, links?: string): ConversationPa
   }
 
   // After the last structure row, the text must be at the end of the list, or at the opened
-  // conversation's header exactly. Anything else is a row the structure does not have.
-  const atEnd = i < ls.length && (MSG_END.test(ls[i]!.text) || (ls[i]!.text === 'About' && ls[i + 1]?.text === 'Accessibility'));
-  const atPane = !!struct.pane && struct.pane.every((t, k) => ls[i + k]?.text === t);
-  if (!atEnd && !atPane) {
-    return fail(i >= ls.length ? 'no end to the conversation list' : `more conversation rows in the page text than the ${struct.rows.length} in the page structure`);
-  }
-  return { conversations: out, ...(skips.size ? { rowSkipped: skips } : {}), ...(noMessage ? { noMessage } : {}) };
+  // conversation's header exactly. Text rows past the structure's last row (12/2: `read_page`
+  // listed 20 while the text went on) are passed over only when every one reads as a row and
+  // they too end at the end of the list or the header: never items, counted. Anything else is
+  // a line the structure does not explain, and the list fails.
+  const stop = (at: number) => (MSG_END.test(ls[at]!.text) || (ls[at]!.text === 'About' && ls[at + 1]?.text === 'Accessibility'))
+    || (!!struct.pane && struct.pane.every((t, k) => ls[at + k]?.text === t));
+  const tail = unconfirmedTail(ls, i, stop);
+  if (tail === 'no-end') return fail('no end to the conversation list');
+  if (tail === 'not-rows') return fail(`more conversation rows in the page text than the ${struct.rows.length} in the page structure, and lines after them that do not read as rows`);
+  return {
+    conversations: out, ...(skips.size ? { rowSkipped: skips } : {}), ...(noMessage ? { noMessage } : {}),
+    ...(tail ? { rowsUnconfirmed: tail } : {}),
+  };
 }
 
 /**
@@ -328,7 +373,7 @@ export function parseConversations(text: string, links?: string): ConversationPa
 export function parseMessagingList(text: string, links: string | undefined, navigateResult: string | undefined, ref: RefMaker): ParseResult {
   const items: RawItem[] = [];
   const follow: PageSpec[] = [];
-  const { conversations: convs, ambiguous, rowSkipped, noMessage } = parseConversations(text, links);
+  const { conversations: convs, ambiguous, rowSkipped, noMessage, rowsUnconfirmed } = parseConversations(text, links);
   const refOf = (c: Conversation) => (c.threadId ? `dm:${c.threadId}` : ref('dm-list', c.name));
   const skipped = new Map<string, number>();
   if (noMessage) skipped.set('no-message', noMessage);
@@ -364,6 +409,7 @@ export function parseMessagingList(text: string, links: string | undefined, navi
     ...(skipped.size ? { skipped: [...skipped].map(([what, count]) => ({ section: 'messaging', what, count })) } : {}),
     ...(speakerUnknown ? { undetermined: [{ section: 'messaging', code: 'speaker_unknown' as const, count: speakerUnknown }] } : {}),
     ...(rowSkipped ? { rowSkipped: [...rowSkipped].map(([code, count]) => ({ section: 'messaging', code, count })) } : {}),
+    ...(rowsUnconfirmed ? { rowsUnconfirmed: [{ section: 'messaging', code: 'rows_unconfirmed' as const, count: rowsUnconfirmed }] } : {}),
     ...(ambiguous ? { ambiguous: [ambiguous] } : {}),
   };
 }
