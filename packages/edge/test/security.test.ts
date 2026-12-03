@@ -11,7 +11,7 @@ import { screenBody, SCREEN_PATTERNS } from '../src/screen.ts';
 import { readSettled, type SettledLine } from '../src/settled-log.ts';
 import { runStep, stepEnv, STEP_ENV_ALLOWLIST, type StepResult, type ToolResult, type ToolUse } from '../src/step-runner.ts';
 import { readerStep, writeMcpConfigs } from '../src/steps.ts';
-import { pageFromStream, readerWatch, sweep } from '../src/sweep.ts';
+import { pageFromStream, readerPrompt, readerWatch, sweep } from '../src/sweep.ts';
 import { FAKE_CLAUDE, PINNED_DEVICE, plantedBodies, rig, type Rig, type Scenario } from './harness.ts';
 
 /**
@@ -129,6 +129,29 @@ describe('F2: the page text comes only from the navigated tab, after the navigat
     const failed = readerWatch(page, linkedinPack.readerRoles);
     expect(failed.use(u('1', C('navigate'), { url: page.url, tabId: 1 }))).toBeNull();
     expect(failed.result('1', { text: 'net::ERR', isError: true })).toMatchObject({ code: 'READER_RULE', detail: 'the navigate failed' });
+  });
+});
+
+describe('the reader closes the tab it used (12/2: tabs were left behind)', () => {
+  it('is told to close its tab last, may close only that tab, and its page text still counts', () => {
+    const page = linkedin.START_PAGES[0]!;
+    const prompt = readerPrompt(page, 'dev');
+    expect(prompt).toMatch(/tabs_close_mcp with the same tabId/);
+    expect(prompt.indexOf('tabs_close_mcp')).toBeGreaterThan(prompt.indexOf('get_page_text'));
+    const w = readerWatch(page, linkedinPack.readerRoles);
+    const u = (id: string, name: string, input: unknown): ToolUse => ({ id, name, input });
+    expect(w.use(u('1', C('navigate'), { url: page.url, tabId: 7 }))).toBeNull();
+    expect(w.result('1', { text: 'ok', isError: false })).toBeNull();
+    expect(w.use(u('2', C('tabs_close_mcp'), { tabId: 8 }))).toMatchObject({ code: 'READER_RULE' });
+    expect(w.use(u('3', C('tabs_close_mcp'), { tabId: 7 }))).toBeNull();
+    const roles = linkedinPack.readerRoles;
+    const res = (uses: Array<[string, string, unknown]>, results: Array<[string, string]>) => ({
+      ok: true as const, text: 'done', toolUses: uses.map(([id, name, input]) => ({ id, name, input })),
+      toolResults: new Map(results.map(([id, text]) => [id, { text, isError: false }])),
+    });
+    const read = pageFromStream(res([['n', roles.navigate, { url: page.url, tabId: 7 }], ['g', roles.getPageText, { tabId: 7 }], ['c', roles.tabsClose, { tabId: 7 }]],
+      [['n', 'Navigated'], ['g', 'page text'], ['c', 'closed']]) as never, roles);
+    expect(read?.pageText).toBe('page text');
   });
 });
 
