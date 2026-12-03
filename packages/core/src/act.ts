@@ -1,0 +1,33 @@
+import { z } from 'zod';
+import { UUID } from './ids.ts';
+import { HEX256, hashCanonical, type Hex256 } from './hash.ts';
+import { TIMESTAMP } from './wire.ts';
+
+/**
+ * An act a person approves with one passkey touch (I9 machinery, T3 D3/D5): the exact
+ * thing shown, as `{type, ids, person, nonce, expiresAt}`. The plane derives the WebAuthn
+ * challenge from the act's hash, so one touch approves one named act and nothing else:
+ * an assertion made for another hold, another item or another person carries another
+ * challenge. The event that records the act stores this hash.
+ */
+export const ACT_TYPES = ['hold.release', 'passkey.remove'] as const;
+
+const common = {
+  person: z.string().regex(UUID),
+  /** 32 random bytes, hex: two acts on the same ids never share a hash. */
+  nonce: z.string().regex(HEX256),
+  expiresAt: z.string().regex(TIMESTAMP),
+};
+
+export const Act = z.discriminatedUnion('type', [
+  /** Release hold `holdId` on item `itemId`. */
+  z.strictObject({ type: z.literal('hold.release'), ids: z.strictObject({ holdId: z.string().regex(UUID), itemId: z.string().regex(UUID) }), ...common }),
+  /** Remove passkey `credentialId` (approved with another of the person's passkeys). */
+  z.strictObject({ type: z.literal('passkey.remove'), ids: z.strictObject({ credentialId: z.string().regex(/^[A-Za-z0-9_-]{1,1366}$/) }), ...common }),
+]);
+export type Act = z.infer<typeof Act>;
+
+/** The act's hash: SHA-256 over the canonical JSON of a domain tag and the act. */
+export function actHash(act: Act): Hex256 {
+  return hashCanonical(['bantuo/act/v1', act]);
+}

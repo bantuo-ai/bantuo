@@ -4,6 +4,7 @@ import type { Hex256 } from '../src/hash.ts';
 import { rulingId, type ItemId } from '../src/ids.ts';
 import { manifestHash, tupleHash, type PackManifest, type Tuple } from '../src/wire.ts';
 import { idem } from '../src/idempotency.ts';
+import { actHash, type Act } from '../src/act.ts';
 
 /** A fixed person's story: a seat, a type, one item, one ruling, one shadow verdict, then a hold on the item (T2). */
 export const PERSON = '6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d';
@@ -84,9 +85,53 @@ export function story(): EventRecord[] {
     },
     {
       person_id: PERSON, type: 'hold.raised', actor_kind: 'seat', actor_id: SEAT,
-      at: '2026-12-02T09:00:00Z', idempotency_key: idem.hold(ITEM),
+      // T2's key, kept as written then: `hold:<itemId>` reads as the item's first hold (T3, D5).
+      at: '2026-12-02T09:00:00Z', idempotency_key: `hold:${ITEM}`,
       payload: { holdId: HOLD, itemId: ITEM, reason: 'instruction', raisedBy: SEAT },
       content_hash: CIPHER_HOLD,
     },
+  ];
+}
+
+// T3: a card for the held item, the release, a blind answer that misses, its re-read, the
+// confirmed miss, done, and a second hold on the same item under its own key.
+export const CARD = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f';
+export const HOLD_2 = '8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e';
+export const CIPHER_HOLD_2 = h('event_content row for the second hold.raised');
+export const ACT: Extract<Act, { type: 'hold.release' }> = {
+  type: 'hold.release', ids: { holdId: HOLD, itemId: ITEM }, person: PERSON,
+  nonce: h('act nonce 1'), expiresAt: '2026-12-02T09:15:00Z',
+};
+export const ACT_HASH = actHash(ACT);
+export const ASSERTION_HASH = h('the passkey assertion for ACT');
+
+/** The T2 story, then T3's card, release, check and re-hold events. The chain vectors are made from this. */
+export function t3Story(): EventRecord[] {
+  const base = { person_id: PERSON, content_hash: null } as const;
+  const ids = { cardId: CARD, itemId: ITEM };
+  return [
+    ...story(),
+    { ...base, type: 'card.opened', actor_kind: 'plane', actor_id: 'plane:cards', at: '2026-12-02T09:00:00Z',
+      idempotency_key: idem.cardOpened(ITEM, 1),
+      payload: { ...ids, n: 1, kind: 'invite', rulingId: RULING, held: true, holdId: HOLD, dueAt: '2026-12-16T09:00:00Z' } },
+    { ...base, type: 'hold.released', actor_kind: 'person', actor_id: PERSON, at: '2026-12-02T09:10:00Z',
+      idempotency_key: idem.holdReleased(HOLD),
+      payload: { holdId: HOLD, itemId: ITEM, actHash: ACT_HASH, assertionHash: ASSERTION_HASH } },
+    { ...base, type: 'card.updated', actor_kind: 'plane', actor_id: 'plane:cards', at: '2026-12-02T09:10:00Z',
+      idempotency_key: idem.cardUpdated(CARD, 1),
+      payload: { ...ids, rulingId: RULING, held: false, holdId: null, reason: 'released' } },
+    { ...base, type: 'check.answered', actor_kind: 'person', actor_id: PERSON, at: '2026-12-02T09:11:00.25Z',
+      idempotency_key: idem.checkAnswered(RULING),
+      payload: { ...ids, rulingId: RULING, answer: 'accept', answerAction: 'accept', outcome: 'mismatch' } },
+    { ...base, type: 'check.reread', actor_kind: 'person', actor_id: PERSON, at: '2026-12-02T09:12:00Z',
+      idempotency_key: idem.checkReread(RULING), payload: { ...ids, rulingId: RULING, pick: 'one-off' } },
+    { ...base, type: 'miss.confirmed', actor_kind: 'plane', actor_id: 'plane:checks', at: '2026-12-02T09:12:00Z',
+      idempotency_key: idem.missConfirmed(RULING), payload: { ...ids, rulingId: RULING, decisionType: 'linkedin.invite.ignore' } },
+    { ...base, type: 'card.acted', actor_kind: 'person', actor_id: PERSON, at: '2026-12-02T09:13:00Z',
+      idempotency_key: idem.cardActed(CARD),
+      payload: { ...ids, rulingId: RULING, action: 'accept', answerAction: 'accept', proposed: false } },
+    { ...base, type: 'hold.raised', actor_kind: 'seat', actor_id: SEAT, at: '2026-12-03T09:00:00Z',
+      idempotency_key: idem.hold(ITEM, 2),
+      payload: { holdId: HOLD_2, itemId: ITEM, reason: 'trigger', raisedBy: SEAT }, content_hash: CIPHER_HOLD_2 },
   ];
 }

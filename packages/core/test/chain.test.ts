@@ -4,7 +4,7 @@ import { canonicalize } from '../src/canonical.ts';
 import { genesisHash, link, verifyChain } from '../src/chain.ts';
 import { chainedFields, type ChainedEvent } from '../src/record.ts';
 import type { Hex256 } from '../src/hash.ts';
-import { PERSON, story } from './fixtures.ts';
+import { PERSON, t3Story as story } from './fixtures.ts';
 
 interface Vectors {
   personId: string;

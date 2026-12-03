@@ -32,6 +32,12 @@ function walk(s: JsonSchema, path: string, out: LintViolation[]): void {
     }
   }
   const type = s['type'];
+  // A union of plain scalar types (a nullable boolean is `["boolean", "null"]`): it can hold no string.
+  if (Array.isArray(type)) {
+    if (type.length > 0 && type.every((t) => t === 'number' || t === 'integer' || t === 'boolean' || t === 'null')) return;
+    out.push({ path, problem: `unsupported schema (${JSON.stringify(type)})` });
+    return;
+  }
   switch (type) {
     case 'number':
     case 'integer':

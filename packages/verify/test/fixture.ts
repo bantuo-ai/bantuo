@@ -59,7 +59,7 @@ export function recordsWithHold(): EventRecord[] {
   const last = recs.at(-1)!;
   return [...recs, {
     person_id: PERSON, type: 'hold.raised', actor_kind: 'seat', actor_id: SEAT, at: '2026-12-02T09:00:00.000Z',
-    idempotency_key: idem.hold(ITEM_1),
+    idempotency_key: `hold:${ITEM_1}`, // T2's key
     payload: { holdId: '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d', itemId: ITEM_1, reason: 'instruction', raisedBy: SEAT },
     content_hash: h(`cipher hold after ${last.idempotency_key}`),
   }];
@@ -74,10 +74,49 @@ export function chained(recs = records()): ChainedEvent[] {
   });
 }
 
+/**
+ * T3: the same story, then a seat holds the second item, its card opens held, the person
+ * releases it with a passkey act, answers the blind card (a match) and marks it done.
+ */
+export const CARD = '7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+export const HOLD_T3 = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
+export function recordsT3(): EventRecord[] {
+  const r2 = rulingId(ITEM_2, 1, h('c2'), TH);
+  const ids = { cardId: CARD, itemId: ITEM_2 };
+  const base = { person_id: PERSON, content_hash: null };
+  const t3: EventRecord[] = [
+    { person_id: PERSON, type: 'hold.raised', actor_kind: 'seat', actor_id: SEAT, at: '', idempotency_key: idem.hold(ITEM_2, 1),
+      payload: { holdId: HOLD_T3, itemId: ITEM_2, reason: 'trigger', raisedBy: SEAT }, content_hash: h('cipher hold t3') },
+    { ...base, type: 'card.opened', actor_kind: 'plane', actor_id: 'plane:cards', at: '', idempotency_key: idem.cardOpened(ITEM_2, 1),
+      payload: { ...ids, n: 1, kind: 'invite', rulingId: r2, held: true, holdId: HOLD_T3, dueAt: '2026-12-20T00:00:00.000Z' } },
+    { ...base, type: 'hold.released', actor_kind: 'person', actor_id: PERSON, at: '', idempotency_key: idem.holdReleased(HOLD_T3),
+      payload: { holdId: HOLD_T3, itemId: ITEM_2, actHash: h('act'), assertionHash: h('assertion') } },
+    { ...base, type: 'card.updated', actor_kind: 'plane', actor_id: 'plane:cards', at: '', idempotency_key: idem.cardUpdated(CARD, 1),
+      payload: { ...ids, rulingId: r2, held: false, holdId: null, reason: 'released' } },
+    { ...base, type: 'check.answered', actor_kind: 'person', actor_id: PERSON, at: '', idempotency_key: idem.checkAnswered(r2),
+      payload: { ...ids, rulingId: r2, answer: 'ignore', answerAction: 'ignore', outcome: 'match' } },
+    { ...base, type: 'card.acted', actor_kind: 'person', actor_id: PERSON, at: '', idempotency_key: idem.cardActed(CARD),
+      payload: { ...ids, rulingId: r2, action: 'ignore', answerAction: 'ignore', proposed: true } },
+  ];
+  return [...records(), ...t3].map((r, i) => ({ ...r, at: at(i) }));
+}
+
+/** A format-2 (T3) export of these events, with the folds core computes. */
 export function exportFile(events = chained()) {
   return {
-    format: 'bantuo-export', formatVersion: 1, vocabularyVersion: 1, chainVersion: 1,
+    format: 'bantuo-export', formatVersion: 2, vocabularyVersion: 1, chainVersion: 1,
     personId: PERSON, genesis: genesisHash(PERSON), exportedAt: '2026-12-02T00:00:00.000Z',
     events, folds: foldAll(events),
   };
+}
+
+/** A format-1 export as T2 wrote it: hold rows without `n` or `releasedSeq`, no card or check tables. */
+export function exportFileV1(events = chained(recordsWithHold())) {
+  const x = exportFile(events);
+  const holds = Object.fromEntries(Object.entries(x.folds.holds).map(([k, row]) => {
+    const { n: _n, releasedSeq: _r, ...t2 } = row;
+    return [k, t2];
+  }));
+  const { cards: _c, checks: _k, ...t2Folds } = x.folds;
+  return { ...x, formatVersion: 1, folds: { ...t2Folds, holds } };
 }

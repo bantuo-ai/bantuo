@@ -54,11 +54,11 @@ describe('hold.raised (P1.1)', () => {
     }
   });
 
-  it('hold.released stays reserved, and only a person may ever write it', () => {
-    expect(EVENTS['hold.released'].payload).toBeNull();
+  it('hold.released (defined in T3) can only ever be written by a person', () => {
     expect(EVENTS['hold.released'].actors).toEqual(['person']);
-    const release = { ...hold(), type: 'hold.released', idempotency_key: 'release:x', content_hash: null };
-    expect(() => validateEvent(release)).toThrow(expect.objectContaining({ code: 'RESERVED_EVENT_TYPE' }));
+    const release = { ...hold(), type: 'hold.released', idempotency_key: 'release:x', content_hash: null,
+      payload: { holdId: HOLD, itemId: ITEM, actHash: CONTENT_2, assertionHash: CONTENT_2 } };
+    expect(() => validateEvent(release)).toThrow(expect.objectContaining({ code: 'ACTOR_NOT_ALLOWED' }));
   });
 });
 
@@ -67,7 +67,7 @@ describe('the hold fold (P1.4)', () => {
     const st = foldAll(chain(s));
     expect(FOLD_NAMES).toContain('holds');
     expect(st.holds).toEqual({
-      [ITEM]: { holdId: HOLD, itemId: ITEM, reason: 'instruction', raisedBy: SEAT, open: true, raisedSeq: s.length, lastSeq: s.length },
+      [ITEM]: { holdId: HOLD, itemId: ITEM, n: 1, reason: 'instruction', raisedBy: SEAT, open: true, releasedSeq: null, raisedSeq: s.length, lastSeq: s.length },
     });
   });
 
@@ -233,6 +233,6 @@ describe('checkSpan (P1.3)', () => {
 
 describe('the story the vectors are made from', () => {
   it('ends with a hold, and its content hash is the hold ciphertext', () => {
-    expect(hold()).toMatchObject({ type: 'hold.raised', idempotency_key: idem.hold(ITEM), content_hash: CIPHER_HOLD });
+    expect(hold()).toMatchObject({ type: 'hold.raised', idempotency_key: `hold:${ITEM}`, content_hash: CIPHER_HOLD });
   });
 });
