@@ -9,4 +9,5 @@ export * from './payload-lint.ts';
 export * from './idempotency.ts';
 export * from './record.ts';
 export * from './chain.ts';
+export * from './act.ts';
 export * from './folds/index.ts';

@@ -3,7 +3,7 @@
   "chainVersion": 1,
   "personId": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
   "genesis": "db18b7b9dc54d8d37bf802baa53b9abdb221f320849fc5a2b1b038107baff368",
-  "head": "c1a193126d59a7733a16ecc5ee57a89b703f3a2e42a7f3ae26e6af2fcfdae628",
+  "head": "eba823cf8426251aafc15d5da913dce5cd107060f4233d7a3b8d0e798044455d",
   "events": [
     {
       "canonical": "{\"actor_id\":\"plane:exchange\",\"actor_kind\":\"plane\",\"at\":\"2026-12-01T09:00:00.000001Z\",\"content_hash\":null,\"idempotency_key\":\"seat:jti-0001\",\"payload\":{\"expiresAt\":\"2027-03-01T09:00:00Z\",\"scopes\":[\"items:write\",\"rulings:write\"],\"seatId\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"seat.created\"}",
@@ -133,6 +133,168 @@
       "seq": 60,
       "prev_hash": "2b0951b8a81478765b20cfc3958fd1e965512616dae65cba8c4b12f3cdcc8e56",
       "hash": "c1a193126d59a7733a16ecc5ee57a89b703f3a2e42a7f3ae26e6af2fcfdae628"
+    },
+    {
+      "canonical": "{\"actor_id\":\"plane:cards\",\"actor_kind\":\"plane\",\"at\":\"2026-12-02T09:00:00Z\",\"content_hash\":null,\"idempotency_key\":\"card:11111111-2222-4333-8444-555555555555:1\",\"payload\":{\"cardId\":\"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"dueAt\":\"2026-12-16T09:00:00Z\",\"held\":true,\"holdId\":\"7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"invite\",\"n\":1,\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"card.opened\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "card.opened",
+      "actor_kind": "plane",
+      "actor_id": "plane:cards",
+      "at": "2026-12-02T09:00:00Z",
+      "idempotency_key": "card:11111111-2222-4333-8444-555555555555:1",
+      "payload": {
+        "cardId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "n": 1,
+        "kind": "invite",
+        "rulingId": "62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+        "held": true,
+        "holdId": "7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+        "dueAt": "2026-12-16T09:00:00Z"
+      },
+      "seq": 70,
+      "prev_hash": "c1a193126d59a7733a16ecc5ee57a89b703f3a2e42a7f3ae26e6af2fcfdae628",
+      "hash": "e5b023bc8c5d178aae7a2a00c9e2e570df7aa9d66d7b1d7fd024ad257735b28c"
+    },
+    {
+      "canonical": "{\"actor_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"actor_kind\":\"person\",\"at\":\"2026-12-02T09:10:00Z\",\"content_hash\":null,\"idempotency_key\":\"release:7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d\",\"payload\":{\"actHash\":\"c25bd4263606fb51d3671a4003f9609ed6eead8617af1d035345f55be4f335c1\",\"assertionHash\":\"7e54dd0dfed9f7d50a06a6ecc19d9cda6d4ca7f50a55d2648acbf3a3d98844fe\",\"holdId\":\"7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d\",\"itemId\":\"11111111-2222-4333-8444-555555555555\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"hold.released\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "hold.released",
+      "actor_kind": "person",
+      "actor_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "at": "2026-12-02T09:10:00Z",
+      "idempotency_key": "release:7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+      "payload": {
+        "holdId": "7a7b7c7d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "actHash": "c25bd4263606fb51d3671a4003f9609ed6eead8617af1d035345f55be4f335c1",
+        "assertionHash": "7e54dd0dfed9f7d50a06a6ecc19d9cda6d4ca7f50a55d2648acbf3a3d98844fe"
+      },
+      "seq": 80,
+      "prev_hash": "e5b023bc8c5d178aae7a2a00c9e2e570df7aa9d66d7b1d7fd024ad257735b28c",
+      "hash": "40a937277caf86ca31691c854b1d9d04cf3ae067df489f3aa8abf023179ceedd"
+    },
+    {
+      "canonical": "{\"actor_id\":\"plane:cards\",\"actor_kind\":\"plane\",\"at\":\"2026-12-02T09:10:00Z\",\"content_hash\":null,\"idempotency_key\":\"card-upd:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f:1\",\"payload\":{\"cardId\":\"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"held\":false,\"holdId\":null,\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"reason\":\"released\",\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"card.updated\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "card.updated",
+      "actor_kind": "plane",
+      "actor_id": "plane:cards",
+      "at": "2026-12-02T09:10:00Z",
+      "idempotency_key": "card-upd:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f:1",
+      "payload": {
+        "cardId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "rulingId": "62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+        "held": false,
+        "holdId": null,
+        "reason": "released"
+      },
+      "seq": 90,
+      "prev_hash": "40a937277caf86ca31691c854b1d9d04cf3ae067df489f3aa8abf023179ceedd",
+      "hash": "f2c8a1257a927aa4753bff65a1158dd653ba4e4780767a851a5366d35cb71476"
+    },
+    {
+      "canonical": "{\"actor_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"actor_kind\":\"person\",\"at\":\"2026-12-02T09:11:00.25Z\",\"content_hash\":null,\"idempotency_key\":\"check:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\",\"payload\":{\"answer\":\"accept\",\"answerAction\":\"accept\",\"cardId\":\"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"outcome\":\"mismatch\",\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"check.answered\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "check.answered",
+      "actor_kind": "person",
+      "actor_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "at": "2026-12-02T09:11:00.25Z",
+      "idempotency_key": "check:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+      "payload": {
+        "cardId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "rulingId": "62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+        "answer": "accept",
+        "answerAction": "accept",
+        "outcome": "mismatch"
+      },
+      "seq": 100,
+      "prev_hash": "f2c8a1257a927aa4753bff65a1158dd653ba4e4780767a851a5366d35cb71476",
+      "hash": "6a219d27901baef9b9ab6816940d013aa2aab2681c4521f12acc080022f505ef"
+    },
+    {
+      "canonical": "{\"actor_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"actor_kind\":\"person\",\"at\":\"2026-12-02T09:12:00Z\",\"content_hash\":null,\"idempotency_key\":\"reread:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\",\"payload\":{\"cardId\":\"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"pick\":\"one-off\",\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"check.reread\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "check.reread",
+      "actor_kind": "person",
+      "actor_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "at": "2026-12-02T09:12:00Z",
+      "idempotency_key": "reread:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+      "payload": {
+        "cardId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "rulingId": "62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+        "pick": "one-off"
+      },
+      "seq": 110,
+      "prev_hash": "6a219d27901baef9b9ab6816940d013aa2aab2681c4521f12acc080022f505ef",
+      "hash": "4944d45a8c76757c39b4c1cd8b477fa013c2a6135840662b00b102b54955f211"
+    },
+    {
+      "canonical": "{\"actor_id\":\"plane:checks\",\"actor_kind\":\"plane\",\"at\":\"2026-12-02T09:12:00Z\",\"content_hash\":null,\"idempotency_key\":\"miss:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\",\"payload\":{\"cardId\":\"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"decisionType\":\"linkedin.invite.ignore\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"miss.confirmed\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "miss.confirmed",
+      "actor_kind": "plane",
+      "actor_id": "plane:checks",
+      "at": "2026-12-02T09:12:00Z",
+      "idempotency_key": "miss:62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+      "payload": {
+        "cardId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "rulingId": "62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+        "decisionType": "linkedin.invite.ignore"
+      },
+      "seq": 120,
+      "prev_hash": "4944d45a8c76757c39b4c1cd8b477fa013c2a6135840662b00b102b54955f211",
+      "hash": "fafb5d77019ea2283c109b1acc1ba714a78d381b2c8b31d92d2f82e624815bd4"
+    },
+    {
+      "canonical": "{\"actor_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"actor_kind\":\"person\",\"at\":\"2026-12-02T09:13:00Z\",\"content_hash\":null,\"idempotency_key\":\"card-done:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"payload\":{\"action\":\"accept\",\"answerAction\":\"accept\",\"cardId\":\"3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"proposed\":false,\"rulingId\":\"62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"card.acted\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": null,
+      "type": "card.acted",
+      "actor_kind": "person",
+      "actor_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "at": "2026-12-02T09:13:00Z",
+      "idempotency_key": "card-done:3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+      "payload": {
+        "cardId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "rulingId": "62e93f5ee884d90273048934127e02a2e5f2341a77871a879e68575cede7f35a",
+        "action": "accept",
+        "answerAction": "accept",
+        "proposed": false
+      },
+      "seq": 130,
+      "prev_hash": "fafb5d77019ea2283c109b1acc1ba714a78d381b2c8b31d92d2f82e624815bd4",
+      "hash": "7ccae00b4fa3b9d99aae0bdde0598069e950618a8aafebf47304fad7b1b94139"
+    },
+    {
+      "canonical": "{\"actor_id\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"actor_kind\":\"seat\",\"at\":\"2026-12-03T09:00:00Z\",\"content_hash\":\"e49b001981404727fdeac7e5d3480ec1bf07f9982d1814ddca295138259e1eae\",\"idempotency_key\":\"hold:11111111-2222-4333-8444-555555555555:2\",\"payload\":{\"holdId\":\"8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e\",\"itemId\":\"11111111-2222-4333-8444-555555555555\",\"raisedBy\":\"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"reason\":\"trigger\"},\"person_id\":\"6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d\",\"type\":\"hold.raised\"}",
+      "person_id": "6f1c3a52-8d0e-4b7a-9c1e-2f4d5a6b7c8d",
+      "content_hash": "e49b001981404727fdeac7e5d3480ec1bf07f9982d1814ddca295138259e1eae",
+      "type": "hold.raised",
+      "actor_kind": "seat",
+      "actor_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "at": "2026-12-03T09:00:00Z",
+      "idempotency_key": "hold:11111111-2222-4333-8444-555555555555:2",
+      "payload": {
+        "holdId": "8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+        "itemId": "11111111-2222-4333-8444-555555555555",
+        "reason": "trigger",
+        "raisedBy": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+      },
+      "seq": 140,
+      "prev_hash": "7ccae00b4fa3b9d99aae0bdde0598069e950618a8aafebf47304fad7b1b94139",
+      "hash": "eba823cf8426251aafc15d5da913dce5cd107060f4233d7a3b8d0e798044455d"
     }
   ]
 }

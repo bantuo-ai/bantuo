@@ -31,9 +31,11 @@ describe('the vocabulary is closed at version 1', () => {
     expect([...EVENT_TYPES].sort()).toEqual([...DESIGN_EVENTS].sort());
   });
 
-  it('T1 and T2 define payloads for exactly nine types (T2 adds hold.raised)', () => {
+  it('T1 to T3 define payloads for exactly nineteen types (T3 adds holds released, cards and checks)', () => {
     expect([...IMPLEMENTED_EVENT_TYPES].sort()).toEqual([
-      'hold.raised', 'item.duplicate', 'item.observed', 'ruling.recorded', 'ruling.voided',
+      'card.acted', 'card.declined', 'card.deferred', 'card.expired', 'card.opened', 'card.updated',
+      'check.answered', 'check.reread',
+      'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'miss.confirmed', 'ruling.recorded', 'ruling.voided',
       'seat.created', 'seat.revoked', 'type.created', 'verdict.issued',
     ]);
   });
@@ -110,6 +112,11 @@ describe('the payload lint keeps content out of the log', () => {
     expect(lintPayloadSchema(z.object({ itemId: p.uuid() }))).toEqual([expect.objectContaining({ problem: expect.stringContaining('open object') })]);
   });
 
+  it('a nullable boolean or number passes (T3), a nullable free string fails', () => {
+    expect(lintPayloadSchema(z.strictObject({ proposed: z.boolean().nullable(), n: z.number().nullable() }))).toEqual([]);
+    expect(lintPayloadSchema(z.strictObject({ note: z.string().nullable() })).length).toBeGreaterThan(0);
+  });
+
   it('sabotage: a record of strings fails', () => {
     expect(lintPayloadSchema(z.strictObject({ fields: z.record(z.string(), z.string()) })).length).toBeGreaterThan(0);
   });
@@ -118,13 +125,14 @@ describe('the payload lint keeps content out of the log', () => {
 describe('idempotency keys follow the contract table', () => {
   it('no two key builders can produce the same key: each has its own prefix', () => {
     const keys = [idem.item('email', CONTENT_1), idem.itemChanged(ITEM, 2), idem.itemDuplicate(SEAT as never, ITEM, 2),
-      idem.ruling(ITEM, 1, CONTENT_1, CONTENT_1), idem.hold(ITEM), idem.rulingVoided(CONTENT_1 as never), idem.verdict(CONTENT_1 as never)];
+      idem.ruling(ITEM, 1, CONTENT_1, CONTENT_1), idem.hold(ITEM, 1), idem.holdReleased(ITEM), idem.cardOpened(ITEM, 1), idem.cardUpdated(ITEM, 1), idem.cardActed(ITEM), idem.cardDeferred(ITEM, 1), idem.cardDeclined(ITEM), idem.cardExpired(ITEM), idem.checkAnswered(ITEM), idem.checkReread(ITEM), idem.missConfirmed(ITEM), idem.rulingVoided(CONTENT_1 as never), idem.verdict(CONTENT_1 as never)];
     expect(new Set(keys.map((k) => k.split(':')[0])).size).toBe(keys.length);
   });
 
   it('spells each key the way the design does', () => {
     expect(idem.item('linkedin', CONTENT_1)).toBe(`item:linkedin:${CONTENT_1}`);
-    expect(idem.hold(ITEM)).toBe(`hold:${ITEM}`);
+    expect(idem.hold(ITEM, 1)).toBe(`hold:${ITEM}:1`);
+    expect(idem.hold(ITEM, 3)).toBe(`hold:${ITEM}:3`);
     expect(idem.ruling(ITEM, 2, CONTENT_1, CONTENT_1)).toBe(`ruling:${ITEM}:2:${CONTENT_1}:${CONTENT_1}`);
     expect(idem.itemChanged(ITEM, 3)).toBe(`chg:${ITEM}:3`);
     expect(idem.execution('run-1')).toBe('exec:run-1');

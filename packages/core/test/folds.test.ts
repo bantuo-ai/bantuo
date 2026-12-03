@@ -107,7 +107,7 @@ describe('folds', () => {
 
   it('refuse a reserved event type', () => {
     const ev = chain(story())[0]!;
-    expect(() => applyEvent(emptyState(), { ...ev, type: 'card.opened' })).toThrow(/RESERVED_EVENT_TYPE/);
+    expect(() => applyEvent(emptyState(), { ...ev, type: 'check.drawn' })).toThrow(/RESERVED_EVENT_TYPE/);
   });
 
   it('carry the content hash of the item, not its text', () => {

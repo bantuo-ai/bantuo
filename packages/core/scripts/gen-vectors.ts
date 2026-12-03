@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { canonicalize } from '../src/canonical.ts';
 import { CHAIN_VERSION, genesisHash, link } from '../src/chain.ts';
 import { chainedFields } from '../src/record.ts';
-import { PERSON, story } from '../test/fixtures.ts';
+import { PERSON, t3Story as story } from '../test/fixtures.ts';
 
 let prev = genesisHash(PERSON);
 const events = story().map((rec, i) => {

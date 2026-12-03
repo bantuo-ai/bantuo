@@ -3,7 +3,7 @@ import { FOLD_NAMES } from '@bantuo/core';
 import { verifyText } from '../src/report.ts';
 import { checkFolds } from '../src/checks.ts';
 import { parseExport } from '../src/export-file.ts';
-import { chained, exportFile, recordsWithHold } from './fixture.ts';
+import { chained, exportFile, exportFileV1, recordsWithHold } from './fixture.ts';
 
 /** T2 (roadmap P2.7): the holds fold, added to export format 1 without a version bump. */
 
@@ -13,8 +13,8 @@ const check2 = (x: unknown) => verify(x).checks.find((c) => c.id === 2)!;
 /** An export as T1 wrote it: no holds table at all. */
 function t1Export() {
   const x = exportFile();
-  const { holds: _h, ...folds } = x.folds;
-  return { ...x, folds };
+  const { holds: _h, cards: _c, checks: _k, ...folds } = x.folds;
+  return { ...x, formatVersion: 1, folds };
 }
 
 describe('holds in the export', () => {
@@ -40,7 +40,7 @@ describe('holds in the export', () => {
 
   it('dropping the holds table while the events raise a hold fails check 2 at the hold\'s seq', () => {
     const events = chained(recordsWithHold());
-    const x = exportFile(events);
+    const x = exportFileV1(events); // format 1: the holds table is optional there
     const { holds: _h, ...folds } = x.folds;
     const c = check2({ ...x, folds });
     expect(c).toMatchObject({ status: 'fail', seq: events.at(-1)!.seq });
@@ -50,7 +50,7 @@ describe('holds in the export', () => {
   it('a hold row the events never made fails check 2', () => {
     const x = exportFile();
     const itemId = Object.keys(x.folds.items)[0]!;
-    x.folds.holds[itemId] = { holdId: itemId, itemId, reason: 'instruction', raisedBy: itemId, open: true, raisedSeq: 1, lastSeq: 1 };
+    x.folds.holds[itemId] = { holdId: itemId, itemId, n: 1, reason: 'instruction', raisedBy: itemId, open: true, releasedSeq: null, raisedSeq: 1, lastSeq: 1 };
     expect(check2(x)).toMatchObject({ status: 'fail', seq: 1 });
   });
 

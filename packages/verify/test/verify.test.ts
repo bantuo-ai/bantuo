@@ -91,7 +91,7 @@ describe('check 2: folds recompute (P4.2)', () => {
 
   it('events that cannot fold fail at that seq, even when the chain is whole', () => {
     const recs = records();
-    recs[5] = { ...recs[5]!, type: 'card.opened' }; // a reserved type, chained correctly
+    recs[5] = { ...recs[5]!, type: 'check.drawn' }; // a reserved type, chained correctly
     const x = { ...exportFile(), events: chained(recs) }; // folds from the good export
     expect(check(x, 1).status).toBe('pass');
     expect(check(x, 2)).toMatchObject({ status: 'fail', seq: x.events[5]!.seq, detail: expect.stringContaining('RESERVED_EVENT_TYPE') });
@@ -101,7 +101,7 @@ describe('check 2: folds recompute (P4.2)', () => {
 describe('a file this version cannot read is reported, never guessed at', () => {
   it.each([
     ['not JSON', '{'],
-    ['another format version', JSON.stringify({ ...exportFile(), formatVersion: 2 })],
+    ['another format version', JSON.stringify({ ...exportFile(), formatVersion: 3 })],
     ['another vocabulary version', JSON.stringify({ ...exportFile(), vocabularyVersion: 2 })],
     ['an unknown field', JSON.stringify({ ...exportFile(), extra: 1 })],
     ['content in an event', JSON.stringify({ ...exportFile(), events: exportFile().events.map((e, i) => (i === 1 ? { ...e, content: 'hi' } : e)) })],

@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { CHANNELS } from './ids.ts';
 import { p } from './payload.ts';
-import { Answer, EDGE_CHECK_CODES, HOLD_REASONS, VERDICTS, VERDICT_REASONS } from './wire.ts';
+import {
+  Answer, CARD_UPDATE_REASONS, CHECK_OUTCOMES, EDGE_CHECK_CODES, HOLD_REASONS, REREAD_PICKS, VERDICTS, VERDICT_REASONS,
+} from './wire.ts';
 
 /**
  * The closed event vocabulary, version 1 (design, "Event vocabulary and plane schema",
@@ -86,7 +88,7 @@ const payloads = {
   /**
    * A seat holds an item (T2): the extractor found an instruction, or a code check fired.
    * The instruction span is content (encrypted); the payload holds ids and the reason only.
-   * Only a person releases a hold (`hold.released`, reserved until T3).
+   * Only a person releases a hold (`hold.released`, T3).
    */
   'hold.raised': z.strictObject({
     holdId: p.uuid(),
@@ -101,6 +103,98 @@ const payloads = {
     reason: z.enum(VERDICT_REASONS),
     showsRuling: z.boolean(),
   }),
+  /**
+   * T3 (D5): a person releases a hold, in two steps, the second a passkey touch bound to
+   * this act. The payload holds the act's hash (core `actHash`) and the hash of the
+   * assertion that approved it; the assertion itself is not content and is not kept.
+   */
+  'hold.released': z.strictObject({
+    holdId: p.uuid(),
+    itemId: p.uuid(),
+    actHash: p.hex256(),
+    assertionHash: p.hex256(),
+  }),
+  /** T3: the plane opens a card for a `card` or `held` verdict, or for a hold (P2.9). */
+  'card.opened': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    /** The card's number on its item: a closed card's item gets card n + 1 when a new ruling or hold arrives. */
+    n: z.int().min(1),
+    kind: p.segment(),
+    rulingId: p.hex256().nullable(),
+    held: z.boolean(),
+    holdId: p.uuid().nullable(),
+    dueAt: p.timestamp(),
+  }),
+  /** T3: the same item arrives again while its card is open: the card is updated in place. */
+  'card.updated': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256().nullable(),
+    held: z.boolean(),
+    holdId: p.uuid().nullable(),
+    reason: z.enum(CARD_UPDATE_REASONS),
+  }),
+  /**
+   * T3: the person acted and marked the card done. `action` is the answer they acted on
+   * (from the kind's answer set), `answerAction` the kind's action it means, and
+   * `proposed` whether that was the ruling's action (null when the card has no scored
+   * ruling). A note, if any, is content.
+   */
+  'card.acted': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    /** The card's ruling when it was marked (null for a card with none). */
+    rulingId: p.hex256().nullable(),
+    action: p.segment(),
+    answerAction: p.segment().nullable(),
+    proposed: z.boolean().nullable(),
+  }),
+  /** T3: Later. The first defers to a day no later than the due date; a second parks the card. */
+  'card.deferred': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    until: p.timestamp().nullable(),
+    parks: z.boolean(),
+  }),
+  /** T3: No. Final; never asked again. */
+  'card.declined': z.strictObject({ cardId: p.uuid(), itemId: p.uuid() }),
+  /**
+   * T3 (D3): silence past the due date. An act reads as no and never runs; a blind check
+   * still unanswered is dropped (`checkDropped`), never read as agreement.
+   */
+  'card.expired': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256().nullable(),
+    checkDropped: z.boolean(),
+  }),
+  /**
+   * T3: a blind answer (I4: a person only). `outcome` is recomputed by the fold from the
+   * ruling and `answerAction`; a payload that disagrees is refused.
+   */
+  'check.answered': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256(),
+    answer: p.segment(),
+    answerAction: p.segment().nullable(),
+    outcome: z.enum(CHECK_OUTCOMES),
+  }),
+  /** T3 (R3): the four-way re-read of a mismatch, made with the ruling in view. */
+  'check.reread': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256(),
+    pick: z.enum(REREAD_PICKS),
+  }),
+  /** T3 (R3): a mismatch the re-read did not mark `label-wrong` is a miss, confirmed. */
+  'miss.confirmed': z.strictObject({
+    rulingId: p.hex256(),
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    decisionType: p.decisionType(),
+  }),
 } as const;
 
 function reserved(group: string, actors: readonly ActorKind[], content: EventSpec['content'] = 'none'): EventSpec {
@@ -114,23 +208,23 @@ export const EVENTS = {
   'outcome.observed': reserved('items', ['seat'], 'optional'),
   // Holds
   'hold.raised': { group: 'holds', actors: ['seat'], payload: payloads['hold.raised'], content: 'required' },
-  'hold.released': reserved('holds', ['person']),
+  'hold.released': { group: 'holds', actors: ['person'], payload: payloads['hold.released'], content: 'none' },
   // Rulings
   'ruling.recorded': { group: 'rulings', actors: ['seat'], payload: payloads['ruling.recorded'], content: 'required' },
   'ruling.voided': { group: 'rulings', actors: ['plane'], payload: payloads['ruling.voided'], content: 'none' },
   'verdict.issued': { group: 'rulings', actors: ['plane'], payload: payloads['verdict.issued'], content: 'none' },
   // Cards
-  'card.opened': reserved('cards', ['plane']),
-  'card.updated': reserved('cards', ['plane']),
-  'card.acted': reserved('cards', ['person'], 'optional'),
-  'card.deferred': reserved('cards', ['person']),
-  'card.declined': reserved('cards', ['person']),
-  'card.expired': reserved('cards', ['plane']),
+  'card.opened': { group: 'cards', actors: ['plane'], payload: payloads['card.opened'], content: 'none' },
+  'card.updated': { group: 'cards', actors: ['plane'], payload: payloads['card.updated'], content: 'none' },
+  'card.acted': { group: 'cards', actors: ['person'], payload: payloads['card.acted'], content: 'optional' },
+  'card.deferred': { group: 'cards', actors: ['person'], payload: payloads['card.deferred'], content: 'none' },
+  'card.declined': { group: 'cards', actors: ['person'], payload: payloads['card.declined'], content: 'none' },
+  'card.expired': { group: 'cards', actors: ['plane'], payload: payloads['card.expired'], content: 'none' },
   // Checks
   'check.drawn': reserved('checks', ['plane']),
-  'check.answered': reserved('checks', ['person']),
-  'check.reread': reserved('checks', ['person']),
-  'miss.confirmed': reserved('checks', ['plane', 'person']),
+  'check.answered': { group: 'checks', actors: ['person'], payload: payloads['check.answered'], content: 'none' },
+  'check.reread': { group: 'checks', actors: ['person'], payload: payloads['check.reread'], content: 'none' },
+  'miss.confirmed': { group: 'checks', actors: ['plane', 'person'], payload: payloads['miss.confirmed'], content: 'none' },
   'miss.reported': reserved('checks', ['person']),
   // Decision types
   'type.created': { group: 'types', actors: ['plane'], payload: payloads['type.created'], content: 'none' },

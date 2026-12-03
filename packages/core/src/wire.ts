@@ -22,6 +22,12 @@ export const CAPS = {
   holdsPerPost: 100,
   kindsPerManifest: 50,
   actionsPerKind: 20,
+  /** T3: a kind's answer set (design, "Kinds, answers and due dates"). */
+  answersPerKind: 8,
+  /** T3: the longest due period a kind may declare. */
+  dueDaysMax: 90,
+  /** T3: the person's own note on a card they mark done (content, encrypted). */
+  note: 280,
 } as const;
 
 const uuid = z.string().regex(UUID);
@@ -73,10 +79,29 @@ export const ActionClass = z.enum(ACTION_CLASSES);
 const unique = <T>(xs: readonly T[], key: (x: T) => string) => new Set(xs.map(key)).size === xs.length;
 
 export const PackAction = z.strictObject({ action: segment, class: ActionClass });
+
+/**
+ * One answer a person can give on a card of this kind (T3, D4): a short id such as
+ * `accept`, `like-only` or `need-more`, and the kind's action it means, if any. An answer
+ * with no action (`need-more`, `your-call`, `nothing`) is recorded but never scored.
+ */
+export const PackAnswer = z.strictObject({ answer: segment, action: segment.optional() });
+export type PackAnswer = z.infer<typeof PackAnswer>;
+
 export const PackKind = z.strictObject({
   kind: segment,
   actions: z.array(PackAction).min(1).max(CAPS.actionsPerKind)
     .refine((as) => unique(as, (a) => a.action), { message: 'an action is listed twice in one kind' }),
+  /** T3 (D4): the kind's answer set. Optional so that T2 manifests keep their hash. */
+  answers: z.array(PackAnswer).min(2).max(CAPS.answersPerKind)
+    .refine((as) => unique(as, (a) => a.answer), { message: 'an answer is listed twice in one kind' })
+    .optional(),
+  /** T3 (D4): days from a card's opening to its due date. Declared together with `answers`. */
+  dueDays: z.int().min(1).max(CAPS.dueDaysMax).optional(),
+}).refine((k) => (k.answers === undefined) === (k.dueDays === undefined), {
+  message: 'a kind declares its answers and its due period together',
+}).refine((k) => (k.answers ?? []).every((a) => a.action === undefined || k.actions.some((x) => x.action === a.action)), {
+  message: "an answer names an action the kind does not list",
 });
 
 /**
@@ -108,6 +133,27 @@ export function manifestDecisionTypes(m: PackManifest): DecisionTypeId[] {
 
 export const PackPost = z.strictObject({ manifest: PackManifest });
 
+/**
+ * A kind's due period when its manifest declares none (every manifest registered before
+ * T3). A placeholder until the LinkedIn manifest's new version (T3 P4.2) declares its own.
+ */
+export const DEFAULT_DUE_DAYS = 7;
+/** The answer every fallback answer set ends with: the person needs more before deciding. */
+export const NEED_MORE = 'need-more';
+
+/**
+ * A kind's answer set and due period (T3, D4): as the manifest declares them, or, for a
+ * manifest without them, one answer per action plus `need-more`, due in DEFAULT_DUE_DAYS.
+ */
+export function kindQueueSpec(m: PackManifest, kind: string): { answers: PackAnswer[]; dueDays: number; declared: boolean } | null {
+  const k = m.kinds.find((x) => x.kind === kind);
+  if (!k) return null;
+  if (k.answers && k.dueDays) return { answers: k.answers.map((a) => ({ ...a })), dueDays: k.dueDays, declared: true };
+  const answers: PackAnswer[] = k.actions.map((a) => ({ answer: a.action, action: a.action }));
+  if (!answers.some((a) => a.answer === NEED_MORE)) answers.push({ answer: NEED_MORE });
+  return { answers, dueDays: DEFAULT_DUE_DAYS, declared: false };
+}
+
 /** The only item fields that leave the edge. Spans, fields and party keys are content. */
 export const ItemDigest = z.strictObject({
   channel: ChannelEnum,
@@ -128,6 +174,11 @@ export const ItemDigest = z.strictObject({
     .refine((r) => Object.keys(r).length <= CAPS.fieldsPerItem, { message: `at most ${CAPS.fieldsPerItem} fields` })
     .optional(),
   spans: z.array(Span).max(CAPS.spansPerItem),
+  /**
+   * T3: the first characters of the body, cut by code at the edge (never by a model), for
+   * the blind card. Content: stored encrypted with the digest. Never sent for a held item.
+   */
+  excerpt: z.string().min(1).max(CAPS.excerpt).optional(),
 });
 export type ItemDigest = z.infer<typeof ItemDigest>;
 
@@ -210,3 +261,18 @@ export const Verdict = z.strictObject({
 export type Verdict = z.infer<typeof Verdict>;
 
 export const ErrorBody = z.strictObject({ code: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/), message: z.string().max(500) });
+
+/** T3: the four picks of a re-read after a mismatch (R3). `label-wrong`: the agent was right and the person's label wrong (F5). */
+export const REREAD_PICKS = ['rule-wrong', 'exception', 'one-off', 'label-wrong'] as const;
+export const RereadPick = z.enum(REREAD_PICKS);
+export type RereadPick = z.infer<typeof RereadPick>;
+
+/** T3: how a blind answer compares with the ruling. Only a would-be settle is scored; the rest is `unscored`. */
+export const CHECK_OUTCOMES = ['match', 'mismatch', 'unscored'] as const;
+export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
+
+/** T3: a card's states (design, "Cards"). */
+export const CARD_STATES = ['open', 'deferred', 'parked', 'done', 'declined', 'expired'] as const;
+export type CardState = (typeof CARD_STATES)[number];
+/** Why a card was updated in place. */
+export const CARD_UPDATE_REASONS = ['ruling', 'held', 'released', 'changed'] as const;

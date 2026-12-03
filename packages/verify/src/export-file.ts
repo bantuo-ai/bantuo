@@ -3,12 +3,18 @@ import { CHAIN_VERSION, HEX256, TIMESTAMP, UUID, VOCABULARY_VERSION, type Chaine
 
 /**
  * The export file the verifier reads: one person's events in `seq` order with their
- * hashes, and no content; then the fold state the ledger holds for them. Format version 1.
+ * hashes, and no content; then the fold state the ledger holds for them. Format versions 1 and 2.
  * The verifier reads only this file. It imports nothing from the hosted ledger and makes
  * no network call.
  */
 export const EXPORT_FORMAT = 'bantuo-export';
-export const SUPPORTED_FORMAT_VERSION = 1;
+/**
+ * Format 2 (T3) adds the card and check folds and gives the hold row its count (`n`) and
+ * release (`open`, `releasedSeq`). Format 1 (T1, T2) is still read: its hold rows are
+ * upgraded to the T3 shape by a fixed rule before check 2, which then compares as usual.
+ */
+export const SUPPORTED_FORMAT_VERSIONS = [1, 2] as const;
+export const SUPPORTED_FORMAT_VERSION = 2;
 
 const hex = z.string().regex(HEX256);
 
@@ -28,23 +34,49 @@ const Event = z.strictObject({
 
 const FoldTable = z.record(z.string(), z.record(z.string(), z.unknown()));
 
-export const ExportFile = z.strictObject({
+const Header = {
   format: z.literal(EXPORT_FORMAT),
-  formatVersion: z.literal(SUPPORTED_FORMAT_VERSION),
   vocabularyVersion: z.literal(VOCABULARY_VERSION),
   chainVersion: z.literal(CHAIN_VERSION),
   personId: z.string().regex(UUID),
   genesis: hex,
   exportedAt: z.string().regex(TIMESTAMP),
   events: z.array(Event),
+};
+const T1_FOLDS = { seats: FoldTable, decisionTypes: FoldTable, items: FoldTable, rulings: FoldTable, verdicts: FoldTable };
+
+/** Format 1: T1 and T2. */
+const ExportFileV1 = z.strictObject({
+  ...Header,
+  formatVersion: z.literal(1),
   folds: z.strictObject({
-    seats: FoldTable, decisionTypes: FoldTable, items: FoldTable, rulings: FoldTable, verdicts: FoldTable,
+    ...T1_FOLDS,
     // Added in T2 without a format bump: an export made before holds existed has no
     // holds table and reads as an empty one. Check 2 still folds every hold event, so a
     // file that drops the table while its events raise holds fails there.
     holds: FoldTable.default({}),
   }),
 });
+
+/** Format 2: T3. Every fold table is required. */
+const ExportFileV2 = z.strictObject({
+  ...Header,
+  formatVersion: z.literal(2),
+  folds: z.strictObject({ ...T1_FOLDS, holds: FoldTable, cards: FoldTable, checks: FoldTable }),
+});
+
+export const ExportFile = z.discriminatedUnion('formatVersion', [ExportFileV1, ExportFileV2]);
+
+/**
+ * A format-1 hold row in the T3 shape. T2's row was `{holdId, itemId, reason, raisedBy,
+ * open: true, raisedSeq, lastSeq}`: one hold per item, never released. As a T3 row it is
+ * hold 1 of its item, not released. A row already in the T3 shape (it has `n`) is kept as
+ * it is, so check 2 compares it unchanged.
+ */
+export function upgradeV1Hold(row: Record<string, unknown>): Record<string, unknown> {
+  if (Object.hasOwn(row, 'n')) return row;
+  return { ...row, n: 1, releasedSeq: null };
+}
 
 export interface ParsedExport {
   personId: string;
@@ -91,7 +123,12 @@ export function parseExport(text: string): ParseResult {
   const r = ExportFile.safeParse(json);
   if (!r.success) {
     const i = r.error.issues[0]!;
-    return { ok: false, problem: `not a readable export (format ${SUPPORTED_FORMAT_VERSION}): ${i.path.join('.') || '<root>'}: ${i.message}` };
+    return { ok: false, problem: `not a readable export (formats ${SUPPORTED_FORMAT_VERSIONS.join(', ')}): ${i.path.join('.') || '<root>'}: ${i.message}` };
+  }
+  if (r.data.formatVersion === 1) {
+    const f = r.data.folds;
+    const holds = Object.fromEntries(Object.entries(f.holds).map(([k, row]) => [k, upgradeV1Hold(row)]));
+    return { ok: true, file: { ...r.data, folds: { ...f, holds, cards: {}, checks: {} } } as unknown as ParsedExport };
   }
   return { ok: true, file: r.data as unknown as ParsedExport };
 }
