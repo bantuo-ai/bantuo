@@ -90,6 +90,30 @@ describe('DMs from read rows where the other person spoke last (founder call, 12
       expect(summary(clean)).not.toContain('rows skipped');
     } finally { await other.close(); }
   });
+
+  it('text rows past the structure\'s last row are passed over: the run record and summary count them (rows_unconfirmed), never items, never sent', async () => {
+    r = await rig();
+    const m = linkedin.URLS.messaging;
+    const read = linkedin.PLANTED_PAGES[m]!;
+    // Two rows in the page text that the structure does not list (read_page stopped short, 12/2).
+    const extra = ['Tail Example', 'Nov 10', 'zq-tail-preview-one', 'Tail Sample', 'Nov 9', 'zq-tail-preview-two'].join('\n\n');
+    r.scenario.pages![m] = { ...read, pageText: read.pageText.replace('\n\nMore inboxes\n\n', `\n\n${extra}\n\nMore inboxes\n\n`) };
+    const rep = await r.run();
+    expect(rep.rowsUnconfirmed).toEqual([{ page: 'messaging', section: 'messaging', code: 'rows_unconfirmed', count: 2 }]);
+    expect(rep.parseAmbiguous).toEqual([]);
+    expect(rep.layoutDrift).toEqual([]);
+    expect(items(r).filter((i) => i['kind'] === 'dm')).toHaveLength(4);
+    expect(summary(rep)).toContain("rows unconfirmed (in the page text past the page structure's rows; not read, not items): messaging rows_unconfirmed 2");
+    const sent = JSON.stringify(r.api.requests);
+    expect(sent).not.toContain('rows_unconfirmed');
+    expect(sent).not.toContain('zq-tail-preview');
+    const other = await rig();
+    try {
+      const clean = await other.run();
+      expect(clean.rowsUnconfirmed).toEqual([]);
+      expect(summary(clean)).not.toContain('rows unconfirmed');
+    } finally { await other.close(); }
+  });
 });
 
 describe('diagnostic capture (sweep --capture, founder call 12/2)', () => {

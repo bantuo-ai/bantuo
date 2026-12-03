@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { linkedinPack } from '@bantuo/packs';
 import { deleteAllCaptures, deleteExpiredCaptures, formatAge, listCaptures, type BackupExcluder } from './captures.ts';
 import { loadConfig } from './config.ts';
@@ -40,6 +40,7 @@ export function summary(r: SweepReport): string {
     ...(r.undetermined.length ? [`  read, not items (could not tell): ${r.undetermined.map((u) => `${u.page} ${u.code} ${u.count}`).join(', ')}`] : []),
     ...(r.duplicateRef.length ? [`  read, not items (two or more items of one read shared a ref; none kept): ${r.duplicateRef.map((d) => `${d.page} ${d.code} ${d.count}`).join(', ')}`] : []),
     ...(r.rowSkipped.length ? [`  rows skipped (did not fit; the rest of the section read): ${r.rowSkipped.map((k) => `${k.page} ${k.code} ${k.count}`).join(', ')}`] : []),
+    ...(r.rowsUnconfirmed.length ? [`  rows unconfirmed (in the page text past the page structure's rows; not read, not items): ${r.rowsUnconfirmed.map((u) => `${u.page} ${u.code} ${u.count}`).join(', ')}`] : []),
     `  model calls: ${r.modelCalls} of ${r.budgetHit ? 'the budget (reached)' : 'the budget'} (reader ${r.callsByStep.reader}, extractor ${r.callsByStep.extractor}, ruler ${r.callsByStep.ruler})`,
     `  ${r.holdSummary}`,
     ...r.refusals.map((x) => `  refused: ${x.step}${x.page ? ` ${x.page}` : ''} ${x.code}: ${x.detail}`),
@@ -107,7 +108,22 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/**
+ * True when this file is the program node was started with. Compared by resolved path: started
+ * through a symlink (an install dir like app/current, npm's bin links, /var vs /private/var on
+ * macOS) the two paths differ in text, and a text comparison made the CLI exit 0 having done
+ * nothing (found 12/2, installing the schedule).
+ */
+export function isEntry(argv1: string | undefined, moduleUrl: string): boolean {
+  if (!argv1) return false;
+  try {
+    return realpathSync(argv1) === realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntry(process.argv[1], import.meta.url)) {
   main(process.argv.slice(2)).then((code) => process.exit(code), (e: unknown) => {
     process.stderr.write(`bantuo-edge: ${(e as Error).message}\n`);
     process.exit(1);

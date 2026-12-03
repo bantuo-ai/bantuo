@@ -369,3 +369,23 @@ describe('the content hash that decides changed vs unchanged', () => {
     }
   });
 });
+
+describe('the CLI entry guard (12/2: a symlinked install ran nothing)', () => {
+  it('a symlink to the CLI counts as the entry; another file does not', async () => {
+    const { mkdtempSync, symlinkSync, writeFileSync: wf, rmSync: rm } = await import('node:fs');
+    const { tmpdir: td } = await import('node:os');
+    const { join: j } = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
+    const { isEntry } = await import('../src/cli.ts');
+    const d = mkdtempSync(j(td(), 'bantuo-entry-'));
+    try {
+      const real = j(d, 'cli.js'); wf(real, '');
+      const link = j(d, 'current.js'); symlinkSync(real, link);
+      const other = j(d, 'other.js'); wf(other, '');
+      expect(isEntry(link, pathToFileURL(real).href)).toBe(true);
+      expect(isEntry(real, pathToFileURL(real).href)).toBe(true);
+      expect(isEntry(other, pathToFileURL(real).href)).toBe(false);
+      expect(isEntry(undefined, pathToFileURL(real).href)).toBe(false);
+    } finally { rm(d, { recursive: true, force: true }); }
+  });
+});

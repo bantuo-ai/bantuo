@@ -95,6 +95,12 @@ export interface SweepReport {
    */
   readonly rowSkipped: Array<{ page: string; section: string; code: string; count: number }>;
   /**
+   * Rows in the page text past the last row of the page structure (messaging only, 12/2: the
+   * structure listed 20 while the text went on). The first rows matched one for one and were
+   * read; these were passed over, never items. Codes and counts only (`rows_unconfirmed`).
+   */
+  readonly rowsUnconfirmed: Array<{ page: string; section: string; code: string; count: number }>;
+  /**
    * Items dropped because two or more items of ONE page read shared a ref (second security
    * review, 12/2, F13): e.g. two DM rows keyed by the same name with no thread id. Which is the
    * real one cannot be told, so none is kept (code `duplicate_ref`); counts only.
@@ -294,7 +300,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
   const sweepId = newSweepId(t0);
   const report: SweepReport = {
     sweepId, startedAt: t0.toISOString(), finishedAt: '', status: 'ok', mode: 'online', stops: [], refusals: [],
-    pagesRead: [], threadsOpened: [], items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], rowSkipped: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0,
+    pagesRead: [], threadsOpened: [], items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], rowSkipped: [], rowsUnconfirmed: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0,
     rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0 }, budgetHit: false, claudeCodeVersions: [],
     purged: 0, rejections: [], holdSummary: '', mayMarkRead: [],
     ...(cfg.chromeDeviceId ? { chromeDeviceId: cfg.chromeDeviceId } : {}),
@@ -460,6 +466,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
       for (const s of parsed.skipped ?? []) report.parseSkipped.push({ page: page.id, ...s });
       for (const u of parsed.undetermined ?? []) report.undetermined.push({ page: page.id, ...u });
       for (const k of parsed.rowSkipped ?? []) report.rowSkipped.push({ page: page.id, ...k });
+      for (const u of parsed.rowsUnconfirmed ?? []) report.rowsUnconfirmed.push({ page: page.id, ...u });
       if (parsed.layout) report.layouts.push({ page: page.id, layout: parsed.layout });
       if (parsed.layoutDrift) report.layoutDrift.push(parsed.layoutDrift);
       report.mayMarkRead.push(...(parsed.mayMarkRead ?? []));
