@@ -1,0 +1,272 @@
+import type { MarkedRead, PageSpec, ParseAmbiguity, ParseResult, RawItem, RefMaker } from '../../types.ts';
+import { deepLink, threadPage } from '../pages.ts';
+import { ItemSkips, TextCursor, exact, isText, nodeText, ownIds, ownLinks, seq, showsNode, structureTree, structureUnusable, type Matcher, type Tree, type TreeNode } from '../structure.ts';
+import type { Line } from '../text.ts';
+import { frameOf, normSpace } from '../text.ts';
+import type { PageLayout } from './layout.ts';
+
+// Layout `messaging@2026-12s`: the messaging list, read STRUCTURE-FIRST (founder decision 12/2).
+//
+// The container: the first `list` after the `Messaging` heading in the page structure. The
+// items: that list's `listitem` children, one per conversation row. A row's fields come from
+// its own nodes: its text nodes (named generics) are name, date and preview, and an unread row
+// also carries an `Unread messages` node (the real list of 12/2: listitem > button > generic
+// name, date, preview, all 20 rows). A row's thread id comes only from the row's OWN link
+// (`ownLinks`: not nested under a text node), matched on the whole href (F9); the real list
+// showed none, so a row without one is keyed by name (`ref`), as before. Two different ids:
+// the row is skipped (`item_link_ambiguous`).
+//
+// The page text is used only for the body: each row's lines (the name exactly, the date
+// exactly, the preview as its node shows it, and the unread count line when the structure
+// marks it unread) must be found exactly once in the page text, after the row before it. Else
+// the row is skipped (`item_text_*`). Anything else the text holds (more rows than the
+// structure lists, the opened conversation's pane, its header, a footer in another place) is
+// simply not read: it is no element of the list.
+//
+// Per item: a row that is not a conversation row (no date where its shape puts it, more text
+// nodes than a row has, a name or preview shaped like row structure) is skipped (`item_shape`).
+// Rows that are not DMs (sponsored, InMail, drafts, no message yet) are counted in `skipped`.
+// Read rows where the person had the last word are `self_last`; read rows whose last speaker
+// cannot be told are `speaker_unknown`. `last-speaker` stays labelled as INFERRED (F14).
+//
+// The section fails (`parse_ambiguous`) only when there is no usable structure (none, or F10:
+// a line that is not one node), or no `Messaging` heading with a list after it.
+
+export const MESSAGING_2026_12S_MARKERS = {
+  heading: 'Messaging',
+  /** Folder tabs after the heading in the page text (recognition only). */
+  folders: /^(?:focused|other|jobs|unread|my connections|inmail|starred|archived|spam|sent|drafts)$/i,
+  /** A row's date node. */
+  date: /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:, \d{4})?|\d{1,2}:\d{2}\s?(?:am|pm)|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|yesterday|today|now|\d{1,2}\/\d{1,2}\/\d{2,4})$/i,
+  /** An unread row's count line in the page text, after its preview. */
+  unreadCount: /^\d{1,3}\+?$/,
+  /** The structure's unread marker inside a row. */
+  structureUnread: 'Unread messages',
+  /** A row's own thread link: the WHOLE href (F9). */
+  threadLink: /^(?:https:\/\/www\.linkedin\.com)?\/messaging\/thread\/([A-Za-z0-9_=-]{1,128})\/?$/,
+  /** Where the list ends in the page text (besides the opened conversation's header and the footer). */
+  end: /^(?:more inboxes|load more conversations)$/i,
+  /** The opened conversation's header after the list in the structure: a profile link. */
+  paneLink: /^(?:https:\/\/www\.linkedin\.com)?\/in\/[^/\s]+\/?$/,
+  /** Lines the first row may start after the heading (folder tabs, the jump line). */
+  lead: 12,
+  /** Lines the next row may start after a located row (stray lines), and per row passed over. */
+  slack: 4,
+  perRow: 5,
+  /** Who spoke last, from the preview's START only: the person wrote last. */
+  selfLast: /^(?:You:\s|You sent\b)/,
+  /** Any other start with "you": cannot be told. */
+  selfOther: /^you\b/i,
+  sponsored: /^Sponsored\b|LinkedIn Offer/i,
+  inmail: /^InMail\b/i,
+  draft: /^Draft:\s/,
+  group: / and \d+ others?$/i,
+} as const;
+
+const M = MESSAGING_2026_12S_MARKERS;
+
+/** Who wrote a row's last message, INFERRED from its preview's opening words (F14): never a page fact. */
+export type LastSpeaker = 'self' | 'other' | 'unknown';
+export type RowKind = 'dm' | 'sponsored' | 'inmail' | 'draft' | 'group';
+
+export function rowKind(name: string, preview: string): RowKind {
+  if (M.inmail.test(preview)) return 'inmail';
+  if (M.sponsored.test(preview)) return 'sponsored';
+  if (M.draft.test(preview)) return 'draft';
+  if (M.group.test(name)) return 'group';
+  return 'dm';
+}
+
+/** `self` for `You: …`/`You sent …`; `unknown` for empty, another "you" start, or a group; else `other`. */
+export function lastSpeaker(name: string, preview: string): LastSpeaker {
+  const p = preview.trim();
+  if (!p) return 'unknown';
+  if (M.selfLast.test(p)) return 'self';
+  if (M.selfOther.test(p)) return 'unknown';
+  if (rowKind(name, p) === 'group') return 'unknown';
+  return 'other';
+}
+
+export interface Conversation {
+  readonly name: string;
+  readonly date: string;
+  readonly preview: string;
+  readonly unread: boolean;
+  readonly threadId?: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The list container in the structure: the first `list` after the `Messaging` heading. */
+function listContainer(tree: Tree): TreeNode | null {
+  const h = tree.nodes.findIndex((n) => n.role === 'heading' && n.name === M.heading);
+  if (h < 0) return null;
+  return tree.nodes.find((n) => n.index > h && n.role === 'list') ?? null;
+}
+
+/** The opened conversation's header (its profile link's text nodes) right after the list in the structure, if any. */
+function paneHeader(list: TreeNode): string[] | undefined {
+  const sibs = list.parent?.children ?? [];
+  let x = sibs.indexOf(list) + 1;
+  while (x < sibs.length && sibs[x]!.role === 'button') x++;
+  const link = sibs[x];
+  if (!link || link.role !== 'link' || !M.paneLink.test(link.href ?? '')) return undefined;
+  const t = link.children.filter(isText).map((n) => n.name!);
+  return t.length >= 2 ? t : undefined;
+}
+
+/**
+ * The list's own region of the page text (review of #11330, H1): from the `Messaging` heading
+ * (followed by a folder tab) to the opened conversation's header (both its lines, as the
+ * structure's profile link shows them), else to the last end-of-list line or the footer.
+ * The pane's messages, written by its newest sender, are outside it. Null without the heading.
+ */
+function listRegion(ls: readonly Line[], pane: string[] | undefined): { lo: number; hi: number } | null {
+  const h = ls.findIndex((l, x) => l.text === M.heading && M.folders.test(normSpace(ls[x + 1]?.text ?? '')));
+  if (h < 0) return null;
+  const lo = h + 1;
+  if (pane) {
+    for (let i = lo; i + 1 < ls.length; i++) if (ls[i]!.text === pane[0] && showsNode(ls[i + 1]!.text, pane[1]!)) return { lo, hi: i };
+  }
+  let hi = -1;
+  for (let i = lo; i < ls.length; i++) if (M.end.test(ls[i]!.text)) hi = i;
+  if (hi < 0) hi = ls.findIndex((l, x) => x >= lo && l.text === 'About' && ls[x + 1]?.text === 'Accessibility');
+  return { lo, hi: hi < 0 ? ls.length : hi };
+}
+
+export interface ConversationParse {
+  readonly conversations: Conversation[];
+  readonly ambiguous?: ParseAmbiguity;
+  readonly itemSkips: ItemSkips;
+  readonly noMessage: number;
+}
+
+export function parseConversations(text: string, links: string | undefined): ConversationParse {
+  const S = 'messaging';
+  const skips = new ItemSkips(S);
+  const fail = (reason: string): ConversationParse => ({ conversations: [], itemSkips: skips, noMessage: 0, ambiguous: { section: S, code: 'parse_ambiguous', reason } });
+  if (structureUnusable(links)) return fail('a page structure line that is not one node (the structure is unusable)');
+  const tree = structureTree(links);
+  if (!tree) return fail('no page structure to read the conversation rows from');
+  const list = listContainer(tree);
+  if (!list) return fail('no conversation list after the "Messaging" heading in the page structure');
+
+  const ls = frameOf(text).body;
+  const cursor = new TextCursor(ls, listRegion(ls, paneHeader(list)), { lead: M.lead, slack: M.slack, per: M.perRow });
+  const out: Conversation[] = [];
+  let noMessage = 0;
+  for (const row of list.children) {
+    if (row.role !== 'listitem') continue;
+    const skip = (code: Parameters<ItemSkips['add']>[0]) => { skips.add(code); cursor.pass(); };
+    const all: TreeNode[] = [];
+    const walk = (x: TreeNode) => { for (const c of x.children) { if (isText(c)) all.push(c); walk(c); } };
+    walk(row);
+    const unread = all.some((n) => n.name === M.structureUnread);
+    const texts = all.filter((n) => n.name !== M.structureUnread).map((n) => n.name!);
+    const ids = ownIds(ownLinks(row), M.threadLink);
+    if (ids.length > 1) { skip('item_link_ambiguous'); continue; }
+    const [name, date, preview] = texts;
+    if (name === undefined || date === undefined || !M.date.test(date) || M.date.test(name) || M.unreadCount.test(name)) { skip('item_shape'); continue; }
+    if (preview === undefined) { noMessage++; cursor.pass(); continue; }
+    if (texts.length > 3 || M.date.test(preview) || M.unreadCount.test(preview)) { skip('item_shape'); continue; }
+    const parts: Matcher[] = [exact(name), exact(date), nodeText(preview)];
+    if (unread) parts.push((l, at) => (M.unreadCount.test(l[at]?.text ?? '') ? at : -1));
+    const at = cursor.find(seq(...parts));
+    if (typeof at === 'string') { skips.add(at); continue; }
+    const pEnd = nodeText(preview)(ls, at.start + 2);
+    out.push({
+      name, date, preview: text.slice(ls[at.start + 2]!.start, ls[pEnd]!.end), unread, start: ls[at.start]!.start, end: ls[at.end]!.end,
+      ...(ids[0] !== undefined ? { threadId: ids[0] } : {}),
+    });
+  }
+  return { conversations: out, itemSkips: skips, noMessage };
+}
+
+/**
+ * The messaging list, structure-first. A DM item comes from an unread row (whoever wrote last)
+ * and from a read row whose preview shows the other person wrote last. Never from a sponsored,
+ * InMail or draft row or a row with no message yet (counted in `skipped`). The body is the
+ * row's lines (name, date, preview, count), an exact slice of the page text; `changeBasis` is
+ * name and preview. A thread page is offered only for an unread row whose own link names its
+ * thread. Loading the list opens one conversation, which LinkedIn may mark read: the thread the
+ * tab ended on, else the list's top row, else unknown.
+ */
+export function parseMessagingList(text: string, links: string | undefined, navigateResult: string | undefined, ref: RefMaker): ParseResult {
+  const items: RawItem[] = [];
+  const follow: PageSpec[] = [];
+  const { conversations: convs, ambiguous, itemSkips, noMessage } = parseConversations(text, links);
+  const refOf = (c: Conversation) => (c.threadId ? `dm:${c.threadId}` : ref('dm-list', c.name));
+  const skipped = new Map<string, number>();
+  if (noMessage) skipped.set('no-message', noMessage);
+  let speakerUnknown = 0;
+  for (const c of convs) {
+    const kind = rowKind(c.name, c.preview);
+    if (kind === 'sponsored' || kind === 'inmail' || kind === 'draft') { skipped.set(kind, (skipped.get(kind) ?? 0) + 1); continue; }
+    const speaker = lastSpeaker(c.name, c.preview);
+    if (!c.unread) {
+      if (speaker === 'self') { skipped.set('self_last', (skipped.get('self_last') ?? 0) + 1); continue; }
+      if (speaker === 'unknown') { speakerUnknown++; continue; }
+    }
+    items.push({
+      kind: 'dm',
+      externalRef: refOf(c),
+      body: text.slice(c.start, c.end),
+      party: { name: c.name },
+      deepLink: deepLink('dm', c.threadId ? { threadId: c.threadId } : {}),
+      personWritten: true,
+      fields: { unread: c.unread ? 'yes' : 'no', 'last-speaker': speaker },
+      changeBasis: [c.name, c.preview],
+      ...(c.threadId ? { threadRef: c.threadId } : {}),
+    });
+    if (c.unread && c.threadId) follow.push(threadPage(c.threadId));
+  }
+  const opened = openedThread(navigateResult) ?? openedThread(frameOf(text).url);
+  const itemSkipped = itemSkips.list();
+  return {
+    items, follow, mayMarkRead: [listMarksRead(convs, opened, refOf)],
+    ...(skipped.size ? { skipped: [...skipped].map(([what, count]) => ({ section: 'messaging', what, count })) } : {}),
+    ...(speakerUnknown ? { undetermined: [{ section: 'messaging', code: 'speaker_unknown' as const, count: speakerUnknown }] } : {}),
+    ...(itemSkipped ? { itemSkipped } : {}),
+    ...(ambiguous ? { ambiguous: [ambiguous] } : {}),
+  };
+}
+
+/** The thread id in a URL the tab ended on (percent-encoded there, as `threadPage` writes it), or undefined. */
+function openedThread(where: string | undefined): string | undefined {
+  const m = /\/messaging\/thread\/([A-Za-z0-9_=%-]{1,384})\/?/.exec(where ?? '');
+  if (!m) return undefined;
+  let id: string;
+  try { id = decodeURIComponent(m[1]!); } catch { return undefined; }
+  return /^[A-Za-z0-9_=-]{1,128}$/.test(id) ? id : undefined;
+}
+
+function listMarksRead(convs: Conversation[], opened: string | undefined, refOf: (c: Conversation) => string): MarkedRead {
+  if (opened) {
+    const c = convs.find((x) => x.threadId === opened);
+    return {
+      page: 'messaging', basis: 'navigate-result', threadId: opened, deepLink: deepLink('dm', { threadId: opened }),
+      ...(c ? { itemRef: refOf(c), unread: c.unread } : {}),
+    };
+  }
+  const top = convs[0];
+  if (top) {
+    return {
+      page: 'messaging', basis: 'top-row', itemRef: refOf(top), unread: top.unread,
+      deepLink: deepLink('dm', top.threadId ? { threadId: top.threadId } : {}), ...(top.threadId ? { threadId: top.threadId } : {}),
+    };
+  }
+  return { page: 'messaging', basis: 'unknown', deepLink: deepLink('dm') };
+}
+
+/** The messaging list, structure-first (12/2). Recognized by its structure, or by its page-text heading. */
+export const MESSAGING_2026_12S: PageLayout = {
+  id: 'messaging@2026-12s',
+  page: 'messaging',
+  recognize: (read) => {
+    const tree = structureTree(read.links);
+    if (tree && tree.nodes.some((n) => n.role === 'heading' && n.name === M.heading)) return true;
+    const ls = frameOf(read.pageText).body;
+    return ls.some((l, x) => l.text === M.heading && M.folders.test(normSpace(ls[x + 1]?.text ?? '')));
+  },
+  parse: (_page, read, _now, ref) => parseMessagingList(read.pageText, read.links, read.navigateResult, ref),
+};

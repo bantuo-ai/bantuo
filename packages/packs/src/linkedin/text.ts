@@ -135,7 +135,22 @@ export interface StructureNode {
   readonly href?: string;
 }
 
-const NODE = /^(\s*)([a-z]+)(?: "((?:[^"\\]|\\.)*)")? \[ref_\d+\](.*)$/;
+// Review of #11330 (H6, P3): what follows `[ref_N]` must be attributes only, each ` key="value"`
+// with no quote or backslash in the value, to the end of the line. A line with anything else
+// there (a stray quote, a second `[ref_N]`) is not one node, so the structure is unusable (F10):
+// text that escaped its name can never become an attribute (an href) of a node.
+const ATTRS = '((?: [a-z][a-z-]*="[^"\\\\]*")*)';
+const NODE = new RegExp(`^(\\s*)([a-z]+)(?: "((?:[^"\\\\]|\\\\.)*)")? \\[ref_\\d+\\]${ATTRS}$`);
+/**
+ * H6: `read_page` cuts a long name at about 100 characters. If it cuts AFTER escaping, a quote
+ * at the cut leaves the name ending in a lone backslash (`…\" [ref_N]`), which the strict form
+ * reads as an escaped quote and the line as no node: one stranger's quote near character 100
+ * would make the whole structure unusable. So a name of at least NAME_CUT_MIN escaped
+ * characters that ends in one lone backslash right before its closing quote is read as cut
+ * there (the backslash dropped). The attributes after it are as strict as ever.
+ */
+const NODE_CUT_ESCAPE = new RegExp(`^(\\s*)([a-z]+) "((?:[^"\\\\]|\\\\.)*)\\\\" \\[ref_\\d+\\]${ATTRS}$`);
+const NAME_CUT_MIN = 95;
 /** Where the tool's trailer starts: nothing from this line on is structure. */
 const TRAILER = /^(?:Viewport: \d+x\d+|Tab Context:)$/;
 
@@ -145,7 +160,8 @@ export function structureNodes(links: string | undefined): StructureNode[] | nul
   for (const line of (links ?? '').split('\n')) {
     if (!line.trim()) continue;
     if (TRAILER.test(line.trim())) break;
-    const m = NODE.exec(line);
+    const cutAt = NODE_CUT_ESCAPE.exec(line);
+    const m = NODE.exec(line) ?? (cutAt && cutAt[3]!.length + 1 >= NAME_CUT_MIN ? cutAt : null);
     if (!m) return null;
     const href = /\bhref="([^"]*)"/.exec(m[4]!)?.[1];
     out.push({

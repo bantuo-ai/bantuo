@@ -95,16 +95,18 @@ and no later step reads it.
 key derived from your store key, never a plain hash of the name: the plane cannot confirm a
 guessed name, and the same person has different refs on different machines.
 
-**Page shapes.** A page section is read only when its whole shape is as expected: an
-invitation's note, or a comment, cannot pose as another invitation or notification. When a
-section is ambiguous, none of its items is read, and the run record lists it as
-`parse_ambiguous`. The run record also names the layout each page was recognized as, the
-entries of kinds outside the manifest (`parseSkipped`), and `layoutDrift` when LinkedIn's
-layout may have changed; the summary says so in one line. On the messaging list, rows are cut
-by the page structure: a break of that match drops the whole list, but a row the structure
-confirms and the layout cannot read is dropped alone and counted (`rowSkipped`). None of these
-is sent to the plane. To fit a parser to a changed layout, see "Diagnostic capture" below and
-"Patching a layout" in the `@bantuo/packs` README.
+**Page shapes.** The parsers are structure-first: items come from the elements of the page
+structure (`read_page`: a conversation row, an invitation card, a notification card), never from
+lines of the page text, so an invitation's note, a comment or a preview cannot pose as another
+item. The page text gives each item's body, located exactly once and in order. An element that
+does not fit is skipped and counted alone (`itemSkipped`: `item_shape`, `item_no_link`,
+`item_text_not_unique`, ...); a section is dropped (`parse_ambiguous`) only when its container
+is not in the structure or the structure is unusable. The run record also names the layout
+each page was recognized as, the entries of kinds outside the manifest (`parseSkipped`), and
+`layoutDrift` when LinkedIn's layout may have changed (including when an older layout read
+the page as a fallback); the summary says so in one line. None of these is sent to the plane.
+To fit a parser to a changed layout, see "Diagnostic capture" below and "Patching a layout" in
+the `@bantuo/packs` README.
 
 **The ruler's answer.** One JSON object with exactly five keys. A `settle` cites one of the
 spans it was given by its index (`{"kind": "quote", "spanIndex": N}`), and the edge puts that

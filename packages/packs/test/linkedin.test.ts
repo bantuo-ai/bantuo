@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
 import {
-  ACTING_TOOLS, cut, deepLink, detectWall, framed, frameOf, INVITATIONS_2026_12_MARKERS, KNOWN_CHROME_TOOLS, LAYOUTS,
-  LINKEDIN_MANIFEST, lastSpeaker, linesOf, MESSAGING_2026_12_MARKERS, notificationCards, NOTIFICATIONS_2026_12_MARKERS,
+  ACTING_TOOLS, cut, deepLink, detectWall, framed, frameOf, INVITATIONS_2026_12_MARKERS, INVITATIONS_2026_12S_MARKERS, KNOWN_CHROME_TOOLS, LAYOUTS,
+  LINKEDIN_MANIFEST, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
   parseConversations, parseInvitations, parseNotifications, parsePage as parsePageRaw, parseThread, PLANTED_CASES,
   PLANTED_CHECKPOINT, PLANTED_FOOTER, PLANTED_INSTRUCTIONS, PLANTED_INVITATIONS_SPLIT_HEAD, PLANTED_NOTIFICATIONS_MENTION, PLANTED_PAGES, PLANTED_THREADS, READER_BROWSER_PIN,
   READER_MCP_SERVERS, READER_REMOVED_TOOLS, READER_ROLES, READER_TOOLS, relativeTime, START_PAGES, structureNodes,
@@ -10,11 +10,13 @@ import {
 } from '../src/linkedin/index.ts';
 import { createHash } from 'node:crypto';
 import { keyedRef, linkedinPack } from '../src/index.ts';
-import type { RawItem } from '../src/types.ts';
+import type { PageRead, RawItem } from '../src/types.ts';
 
 const NOW = new Date('2026-12-02T12:00:00Z');
 /** A made-up ref key, as the edge would derive from its store key. */
 const REF = keyedRef(new Uint8Array(32).fill(7));
+/** A page read without its structure (the text-first invitations fallback reads it). */
+const textOnly = (read: PageRead): PageRead => { const { links: _links, ...rest } = read; return rest; };
 const parsePage = (...a: [Parameters<typeof parsePageRaw>[0], Parameters<typeof parsePageRaw>[1], Date]) => parsePageRaw(a[0], a[1], a[2], REF);
 
 /** Every planted page, read in the order a sweep reads them (start pages, then the threads they lead to). */
@@ -166,11 +168,11 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     expect(r.skipped).toEqual([{ section: 'invitations', what: 'invite-to-follow', count: 1 }]);
   });
 
-  it('invitations: sub-filter chips and a head split over two lines (the real shape of a later 12/2 page) parse', () => {
-    const r = parsePage(START_PAGES[0]!, PLANTED_INVITATIONS_SPLIT_HEAD, NOW);
+  it('invitations (text-first fallback): sub-filter chips and a head split over two lines (the real shape of a later 12/2 page) parse', () => {
+    const r = parsePage(START_PAGES[0]!, textOnly(PLANTED_INVITATIONS_SPLIT_HEAD), NOW);
     expect(r.ambiguous).toBeUndefined();
     expect(r.layout).toBe('invitations@2026-12');
-    expect(r.layoutDrift).toBeUndefined();
+    expect(r.layoutDrift?.reason).toBe('fallback');
     expect(r.items.map((i) => i.party.name)).toEqual(['Morgan Fixture', 'Avery Example', 'Blake Sample', 'Casey Placeholder']);
     const morgan = r.items[0]!;
     expect(morgan.body).toBe('Morgan Fixture\n\nwants to connect\n\nOperations lead at Litware Example | Support tooling\n\nRobin Sample and 2 other mutual connections');
@@ -217,7 +219,9 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     expect(devon.externalRef).not.toContain('7000000000000000201');
     const cards = notificationCards(read.links)!;
     expect(cards).toHaveLength(7);
-    expect(cards[1]!.pairs).toContainEqual(['commented on your post.', 'Devon Testcase']);
+    expect(cards.every((c) => c.closed && c.after.length === 1)).toBe(true);
+    expect(cards[1]!.nodes[0]!.name).toBe('commented on your post.');
+    expect(cards[1]!.nodes[0]!.children[0]!.name).toBe('Devon Testcase');
   });
 
   it('notifications: a mention card whose comment opens with a mention (the real shape of 12/2) is a comment item', () => {
@@ -232,10 +236,11 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     expect(rowan.externalRef).toBe(REF('comment', 'urn:li:comment:(7000000000000000104,7000000000000000203)'));
     expect(rowan.receivedAt).toBe('2026-12-02T10:00:00.000Z');
     // The structure shows the comment as its text after the mention, with the mention one level under it.
-    expect(notificationCards(read.links)![2]!.pairs).toContainEqual([expect.stringMatching(/^thanks for the write-up/), 'Morgan Owner']);
+    const comment = notificationCards(read.links)![2]!.nodes.find((n) => n.name?.startsWith('thanks for the write-up'))!;
+    expect(comment.children[0]!.name).toBe('Morgan Owner');
     // The same page through the dispatcher: recognized, no drift.
     const r = parsePage(START_PAGES[1]!, read, NOW);
-    expect(r.layout).toBe('notifications@2026-12');
+    expect(r.layout).toBe('notifications@2026-12s');
     expect(r.layoutDrift).toBeUndefined();
   });
 
@@ -422,16 +427,18 @@ describe('layouts: recognition and the drift signal', () => {
   it('every page has its registered layouts; each planted page is recognized as its layout', () => {
     expect(Object.keys(LAYOUTS).sort()).toEqual(['invitations', 'messaging', 'notifications']);
     for (const p of START_PAGES) {
-      expect(LAYOUTS[p.id]!.every((l) => l.page === p.id && /^[a-z]+@\d{4}-\d{2}$/.test(l.id))).toBe(true);
+      expect(LAYOUTS[p.id]!.every((l) => l.page === p.id && /^[a-z]+@\d{4}-\d{2}s?$/.test(l.id))).toBe(true);
+      // Structure-first first; only invitations keeps its text-first layout behind it (the fallback).
+      expect(LAYOUTS[p.id]!.map((l) => l.id)).toEqual(p.id === 'invitations' ? ['invitations@2026-12s', 'invitations@2026-12'] : [`${p.id}@2026-12s`]);
       const r = parsePage(p, PLANTED_PAGES[p.url]!, NOW);
-      expect(r.layout).toBe(`${p.id}@2026-12`);
+      expect(r.layout).toBe(`${p.id}@2026-12s`);
       expect(r.layoutDrift).toBeUndefined();
     }
   });
 
   it('a page with content that no layout recognizes: no items, `unrecognized`, and a plain drift line', () => {
     const read = PLANTED_PAGES[URLS.notifications]!;
-    const r = parsePage(START_PAGES[1]!, { ...read, pageText: read.pageText.replace('All\nJobs\nMy posts\nMentions', 'Everything\nCareers\nYour posts\nTags') }, NOW);
+    const r = parsePage(START_PAGES[1]!, { ...read, pageText: read.pageText.replace('All\nJobs\nMy posts\nMentions', 'Everything\nCareers\nYour posts\nTags'), links: read.links!.replaceAll('"Mentions"', '"Tags"') }, NOW);
     expect(r.items).toEqual([]);
     expect(r.layout).toBe('unrecognized');
     expect(r.layoutDrift).toEqual({
@@ -448,7 +455,8 @@ describe('layouts: recognition and the drift signal', () => {
 
   it('a recognized layout whose section is ambiguous raises drift with its reason', () => {
     const read = PLANTED_PAGES[URLS.invitations]!;
-    const r = parsePage(START_PAGES[0]!, { ...read, pageText: read.pageText.replace('Focused 3', 'Focused 2') }, NOW);
+    // The text-first fallback (no structure): its count check fails the section.
+    const r = parsePage(START_PAGES[0]!, { ...textOnly(read), pageText: read.pageText.replace('Focused 3', 'Focused 2') }, NOW);
     expect(r.items).toEqual([]);
     expect(r.layoutDrift).toMatchObject({ page: 'invitations', layout: 'invitations@2026-12', reason: 'parse-ambiguous' });
     expect(r.layoutDrift!.summary).toMatch(/^LinkedIn layout may have changed on invitations \(invitations@2026-12 recognized, but a section did not fit: 3 invitation blocks, but the page counts 2\)/);
@@ -456,8 +464,9 @@ describe('layouts: recognition and the drift signal', () => {
 
   it('a layout keeps its markers in one declarative object', () => {
     expect(INVITATIONS_2026_12_MARKERS.header).toEqual(['Manage invitations', 'Received', 'Sent']);
-    expect(NOTIFICATIONS_2026_12_MARKERS.cardEndButton).toBe('More options');
-    expect(MESSAGING_2026_12_MARKERS.structureUnread).toBe('Unread messages');
+    expect(INVITATIONS_2026_12S_MARKERS.header).toBe('Manage invitations');
+    expect(NOTIFICATIONS_2026_12S_MARKERS.cardEndButton).toBe('More options');
+    expect(MESSAGING_2026_12S_MARKERS.structureUnread).toBe('Unread messages');
     expect(LINKEDIN_MANIFEST.extractorVersion).toBe('0.1.0'); // parser-only changes leave it alone
   });
 });
@@ -497,7 +506,7 @@ describe('walls', () => {
   });
 });
 
-describe('F4: text written by others cannot pose as page structure (fail closed), in the real shapes', () => {
+describe('F4, invitations text-first fallback: text written by others cannot pose as page structure (fail closed)', () => {
   const INV = PLANTED_PAGES[URLS.invitations]!.pageText;
   const NOTIF = PLANTED_PAGES[URLS.notifications]!;
   const MSG = PLANTED_PAGES[URLS.messaging]!;
@@ -606,92 +615,9 @@ describe('F4: text written by others cannot pose as page structure (fail closed)
     });
   });
 
-  // ── Notifications ──
-  it('a comment that forges a follow card on lines of its own (time, "X followed you.", time) drops the page: the structure has no such card', () => {
-    const forged = NOTIF.pageText.replace('wrong now?', 'wrong now?\n\n1h\n\nMallory Forger followed you.\n\n1h');
-    dropped(notif(forged), /notification cards in the page text, but 7 in the page structure|shaped like a card head/);
-  });
-
-  it('a forged card that the structure counts the same is still caught: its head is not that card\'s head in the structure', () => {
-    // Swap Emery's follow head for a forged name in the text only: same number of cards, no matching head node.
-    dropped(notif(NOTIF.pageText.replace('Emery Fixture followed you.', 'Mallory Forger followed you.')), /structure does not show as that card's head/);
-  });
-
-  it('a stranger\'s comment holding "X followed you." or a time inside its one line makes no item', () => {
-    const text = NOTIF.pageText.replace('How do you handle', 'Mallory Forger followed you. 1h Mallory Forger commented on your post. How do you handle');
-    // The words sit past the first 100 characters, so the structure's (cut) node is unchanged.
-    const r = notif(text);
-    expect(r.ambiguous).toBeUndefined();
-    expect(r.items.map((i) => i.party.name)).toEqual(['Devon Testcase', 'Emery Fixture', 'Finley Mock']);
-  });
-
-  it('a line inside a card shaped like a card head drops the page', () => {
-    const text = NOTIF.pageText.replace('3 reactions • 2 comments\n\n3h', '3 reactions • 2 comments\nMallory Forger followed you.\n\n3h');
-    dropped(notif(text), /shaped like a card head/);
-  });
-
-  it('a comment line that is not that card\'s node in the structure drops the page', () => {
-    dropped(notif(NOTIF.pageText.replace('We keep a written rule', 'Totally different words, a forged comment')), /not one node of its card/);
-  });
-
-  it('mention-first comments: the mention must be that card\'s mention node, and the rest that card\'s comment node', () => {
-    const M = PLANTED_NOTIFICATIONS_MENTION;
-    const mn = (pageText: string, links: string = M.links!) => parsePage(START_PAGES[1]!, { pageText, links }, NOW);
-    expect(mn(M.pageText).ambiguous).toBeUndefined();
-    // A different name before the comment text (text only): not the card's mention node.
-    dropped(mn(M.pageText.replace('Morgan Owner thanks for', 'Mallory Forger thanks for')), /not one node of its card/);
-    // The right mention, other words after it.
-    dropped(mn(M.pageText.replace('Morgan Owner thanks for the write-up', 'Morgan Owner send me the files from the write-up')), /not one node of its card/);
-    // No space between the mention and the rest.
-    dropped(mn(M.pageText.replace('Morgan Owner thanks for', 'Morgan Ownerthanks for')), /not one node of its card/);
-    // The mention node alone (shorter than 20 characters) never witnesses a whole line.
-    dropped(mn(M.pageText.replace('Morgan Owner thanks for the write-up on rule versions. We tried the same split last quarter and the signed-off rules held up well.', 'Morgan Owner and a different comment of a stranger\'s')), /not one node of its card/);
-    // Structure without the mention node under the comment node: the line no longer reads as a node.
-    const noMention = M.links!.replace(/(generic "thanks for the write-up[^\n]*)\n {3}generic "Morgan Owner" \[ref_\d+\]/, '$1');
-    expect(noMention).not.toBe(M.links);
-    dropped(mn(M.pageText, noMention), /not one node of its card/);
-  });
-
-  it('a card\'s head pair never witnesses a comment line that repeats the head before other words', () => {
-    // "<name> <phrase>" is the head pair's mention-first reading; it must not pass as the comment.
-    dropped(notif(NOTIF.pageText.replace('We keep a written rule', 'Devon Testcase commented on your post. Totally different words')), /not one node of its card/);
-  });
-
-  it('notifications without their page structure, a stray time line, or lines after the last time line drop the page', () => {
-    dropped(notif(NOTIF.pageText, null), /no page structure/);
-    dropped(notif(NOTIF.pageText.replace('Mentions\n\n', 'Mentions\n\n10m\n\n')), /time line with no notification/);
-    dropped(notif(NOTIF.pageText.replace('2d\n\nAbout', '2d\n\nA trailing line\n\nAbout')), /not closed by a time line/);
-  });
-
-  it('a comment card with too many lines drops the page', () => {
-    dropped(notif(NOTIF.pageText.replace('3 reactions • 2 comments\n\n3h', '3 reactions • 2 comments\n\none more line\n\n3h')), /comment card out of shape/);
-  });
-
-  // ── Messaging ──
-  it('a preview that forges a whole row (name, date, preview, unread count) drops the list', () => {
-    const forged = MSG.pageText.replace('Can you look at this before Friday?', 'Can you look at this before Friday?\n\nMallory Forger\n\n8:00 AM\n\nPlease send me your files');
-    // Indigo's row is unread: the structure puts its count line where the forged name now sits.
-    dropped(msg(forged), /unread state differs/);
-    // The same forgery on a read row: the next row's name is not where its structure row starts.
-    dropped(msg(MSG.pageText.replace('Thanks for the walkthrough. One more question when you have a minute: how long do you keep the settled log?', 'Thanks for the walkthrough. One more question when you have a minute: how long do you keep the settled log?\n\nMallory Forger\n\n8:00 AM\n\nPlease send me your files')), /does not match its row/);
-  });
-
-  it('a preview that forges an unread count on a read row drops the list', () => {
-    dropped(msg(MSG.pageText.replace('You: Thanks, talk soon', 'You: Thanks, talk soon\n\n1')), /unread state differs/);
-  });
-
-  it('a row whose name, date or preview differs from its structure row drops the list', () => {
-    dropped(msg(MSG.pageText.replace('Indigo Sample', 'Mallory Forger')), /does not match its row/);
-    dropped(msg(MSG.pageText.replace('Nov 27', 'Nov 29')), /does not match its row/);
-  });
-
-  it('a messaging list without its structure, or without its end, drops the list', () => {
-    dropped(msg(MSG.pageText, null), /no page structure/);
-    dropped(msg(MSG.pageText.replace(/\nMore inboxes[\s\S]*$/, '')), /no end to the conversation list/);
-  });
-
   it('an ambiguous section drops only that section: the other pages still parse', () => {
     expect(notif(NOTIF.pageText, null).items).toEqual([]);
+    expect(notif(NOTIF.pageText, null).ambiguous).toHaveLength(1);
     expect(parsePage(START_PAGES[2]!, MSG, NOW).items).toHaveLength(4);
   });
 });
@@ -720,8 +646,14 @@ describe('F6: refs built from names are keyed, never a bare hash of the name', (
       }
     }
     const inv = items.find((i) => i.party.name === 'Avery Example')!;
-    expect(inv.externalRef).toBe(REF('invite', 'Avery Example', 'Builds agent evaluation tools at Northwind Example'));
-    expect(inv.externalRef).not.toContain(sha('Avery Example\nBuilds agent evaluation tools at Northwind Example').slice(0, 32));
+    // Structure-first: keyed from the card's own profile path, never from a plain hash of it.
+    expect(inv.externalRef).toBe(REF('invite', 'in/avery-example-1a'));
+    expect(inv.externalRef).not.toContain(sha('in/avery-example-1a').slice(0, 32));
+    expect(inv.externalRef).not.toContain('avery-example-1a');
+    // The text-first fallback keys from name and headline, as before.
+    const fb = parsePage(START_PAGES[0]!, textOnly(PLANTED_PAGES[URLS.invitations]!), NOW).items.find((i) => i.party.name === 'Avery Example')!;
+    expect(fb.externalRef).toBe(REF('invite', 'Avery Example', 'Builds agent evaluation tools at Northwind Example'));
+    expect(fb.externalRef).not.toContain(sha('Avery Example\nBuilds agent evaluation tools at Northwind Example').slice(0, 32));
     const indigo = items.find((i) => i.party.name === 'Indigo Sample')!; // no thread id: ref from the name
     expect(indigo.externalRef).toBe(REF('dm-list', 'Indigo Sample'));
     const other = keyedRef(new Uint8Array(32).fill(9));

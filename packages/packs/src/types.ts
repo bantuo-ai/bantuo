@@ -119,29 +119,22 @@ export interface ParseUndetermined {
 }
 
 /**
- * Why one row of a list was dropped on its own (12/2, founder decision: messaging only). The
- * row's boundaries were confirmed by the page STRUCTURE (its text lines matched one for one
- * to its `read_page` row), but its shape is not one the layout reads: no date line where the
- * shape puts it, more lines than a conversation row has, a name or a preview shaped like row
- * structure. Codes only, never the row's text. `row_thread_ambiguous` (second security review,
- * 12/2, F9): the row's own links named two different threads, so its thread cannot be told.
+ * Why one element of a section was skipped on its own (structure-first parsers, 12/2). Items
+ * come from the elements of the page structure; an element that does not fit is skipped and
+ * counted while the rest of its section still reads. Codes only, never the element's text.
+ *   - `item_shape`: the element is not the shape its kind has (a row with no date, a card
+ *     with more text nodes than its kind shows, a card with no head);
+ *   - `item_no_link`: the element has no own link where its kind takes its id from one;
+ *   - `item_link_ambiguous`: the element's own links name two different ids (F9);
+ *   - `item_text_not_found` / `item_text_not_unique`: the element's text could not be located
+ *     exactly once in its section's region of the page text, just after the item before it,
+ *     so no exact body slice can be cut for it.
  */
-export type RowSkipCode = 'row_no_date' | 'row_extra_lines' | 'row_name_shape' | 'row_preview_shape' | 'row_thread_ambiguous';
+export type ItemSkipCode = 'item_shape' | 'item_no_link' | 'item_link_ambiguous' | 'item_text_not_found' | 'item_text_not_unique';
 
-export interface ParseRowSkip {
+export interface ParseItemSkip {
   readonly section: string;
-  readonly code: RowSkipCode;
-  readonly count: number;
-}
-
-/**
- * Rows in the page text past the last row of the page structure (12/2, messaging only): the
- * first N text rows matched the N structure rows one for one, and the text went on. Those
- * extra rows cannot be confirmed, so they are passed over: no items, counted. Never their text.
- */
-export interface ParseRowsUnconfirmed {
-  readonly section: string;
-  readonly code: 'rows_unconfirmed';
+  readonly code: ItemSkipCode;
   readonly count: number;
 }
 
@@ -149,7 +142,15 @@ export interface LayoutDrift {
   readonly page: string;
   /** The layout that was recognized and then failed its checks, or `unrecognized`. */
   readonly layout: string;
-  readonly reason: 'no-layout-matched' | 'parse-ambiguous';
+  /**
+   * `no-layout-matched`: no registered layout recognized a page with content.
+   * `parse-ambiguous`: the recognized layout's section failed (its container is not in the
+   * structure, or the structure is unusable).
+   * `fallback`: an older layout behind the newest one read the page (the newest did not
+   * recognize it); items were read, and the summary names which layout matched.
+   * `items-skipped`: at least as many elements were skipped as read.
+   */
+  readonly reason: 'no-layout-matched' | 'parse-ambiguous' | 'fallback' | 'items-skipped';
   /** One plain line for the run summary. */
   readonly summary: string;
 }
@@ -162,15 +163,10 @@ export interface ParseResult {
   readonly skipped?: ParseSkip[];
   /** Rows read with certainty that made no item because a needed fact could not be told. */
   readonly undetermined?: ParseUndetermined[];
+  /** Elements skipped one by one while the rest of their section was read (structure-first), counted per code. */
+  readonly itemSkipped?: ParseItemSkip[];
   /**
-   * Rows dropped one by one while the rest of their section was read (messaging only): the
-   * structure confirmed the row's boundaries, but its shape did not fit. Counted per code.
-   */
-  readonly rowSkipped?: ParseRowSkip[];
-  /** Rows in the page text past the structure's last row, passed over (messaging only). Counted per section. */
-  readonly rowsUnconfirmed?: ParseRowsUnconfirmed[];
-  /**
-   * The registered layout the page was recognized as (e.g. `notifications@2026-12`), or
+   * The registered layout the page was recognized as (e.g. `notifications@2026-12s`), or
    * `unrecognized` when the page has a parser but no registered layout matched it.
    */
   readonly layout?: string;

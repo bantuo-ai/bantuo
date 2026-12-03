@@ -4,30 +4,38 @@ import { deepLink } from './pages.ts';
 import { frameOf, linesOf } from './text.ts';
 
 /**
- * Pure parsers from LinkedIn page text to raw items (roadmap P4.2). They read only what a
- * page's text shows and report what they cannot see as absent, never as "does not exist".
+ * Pure parsers from LinkedIn page reads to raw items (roadmap P4.2). Since 12/2 they are
+ * STRUCTURE-FIRST (`structure.ts`, the `@2026-12s` layouts): items come from the elements of
+ * the page structure (`read_page`), and the page text only gives each item's exact body slice.
+ * They report what they cannot see as absent, never as "does not exist".
  *
  * Every body is an exact slice of the page text the reader's tool returned, so a quoted
  * span's offsets into the body can be checked against what the page actually said.
  *
  * Page text mixes the page's own structure with text other people wrote (notes, comments,
- * previews). A parser therefore reads a section only when the whole section has the exact
- * expected shape; when it does not, the section's items are dropped and `parse_ambiguous`
- * is recorded (security review F4, 12/2), never a guessed item.
+ * previews); the structure does not: a stranger's text sits inside one node's name and can
+ * never add, split or merge a node. So items are bounded by structure elements, and an
+ * element that does not fit is skipped and counted (`itemSkipped`), never guessed. A section
+ * is dropped as `parse_ambiguous` only when its container is not in the structure or the
+ * structure is unusable (F10). The one text-first layout kept (invitations, as a fallback)
+ * still fails closed per section (security review F4, 12/2).
  *
  * Refs built from what the page shows (names, headlines) come from the edge's keyed `ref`
  * (security review F6): a pack never hashes a name itself.
  *
  * Layouts (12/2): what is specific to how LinkedIn lays out one page at one time lives in a
- * layout module (`layouts/`, e.g. `notifications@2026-12`, fitted to real page text and
- * tested on synthetic fixtures in its shape); the shared machinery is in `text.ts`. This
- * file picks the layout, reports which one it recognized, and raises `layoutDrift` when none
- * matched a page with content, or when the recognized one found its section ambiguous.
+ * layout module (`layouts/`, e.g. `notifications@2026-12s`, tested on synthetic fixtures in
+ * the real shape); the shared machinery is in `text.ts` and `structure.ts`. This file picks
+ * the layout, reports which one it recognized, and raises `layoutDrift` when none matched a
+ * page with content, when the recognized one found its section ambiguous, when an older
+ * layout behind the newest one read the page (`fallback`), or when at least as many items
+ * were skipped as read (`items-skipped`).
  * Parser changes leave the manifest's `extractorVersion` alone.
  */
 
 export * from './text.ts';
 export * from './layouts/index.ts';
+export * from './structure.ts';
 
 /** A page with at least this many lines after the frame has content worth a drift signal. */
 export const DRIFT_MIN_LINES = 8;
@@ -98,7 +106,11 @@ export function detectWall(read: PageRead): WallKind | null {
 function drift(page: string, layout: string, reason: LayoutDrift['reason'], detail: string): LayoutDrift {
   const summary = reason === 'no-layout-matched'
     ? `LinkedIn layout not recognized on ${page} (no registered layout matched); nothing read from it`
-    : `LinkedIn layout may have changed on ${page} (${layout} recognized, but a section did not fit: ${detail}); nothing read from that section`;
+    : reason === 'fallback'
+      ? `LinkedIn page ${page} read with the older layout ${layout} (${detail} did not recognize it); items were read; run one attended --capture sweep to fit the newer layout`
+      : reason === 'items-skipped'
+        ? `LinkedIn layout may have changed on ${page} (${layout} recognized, but ${detail}); the skipped items were not read`
+        : `LinkedIn layout may have changed on ${page} (${layout} recognized, but a section did not fit: ${detail}); nothing read from that section`;
   return { page, layout, reason, summary };
 }
 
@@ -116,5 +128,11 @@ export function parsePage(page: PageSpec, read: PageRead, now: Date, ref: RefMak
   }
   const r = layout.parse(page, read, now, ref);
   const amb = r.ambiguous?.[0];
-  return { ...r, layout: layout.id, ...(amb ? { layoutDrift: drift(page.id, layout.id, 'parse-ambiguous', amb.reason) } : {}) };
+  const skippedItems = (r.itemSkipped ?? []).reduce((t, s) => t + s.count, 0);
+  const d = amb ? drift(page.id, layout.id, 'parse-ambiguous', amb.reason)
+    : layout !== layouts[0] ? drift(page.id, layout.id, 'fallback', layouts[0]!.id)
+      : skippedItems > 0 && skippedItems >= r.items.length
+        ? drift(page.id, layout.id, 'items-skipped', `${skippedItems} item(s) skipped against ${r.items.length} read: ${(r.itemSkipped ?? []).map((s) => `${s.code} ${s.count}`).join(', ')}`)
+        : undefined;
+  return { ...r, layout: layout.id, ...(d ? { layoutDrift: d } : {}) };
 }

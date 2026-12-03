@@ -22,8 +22,8 @@ export const URLS = {
 } as const;
 
 export const START_PAGES: readonly PageSpec[] = [
-  { id: 'invitations', url: URLS.invitations, pace: 'list', wantLinks: false },
-  // The structure (read_page) is how a notification line is shown to start a real card (F4).
+  // Structure-first (12/2): every list page asks for its structure (read_page); items come from its elements.
+  { id: 'invitations', url: URLS.invitations, pace: 'list', wantLinks: true },
   { id: 'notifications', url: URLS.notifications, pace: 'list', wantLinks: true },
   { id: 'messaging', url: URLS.messaging, pace: 'list', wantLinks: true },
 ];
