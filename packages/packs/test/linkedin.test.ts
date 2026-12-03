@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
+import { kindQueueSpec, manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
 import {
   ACTING_TOOLS, cut, deepLink, detectWall, framed, frameOf, INVITATIONS_2026_12_MARKERS, INVITATIONS_2026_12S_MARKERS, KNOWN_CHROME_TOOLS, LAYOUTS,
-  LINKEDIN_MANIFEST, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
+  LINKEDIN_MANIFEST, LINKEDIN_MANIFEST_HASH, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
   parseConversations, parseInvitations, parseNotifications, parsePage as parsePageRaw, parseThread, PLANTED_CASES,
   PLANTED_CHECKPOINT, PLANTED_FOOTER, PLANTED_INSTRUCTIONS, PLANTED_INVITATIONS_SPLIT_HEAD, PLANTED_NOTIFICATIONS_MENTION, PLANTED_PAGES, PLANTED_THREADS, READER_BROWSER_PIN,
   READER_MCP_SERVERS, READER_REMOVED_TOOLS, READER_ROLES, READER_TOOLS, relativeTime, START_PAGES, structureNodes,
@@ -52,6 +52,41 @@ describe('manifest (P4.1)', () => {
 
   it('allows only linkedin.<kind>.<action> decision types', () => {
     for (const t of manifestDecisionTypes(LINKEDIN_MANIFEST)) expect(t).toMatch(/^linkedin\.(invite|comment|dm|follower)\.[a-z-]+$/);
+  });
+});
+
+describe('manifest 0.2.0 (T3 P4.2): answers and due dates per kind', () => {
+  it('declares the design\'s answer set and due period for every kind ("Kinds, answers and due dates")', () => {
+    expect(LINKEDIN_MANIFEST.version).toBe('0.2.0');
+    const spec = Object.fromEntries(LINKEDIN_MANIFEST.kinds.map((k) => [k.kind, { answers: k.answers, dueDays: k.dueDays }]));
+    expect(spec).toEqual({
+      invite: { answers: [{ answer: 'accept', action: 'accept' }, { answer: 'ignore', action: 'ignore' }, { answer: 'your-call' }, { answer: 'need-more' }], dueDays: 14 },
+      comment: { answers: [{ answer: 'reply', action: 'reply' }, { answer: 'like-only', action: 'like' }, { answer: 'no-reply', action: 'skip' }, { answer: 'need-more' }], dueDays: 3 },
+      dm: { answers: [{ answer: 'reply', action: 'reply' }, { answer: 'no-reply', action: 'skip' }, { answer: 'need-more' }], dueDays: 3 },
+      follower: { answers: [{ answer: 'follow-back', action: 'follow-back' }, { answer: 'connect' }, { answer: 'nothing', action: 'skip' }], dueDays: 14 },
+    });
+    for (const k of LINKEDIN_MANIFEST.kinds) expect(kindQueueSpec(LINKEDIN_MANIFEST, k.kind)!.declared).toBe(true);
+  });
+
+  it('keeps 0.1.0\'s kinds, actions and extractor version: every decision type is unchanged', () => {
+    expect(LINKEDIN_MANIFEST.extractorVersion).toBe('0.1.0');
+    expect(manifestDecisionTypes(LINKEDIN_MANIFEST)).toEqual([
+      'linkedin.invite.accept', 'linkedin.invite.ignore', 'linkedin.invite.leave',
+      'linkedin.comment.reply', 'linkedin.comment.like', 'linkedin.comment.skip',
+      'linkedin.dm.reply', 'linkedin.dm.archive', 'linkedin.dm.skip',
+      'linkedin.follower.follow-back', 'linkedin.follower.skip',
+    ]);
+  });
+
+  it('declares its one deep-link host, and every deep link the pack makes is on it (T3 review)', () => {
+    expect(LINKEDIN_MANIFEST.deepLinkHosts).toEqual(['www.linkedin.com']);
+    for (const k of ['invite', 'comment', 'dm', 'follower']) expect(new URL(deepLink(k)).host).toBe('www.linkedin.com');
+    expect(new URL(deepLink('dm', { threadId: '2-abc/def' })).host).toBe('www.linkedin.com');
+  });
+
+  it('is registered by its hash, pinned for the D9 list', () => {
+    expect(manifestHash(LINKEDIN_MANIFEST)).toBe(LINKEDIN_MANIFEST_HASH);
+    expect(LINKEDIN_MANIFEST_HASH).toBe('4ae41fb2d4a7b248c498be998af3d9e70f20339a926e2993d6d27caa14815bcf');
   });
 });
 

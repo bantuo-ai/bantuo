@@ -33,10 +33,19 @@ export interface PageRead {
 }
 
 export interface RawParty {
-  /** The display name as the page shows it. Stays on the machine (local checks only). */
+  /**
+   * The display name as the page shows it. Since T3 (12/3) the edge sends it to the plane
+   * for the card's party line (content, encrypted there); it is never a match key there.
+   */
   readonly name?: string;
   /** A hard key, when the page gives one (rarely, from page text alone). */
   readonly handle?: string;
+  /**
+   * The party's profile page, when the page gives one. The edge sends it only when it is
+   * https on one of the manifest's `deepLinkHosts`; otherwise it is dropped. No LinkedIn
+   * layout supplies one today.
+   */
+  readonly profileUrl?: string;
 }
 
 /** An item as a parser found it, before the edge normalizes and stores it. */

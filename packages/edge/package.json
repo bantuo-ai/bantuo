@@ -1,7 +1,7 @@
 {
   "name": "@bantuo/edge",
   "version": "0.1.0",
-  "description": "Bantuo's edge: the Claude Code plugin that reads your inboxes on your machine, extracts and rules each item in its own locked-down claude -p process, and posts only digests, fields, capped spans, rulings and holds. Message bodies never leave the machine.",
+  "description": "Bantuo's edge: the Claude Code plugin that reads your inboxes on your machine, extracts and rules each item in its own locked-down claude -p process, and posts only digests, fields, capped spans, a 280-character excerpt per item that is not held, rulings and holds. Message bodies never leave the machine.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": { "node": ">=22.12.0" },
