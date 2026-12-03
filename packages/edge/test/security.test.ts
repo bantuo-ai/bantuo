@@ -94,7 +94,7 @@ describe('F2: the page text comes only from the navigated tab, after the navigat
   it('pageFromStream takes text only from a read on the navigated tab after the navigate, and needs exactly one navigate', () => {
     const roles = linkedinPack.readerRoles;
     const res = (uses: Array<[string, string, unknown]>, results: Array<[string, string, boolean?]>): Extract<StepResult, { ok: true }> => ({
-      ok: true, claudeCodeVersion: '2.1.334', resultText: 'done', permitted: new Set(),
+      ok: true, claudeCodeVersion: '2.1.334', initNotes: { newBuiltins: [], unknownVersion: false, allowedPlugins: [] }, resultText: 'done', permitted: new Set(),
       toolUses: uses.map(([id, name, input]) => ({ id, name, input })),
       toolResults: new Map(results.map(([id, text, isError]) => [id, { text, isError: !!isError }])),
     });

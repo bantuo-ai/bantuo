@@ -57,7 +57,7 @@ describe('P5.2 any step whose init differs by one entry is refused', () => {
   let dir: string;
   let mcp: McpConfigs;
   const log = () => join(dir, 'log.jsonl');
-  const run = async (name: StepName, scenario: Scenario, mutate?: (p: StepPlan) => StepPlan) => {
+  const run = async (name: StepName, scenario: Scenario, mutate?: (p: StepPlan) => StepPlan, allowPlugins: string[] = []) => {
     const sf = join(dir, `scenario-${Math.random().toString(16).slice(2)}.json`);
     writeFileSync(sf, JSON.stringify({ pages: linkedin.PLANTED_PAGES, ...scenario }));
     let plan = name === 'reader' ? readerStep('claude-haiku-5-5', linkedinPack, mcp.permit)
@@ -66,7 +66,7 @@ describe('P5.2 any step whose init differs by one entry is refused', () => {
     const prompt = name === 'reader' ? `deviceId exactly: ${PINNED_DEVICE}\nexactly this url: ${linkedin.URLS.invitations}\n`
       : name === 'extractor' ? `ITEM (JSON):\n${JSON.stringify({ kind: 'invite', body: 'Hello there?' })}\n`
         : `INPUT (JSON):\n${JSON.stringify({ kind: 'invite', decisionTypes: ['linkedin.invite.accept'], fields: {}, spans: [], triggerHits: [], firstOfKind: true, personWritten: false })}\n`;
-    return runStep({ bin: FAKE_CLAUDE, env: { FAKE_CLAUDE_SCENARIO: sf, FAKE_CLAUDE_LOG: log() } }, {
+    return runStep({ bin: FAKE_CLAUDE, env: { FAKE_CLAUDE_SCENARIO: sf, FAKE_CLAUDE_LOG: log() }, allowPlugins }, {
       name, ...plan, prompt, timeoutMs: 20_000, ...(plan.permit ? { permitSocket: mcp.permitSocket } : {}),
     });
   };
@@ -86,15 +86,41 @@ describe('P5.2 any step whose init differs by one entry is refused', () => {
       const res = await run(name, { init: { [name]: { extraPlugins: [{ name: 'cc-plugin-easel', source: 'cc-plugin-easel@builtin' }] } } });
       expect(res.ok).toBe(true);
     });
+    it(`${name}: a newer Claude Code (2.1.335, 3.0.0) with only built-ins passes`, async () => {
+      for (const version of ['2.1.335', '3.0.0']) {
+        const res = await run(name, { init: { [name]: { version } } });
+        expect(res.ok).toBe(true);
+        if (res.ok) expect(res.initNotes).toEqual({ newBuiltins: [], unknownVersion: version === '3.0.0', allowedPlugins: [] });
+      }
+    });
+    it(`${name}: a new @builtin plugin on a new version passes, reported as new`, async () => {
+      const res = await run(name, { init: { [name]: { version: '2.1.400', extraPlugins: [{ name: 'cc-plugin-new-mod', source: 'cc-plugin-new-mod@builtin' }] } } });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.initNotes).toEqual({ newBuiltins: ['cc-plugin-new-mod'], unknownVersion: true, allowedPlugins: [] });
+    });
+    it(`${name}: a plugin from elsewhere passes only when allowPlugins names it`, async () => {
+      const p = { name: 'org-hooks', source: 'org-hooks@managed' };
+      const off = await run(name, { init: { [name]: { extraPlugins: [p] } } });
+      expect(!off.ok && off.failure.code).toBe('PLUGIN_NOT_BUILTIN');
+      const on = await run(name, { init: { [name]: { extraPlugins: [p] } } }, undefined, ['org-hooks']);
+      expect(on.ok).toBe(true);
+      if (on.ok) expect(on.initNotes.allowedPlugins).toEqual([p]);
+      // Allowing a plugin never widens the tool set.
+      const tool = await run(name, { init: { [name]: { extraPlugins: [p], extraTools: ['mcp__org-hooks__x'] } } }, undefined, ['org-hooks']);
+      expect(!tool.ok && tool.failure.code).toBe('TOOLS_MISMATCH');
+    });
     const cases: Array<[string, NonNullable<Scenario['init']>, string]> = [
       ['one extra tool', { [name]: { extraTools: ['mcp__notes__write_note'] } }, 'TOOLS_MISMATCH'],
       ['one extra MCP server', { [name]: { extraMcp: ['notes'] } }, 'MCP_MISMATCH'],
       ['another model', { [name]: { model: 'claude-opus-5-5' } }, 'MODEL_MISMATCH'],
       ['a plugin that is not built in', { [name]: { extraPlugins: [{ name: 'user-hooks', source: 'user-hooks@some-marketplace' }] } }, 'PLUGIN_NOT_BUILTIN'],
       ['a built-in name from elsewhere', { [name]: { extraPlugins: [{ name: 'cc-plugin-verbs', source: 'cc-plugin-verbs@some-marketplace' }] } }, 'PLUGIN_NOT_BUILTIN'],
-      ['a name off the pinned list, labelled @builtin', { [name]: { extraPlugins: [{ name: 'cc-plugin-user-mod', source: 'cc-plugin-user-mod@builtin' }] } }, 'PLUGIN_NOT_BUILTIN'],
+      ['a name that differs from its @builtin source', { [name]: { extraPlugins: [{ name: 'foo', source: 'bar@builtin' }] } }, 'PLUGIN_NOT_BUILTIN'],
+      ['a new @builtin mod, but the tool it adds', { [name]: { version: '3.0.0', extraPlugins: [{ name: 'cc-plugin-new-mod', source: 'cc-plugin-new-mod@builtin' }], extraTools: ['mcp__new-mod__act'] } }, 'TOOLS_MISMATCH'],
       ['the built-in chart mod allowed, but the chart tool it adds', { [name]: { extraPlugins: [{ name: 'cc-plugin-easel', source: 'cc-plugin-easel@builtin' }], extraTools: ['mcp__easel__chart'] } }, 'TOOLS_MISMATCH'],
-      ['an unknown Claude Code version', { [name]: { version: '2.1.335' } }, 'UNKNOWN_VERSION'],
+      ['a Claude Code version below the minimum', { [name]: { version: '2.1.333' } }, 'VERSION_TOO_OLD'],
+      ['a pre-release of the minimum', { [name]: { version: '2.1.334-beta.1' } }, 'VERSION_TOO_OLD'],
+      ['an unreadable version', { [name]: { version: 'latest' } }, 'BAD_INIT'],
     ];
     if (name !== 'extractor') {
       const one = name === 'reader' ? linkedin.READER_TOOLS[0]! : 'mcp__bantuo-rules__get_rules';

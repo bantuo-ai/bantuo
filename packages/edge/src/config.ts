@@ -47,6 +47,13 @@ export const EdgeConfig = z.strictObject({
   claudeEnv: z.record(z.string(), z.string()).default({}),
   /** Names of further variables to pass through from the edge's environment (e.g. `ANTHROPIC_API_KEY` for key sign-in). */
   passEnv: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)).default([]),
+  /**
+   * Plugins allowed in agent steps by name, whatever their source (default none). The startup
+   * check refuses any plugin that is not built in (source `<name>@builtin`): an organization-
+   * managed or installed plugin can carry hooks that no per-process flag turns off. Name one
+   * here only after reviewing it; every sweep reports each one it allowed.
+   */
+  allowPlugins: z.array(z.string().min(1).max(200)).default([]),
   /** Sign-in check without a model call (step 0). Exit 0 means signed in. */
   authStatusCommand: argv.default(['claude', 'auth', 'status']),
   /** The macOS keychain service holding the seat token and the store key. */

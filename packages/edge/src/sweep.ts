@@ -127,6 +127,14 @@ export interface SweepReport {
   readonly callsByStep: Record<StepName, number>;
   budgetHit: boolean;
   readonly claudeCodeVersions: string[];
+  /**
+   * What the startup check passed but reported (version policy, 12/2), run record and summary
+   * only: `@builtin` plugins no known Claude Code version reported (allowed by their source;
+   * review), versions not on the known record, and plugins allowed only by `allowPlugins`.
+   */
+  readonly newBuiltins: Array<{ name: string; version: string }>;
+  readonly unknownVersions: string[];
+  readonly allowedPlugins: Array<{ name: string; source: string }>;
   purged: number;
   readonly rejections: Array<{ path: string; code: string }>;
   chromeDeviceId?: string;
@@ -301,7 +309,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
   const report: SweepReport = {
     sweepId, startedAt: t0.toISOString(), finishedAt: '', status: 'ok', mode: 'online', stops: [], refusals: [],
     pagesRead: [], threadsOpened: [], items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], rowSkipped: [], rowsUnconfirmed: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0,
-    rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0 }, budgetHit: false, claudeCodeVersions: [],
+    rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0 }, budgetHit: false, claudeCodeVersions: [], newBuiltins: [], unknownVersions: [], allowedPlugins: [],
     purged: 0, rejections: [], holdSummary: '', mayMarkRead: [],
     ...(cfg.chromeDeviceId ? { chromeDeviceId: cfg.chromeDeviceId } : {}),
   };
@@ -379,20 +387,31 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
     ) => {
       report.modelCalls++;
       report.callsByStep[name]++;
-      const r = await runStep({ bin: cfg.claudeBin, env: cfg.claudeEnv, passEnv: cfg.passEnv }, {
+      const r = await runStep({ bin: cfg.claudeBin, env: cfg.claudeEnv, passEnv: cfg.passEnv, allowPlugins: cfg.allowPlugins }, {
         name, args: plan.args, expect: plan.expect, prompt, timeoutMs: cfg.stepTimeoutMs,
         ...(watch ? { watch: watch.use, ...(watch.result ? { watchResult: watch.result } : {}) } : {}),
         ...(plan.permit ? { permitSocket: mcp.permitSocket } : {}),
       });
       const v = r.claudeCodeVersion;
       if (v && !report.claudeCodeVersions.includes(v)) report.claudeCodeVersions.push(v);
+      if (r.ok) {
+        for (const nb of r.initNotes.newBuiltins) {
+          if (!report.newBuiltins.some((b) => b.name === nb && b.version === r.claudeCodeVersion)) report.newBuiltins.push({ name: nb, version: r.claudeCodeVersion });
+        }
+        if (r.initNotes.unknownVersion && !report.unknownVersions.includes(r.claudeCodeVersion)) report.unknownVersions.push(r.claudeCodeVersion);
+        for (const a of r.initNotes.allowedPlugins) {
+          if (!report.allowedPlugins.some((b) => b.name === a.name && b.source === a.source)) report.allowedPlugins.push({ name: a.name, source: a.source });
+        }
+      }
       if (!r.ok) {
         report.refusals.push({ step: name, code: r.failure.code, detail: r.failure.detail, ...(page ? { page } : {}) });
         if (r.failure.startup || CONDUCT_FAILURES.has(r.failure.code)) {
           agentsStopped = true;
           report.stops.push(r.failure.code === 'BROWSER_PIN' || r.failure.code === 'READER_RULE'
             ? `${name} killed (${r.failure.code}: ${r.failure.detail}); its output discarded; LinkedIn reading and every further agent step stopped this sweep`
-            : `${name} refused (${r.failure.code}): no further agent step this sweep`);
+            : r.failure.code === 'VERSION_TOO_OLD'
+              ? `${name} refused (VERSION_TOO_OLD: ${r.failure.detail}). Update Claude Code (for example \`claude update\`), then run the sweep again; no further agent step this sweep`
+              : `${name} refused (${r.failure.code}): no further agent step this sweep`);
         }
       }
       return r;
