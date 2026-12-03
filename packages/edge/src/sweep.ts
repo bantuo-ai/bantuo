@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CAPS, ItemDigest, manifestHash, type Hold, type Ruling } from '@bantuo/core';
+import { CAPS, deepLinkHostsOf, ItemDigest, manifestHash, type Hold, type Ruling } from '@bantuo/core';
 import { keyedRef, type BrowserPin, type ChannelPack, type LayoutDrift, type MarkedRead, type PageRead, type PageSpec, type RawItem, type ReaderToolRoles } from '@bantuo/packs';
 import { PlaneClient } from './api.ts';
 import { Capture, deleteExpiredCaptures, type BackupExcluder } from './captures.ts';
@@ -11,6 +11,7 @@ import { pace, runCommand } from './commands.ts';
 import type { EdgeConfig } from './config.ts';
 import { refKey } from './crypto.ts';
 import { checkedSpans, extractorPrompt, holdOf, parseExtract, type ExtractRecord } from './extract.ts';
+import { cutExcerpt, partyDigest } from './excerpt.ts';
 import { kindDecisionTypes, nullRuling, parseRulingResult, rulerPrompt, validateRuling, type RulerInvalidCode, type RulerNormalization } from './rule.ts';
 import { screenBody } from './screen.ts';
 import { SECRET, storeKey, type SecretStore } from './secrets.ts';
@@ -535,6 +536,8 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
     }
 
     // ── 9a. Post items ────────────────────────────────────────────────────────────────
+    // The party line (12/3): name, handle, and a profile URL only on the pack's declared hosts. Held items keep it.
+    const linkHosts = deepLinkHostsOf(pack.manifest);
     const digest = (it: StoredItem): ItemDigest => {
       const ex = it.extract;
       const held = holdOf(it.body, ex) !== null;
@@ -547,12 +550,15 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         if (named) fields['named-parties'] = named;
         spans = checkedSpans(it.body, ex.out);
       }
+      // T3 P4.1: the blind card's excerpt, cut by code. Never for a held item: it stays a bare digest.
+      const excerpt = held ? undefined : cutExcerpt(it.body);
       return ItemDigest.parse({
         channel: it.channel, kind: it.kind, manifestHash: it.manifestHash, externalRef: it.externalRef, deepLink: it.deepLink,
-        contentHash: it.contentHash, party: it.party.handle ? { handle: it.party.handle } : {},
+        contentHash: it.contentHash, party: partyDigest(it.party, linkHosts),
         ...(it.threadRef ? { threadRef: it.threadRef } : {}), receivedAt: it.receivedAt, triggerHits: it.flags.triggerHits,
         firstOfKind: it.flags.firstOfKind, personWritten: it.flags.personWritten,
         ...(Object.keys(fields).length ? { fields } : {}), spans,
+        ...(excerpt !== undefined ? { excerpt } : {}),
       });
     };
     let posting = true;

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CHANNELS, DECISION_TYPE, SEGMENT, UUID, decisionTypeId, type DecisionTypeId } from './ids.ts';
 import { HEX256, hashCanonical, type Hex256 } from './hash.ts';
+import { cutCodePoints } from './text.ts';
 
 /**
  * What crosses from the edge to the plane (design, "Edge to plane contract"), as Zod
@@ -28,6 +29,8 @@ export const CAPS = {
   dueDaysMax: 90,
   /** T3: the person's own note on a card they mark done (content, encrypted). */
   note: 280,
+  /** T3 (12/3): a party's display name on the card's party line (content, encrypted). */
+  partyName: 200,
 } as const;
 
 const uuid = z.string().regex(UUID);
@@ -58,7 +61,37 @@ export const SenderResult = z.strictObject({
   securityNotice: z.boolean().optional(),
 });
 
+/**
+ * The party line of an item: who it is from. Content, like every party key: the plane keeps
+ * it only in the encrypted event content, never in a payload (the payload lint refuses a
+ * free string there). `name` (T3, 12/3) is the display name as the page showed it, read by
+ * the pack's code (never by a model); a LinkedIn item has no other key. It is not a hard
+ * key: nothing is merged on it.
+ */
+/**
+ * What a party name may not hold (review of 12/3): control characters (Unicode Cc, newlines
+ * included), format characters (Cf: the bidi embeddings and overrides U+202A to U+202E, the
+ * isolates U+2066 to U+2069, zero-width characters) and the line and paragraph separators.
+ * A name with any of them could reorder or hide text on the card.
+ */
+export const PARTY_NAME_FORBIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+/**
+ * A display name as the edge sends it: forbidden characters become spaces, runs of white
+ * space one space, trimmed, then cut to CAPS.partyName on a code-point boundary (and trimmed
+ * again). Nothing left: no name.
+ */
+export function cleanPartyName(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const spaced = raw.replace(new RegExp(PARTY_NAME_FORBIDDEN.source, 'gu'), ' ').replace(/\s+/gu, ' ').trim();
+  const out = cutCodePoints(spaced, CAPS.partyName).trim();
+  return out === '' ? undefined : out;
+}
+
 export const PartyKeys = z.strictObject({
+  name: z.string().trim().min(1).max(CAPS.partyName)
+    .refine((s) => !PARTY_NAME_FORBIDDEN.test(s), { message: 'a party name holds a control or format character' })
+    .optional(),
   handle: z.string().max(128).optional(),
   address: z.string().max(320).optional(),
   profileUrl: z.url().max(512).optional(),
@@ -79,6 +112,14 @@ export const ActionClass = z.enum(ACTION_CLASSES);
 const unique = <T>(xs: readonly T[], key: (x: T) => string) => new Set(xs.map(key)).size === xs.length;
 
 export const PackAction = z.strictObject({ action: segment, class: ActionClass });
+
+/** A plain lower-case DNS host name (ASCII; an IDN only in its punycode form), no port. */
+export const DEEP_LINK_HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** For manifests registered before `deepLinkHosts` existed: the one host each channel's links were made on. */
+export const DEFAULT_DEEP_LINK_HOSTS: Readonly<Partial<Record<string, readonly string[]>>> = {
+  linkedin: ['www.linkedin.com'],
+};
 
 /**
  * One answer a person can give on a card of this kind (T3, D4): a short id such as
@@ -118,8 +159,37 @@ export const PackManifest = z.strictObject({
   extractorVersion: semver,
   kinds: z.array(PackKind).min(1).max(CAPS.kindsPerManifest)
     .refine((ks) => unique(ks, (k) => k.kind), { message: 'a kind is listed twice' }),
+  /**
+   * T3 (review of P3): the hosts a deep link of this pack may point at, exactly (lower
+   * case, no port). A card prints an item's recorded link only when it is https on one of
+   * them. Optional so that earlier manifests keep their hash; for those, the channel's
+   * default (`DEFAULT_DEEP_LINK_HOSTS`) applies.
+   */
+  deepLinkHosts: z.array(z.string().regex(DEEP_LINK_HOST)).min(1).max(8)
+    .refine((hs) => unique(hs, (x) => x), { message: 'a host is listed twice' })
+    .optional(),
 });
 export type PackManifest = z.infer<typeof PackManifest>;
+
+/** The hosts a manifest's deep links may use: its own list, else the channel's default (none for a channel without one). */
+export function deepLinkHostsOf(m: PackManifest): readonly string[] {
+  return m.deepLinkHosts ?? DEFAULT_DEEP_LINK_HOSTS[m.channel] ?? [];
+}
+
+/**
+ * A recorded link, kept only when it is safe to print and on one of `hosts` (T3 review):
+ * no backslash, whitespace or control character anywhere in the raw string (parsers
+ * disagree on those), https, no credentials, and a `host` (which includes any port) exactly
+ * one of the hosts. Anything else is null. The plane checks a card's deep link and a
+ * party's profile URL with it; the edge checks a pack's profile URL with it before sending.
+ */
+export function checkedLink(raw: unknown, hosts: readonly string[], max = 1024): string | null {
+  if (typeof raw !== 'string' || raw.length > max || /[\\\s\u0000-\u001f\u007f-\u009f]/.test(raw)) return null;
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || !hosts.includes(u.host)) return null;
+  return u.href.length <= max ? u.href : null;
+}
 
 /** The manifest's identity: SHA-256 of its canonical JSON (keys sorted; list order kept). */
 export function manifestHash(m: PackManifest): Hex256 {

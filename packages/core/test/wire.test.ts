@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAPS, ItemDigest, ItemsPost, Ruling, RulingsPost, Tuple, tupleHash } from '../src/wire.ts';
+import { CAPS, checkedLink, cleanPartyName, ItemDigest, PartyKeys, ItemsPost, Ruling, RulingsPost, Tuple, tupleHash } from '../src/wire.ts';
 import { decisionTypeId, parseDecisionType, rulingId } from '../src/ids.ts';
 import { CONTENT_1, CONTENT_2, ITEM, MANIFEST_HASH, TUPLE, TUPLE_HASH } from './fixtures.ts';
 
@@ -95,5 +95,42 @@ describe('ids', () => {
     // Content that returns to an earlier version is a later observation: a fresh ruling, not the voided one.
     expect(rulingId(ITEM, 3, CONTENT_1, TUPLE_HASH)).not.toBe(id);
     expect(() => rulingId(ITEM, 0, CONTENT_1, TUPLE_HASH)).toThrow();
+  });
+});
+
+describe('the party line (T3, 12/3)', () => {
+  it(`a party name of ${CAPS.partyName} passes, ${CAPS.partyName + 1} or empty fails; an old digest without one still parses`, () => {
+    expect(ItemDigest.safeParse(digest({ party: { name: 'n'.repeat(CAPS.partyName) } })).success).toBe(true);
+    expect(ItemDigest.safeParse(digest({ party: { name: 'n'.repeat(CAPS.partyName + 1) } })).success).toBe(false);
+    expect(ItemDigest.safeParse(digest({ party: { name: '' } })).success).toBe(false);
+    expect(ItemDigest.safeParse(digest({ party: {} })).success).toBe(true);
+    expect(ItemDigest.safeParse(digest({ party: { name: 'A', nickname: 'x' } })).success).toBe(false); // strict
+  });
+
+  it('a name with a control, format or separator character, or only white space, is refused; one with outer spaces is trimmed', () => {
+    for (const bad of ['A\nB', 'A\rB', 'A\u0000B', 'A\tB', 'A\u202eB', 'A\u202aB', 'A\u2066B', 'A\u2069B', 'A\u200bB', 'A\u2028B', 'A\u2029B', 'A\u00adB', '   ', '\u00a0'])
+      expect(ItemDigest.safeParse(digest({ party: { name: bad } })).success, JSON.stringify(bad)).toBe(false);
+    const ok = ItemDigest.parse(digest({ party: { name: '  Avery Example  ' } }));
+    expect(ok.party.name).toBe('Avery Example');
+  });
+
+  it('cleanPartyName: forbidden characters and runs of space become one space; trimmed; cut at 200 on a code point; blank gives none', () => {
+    expect(cleanPartyName(' Avery\u202e \n Example\u2066 ')).toBe('Avery Example');
+    expect(cleanPartyName('\u200b\n\t')).toBeUndefined();
+    expect(cleanPartyName(undefined)).toBeUndefined();
+    expect(cleanPartyName(`${'n'.repeat(199)}😀`)).toBe('n'.repeat(199));
+    for (const s of ['A\u202eB', 'x'.repeat(500), ' a \u2029 b ']) expect(PartyKeys.safeParse({ name: cleanPartyName(s) }).success).toBe(true);
+  });
+
+  it('checkedLink: https on a listed host exactly, within the cap, else null', () => {
+    const LI = ['www.linkedin.com'];
+    expect(checkedLink('https://www.linkedin.com/pub/a/', LI)).toBe('https://www.linkedin.com/pub/a/');
+    for (const bad of ['http://www.linkedin.com/pub/a/', 'https://www.linkedin.com:444/', 'https:\\\\evil.example/', 'https://www.linkedin.com/ a', 42, null])
+      expect(checkedLink(bad, LI), String(bad)).toBeNull();
+    // Credentials, on a reserved example host.
+    expect(checkedLink('https://www.example.com/x', ['www.example.com'])).toBe('https://www.example.com/x');
+    expect(checkedLink('https://u@www.example.com/x', ['www.example.com'])).toBeNull();
+    expect(checkedLink(`https://www.linkedin.com/${'a'.repeat(600)}`, LI, 512)).toBeNull();
+    expect(checkedLink('https://www.linkedin.com/pub/a/', [])).toBeNull();
   });
 });

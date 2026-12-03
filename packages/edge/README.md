@@ -5,7 +5,11 @@ LinkedIn invitations, notifications and the conversations owed a reply (unread, 
 the other person's message last), extracts and rules each item, and
 posts to the Bantuo ledger only what the ledger needs: item digests, short fields, quoted
 spans of at most 280 characters, rulings and holds. **Message bodies never leave the
-machine.** Every request body the edge sends is written to a settled log you can read.
+machine** beyond one excerpt per item: the first 280 characters, cut by code (never by a
+model) for the blind card, and never sent for a held item (T3). The item's party line (the
+sender's display name as the page shows it, and a handle or profile link when the page gives
+one) is sent for the card too, held items included; the ledger stores it encrypted. Every request body the edge
+sends is written to a settled log you can read.
 
 Status: T2, shadow only. Rulings are recorded and never acted on; LinkedIn executes nothing.
 

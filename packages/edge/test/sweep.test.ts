@@ -247,6 +247,54 @@ describe('a full sweep over the development planted set', () => {
   });
 });
 
+describe('the blind excerpt (T3 P4.1)', () => {
+  it('every item that is not held carries the first 280 characters of its body; a held item is a bare digest; the settled log lists the excerpts', async () => {
+    const { cutExcerpt } = await import('../src/excerpt.ts');
+    r = await rig();
+    const rep = await r.run();
+    const posted = r.api.requests.filter((q) => q.path === '/v1/items').flatMap((q) => (JSON.parse(q.raw) as { items: Array<Record<string, any>> }).items);
+    expect(posted).toHaveLength(10);
+    const heldIds = new Set(r.api.holds.keys());
+    const bodies = plantedBodies();
+    let withExcerpt = 0;
+    for (const d of posted) {
+      const itemId = r.api.items.get(`${d['channel']}|${d['externalRef']}`)!.itemId;
+      if (heldIds.has(itemId)) {
+        expect(d['excerpt'], 'a held item carries no excerpt').toBeUndefined();
+        continue;
+      }
+      withExcerpt++;
+      expect(typeof d['excerpt']).toBe('string');
+      expect(d['excerpt'].length).toBeLessThanOrEqual(280);
+      // Exactly the cut of one planted body: its start, by code.
+      expect(bodies.some((b) => cutExcerpt(b) === d['excerpt'])).toBe(true);
+    }
+    expect(heldIds.size).toBe(3);
+    expect(withExcerpt).toBe(7);
+    // The settled log has the exact bodies sent, excerpts included.
+    const sent = readSettled(rep.settledLog!).filter((l) => l.phase === 'sent' && l.path === '/v1/items');
+    const logged = sent.flatMap((l) => (l.body as { items: Array<Record<string, any>> }).items);
+    expect(logged.filter((d) => d['excerpt'] !== undefined)).toHaveLength(7);
+    expect(logged.map((d) => d['excerpt'])).toEqual(posted.map((d) => d['excerpt']));
+  });
+});
+
+describe('the party line (T3, 12/3)', () => {
+  it('every posted digest names its party (held items too); the store still holds no name in the clear', async () => {
+    r = await rig();
+    await r.run();
+    const posted = r.api.requests.filter((q) => q.path === '/v1/items').flatMap((q) => (JSON.parse(q.raw) as { items: Array<Record<string, any>> }).items);
+    expect(posted).toHaveLength(10);
+    const names = posted.map((d) => d['party']['name']).sort();
+    expect(names).toEqual(linkedin.PLANTED_CASES.map((c) => c.party).sort());
+    const heldIds = new Set(r.api.holds.keys());
+    const held = posted.filter((d) => heldIds.has(r!.api.items.get(`${d['channel']}|${d['externalRef']}`)!.itemId));
+    expect(held.map((d) => d['party']['name']).sort()).toEqual(['Casey Placeholder', 'Finley Mock', 'Jules Fixture']);
+    // No LinkedIn layout gives a profile URL or a handle: the party is the name alone.
+    for (const d of posted) expect(Object.keys(d['party'])).toEqual(['name']);
+  });
+});
+
 describe('do-not-engage and the edge checks', () => {
   it('an item from a do-not-engage party carries the trigger hit; its settle becomes null with TRIGGER_HIT', async () => {
     r = await rig({ config: { doNotEngage: ['avery example'] } });
