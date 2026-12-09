@@ -1,7 +1,7 @@
-import type { LayoutDrift, PageRead, PageSpec, ParseResult, RawItem, RefMaker, WallKind } from '../types.ts';
-import { LAYOUTS } from './layouts/index.ts';
-import { deepLink } from './pages.ts';
-import { frameOf, linesOf } from './text.ts';
+import type { LayoutDrift, PageRead, PageSpec, ParseResult, RefMaker, WallKind } from '../types.ts';
+import { LAYOUTS, parseThreadSearch } from './layouts/index.ts';
+import { CONNECTIONS_PAGE_ID } from './pages.ts';
+import { frameOf } from './text.ts';
 
 /**
  * Pure parsers from LinkedIn page reads to raw items (roadmap P4.2). Since 12/2 they are
@@ -31,6 +31,10 @@ import { frameOf, linesOf } from './text.ts';
  * layout behind the newest one read the page (`fallback`), or when at least as many items
  * were skipped as read (`items-skipped`).
  * Parser changes leave the manifest's `extractorVersion` alone.
+ *
+ * T4 P2 (12/3): a page with a `thread` target (the messaging search for one row's sender) is
+ * read by `layouts/thread-pane-2026-12s.ts`: one conversation, checked against the row's
+ * sender, or a refusal. It never yields an item.
  */
 
 export * from './text.ts';
@@ -42,31 +46,13 @@ export const DRIFT_MIN_LINES = 8;
 
 // ── One conversation ──────────────────────────────────────────────────────────────────
 //
-// Not yet seen on a real page (T2 opens no thread by default); written against synthetic text.
-
-const MESSAGE_HEAD = /^(.{1,100}?)\s+(\d{1,2}:\d{2}\s?(am|pm))$/i;
-const COMPOSER = /^(write a message|send$|attach)/i;
-
-export function parseThread(text: string, threadId: string): RawItem[] {
-  const ls = linesOf(text);
-  const first = ls.findIndex((l) => MESSAGE_HEAD.test(l.text));
-  if (first < 0) return [];
-  let last = ls.length - 1;
-  const composer = ls.findIndex((l, i) => i > first && COMPOSER.test(l.text));
-  if (composer > 0) last = composer - 1;
-  const heads = ls.slice(first, last + 1).map((l) => MESSAGE_HEAD.exec(l.text)?.[1]).filter((n): n is string => !!n);
-  const other = heads.find((n) => n !== 'You');
-  if (!other) return []; // only the person's own messages: nothing owed
-  return [{
-    kind: 'dm',
-    externalRef: `dm:${threadId}`,
-    body: text.slice(ls[first]!.start, ls[last]!.end),
-    party: { name: other },
-    deepLink: deepLink('dm', { threadId }),
-    personWritten: true,
-    threadRef: threadId,
-  }];
-}
+// A conversation is read ONLY through its thread-search page (`threadSearchPage`, read by
+// `layouts/thread-pane-2026-12s.ts`: structure first, checked against the row, or a refusal).
+// The text-first parser of a `/messaging/thread/<id>/` page (`parseThread`, written against
+// synthetic text before any real page was seen) is GONE (second look of 12/4, E5): it took the
+// first line shaped like a message head as the start and any other name as the sender, which is
+// a guess. Nothing offers such a page any more, and a page with a `thread:` id is read as a
+// page no layout knows: no item, nothing to follow.
 
 // ── Walls ─────────────────────────────────────────────────────────────────────────────
 //
@@ -89,9 +75,63 @@ export function topRegion(pageText: string): string[] {
   return frameOf(pageText).body.slice(0, WALL_TOP_LINES).map((l) => l.text).filter((t) => t.length <= WALL_LINE_MAX);
 }
 
-export function detectWall(read: PageRead): WallKind | null {
+/**
+ * The paths of the LinkedIn addresses a read names as where the tab ended (the navigate result,
+ * the frame's URL). Only parsed addresses on the site's own host count, and only their path:
+ * a query (a search term) is never read.
+ */
+function endedOnPaths(read: PageRead): string[] {
+  const out: string[] = [];
+  for (const src of [read.navigateResult ?? '', frameOf(read.pageText).url ?? '']) {
+    for (const m of src.matchAll(/https?:\/\/[^\s"'<>)]+/g)) {
+      try {
+        const u = new URL(m[0]);
+        if (u.hostname === 'linkedin.com' || u.hostname.endsWith('.linkedin.com')) out.push(u.pathname);
+      } catch { /* not an address */ }
+    }
+  }
+  return out;
+}
+const CHECKPOINT_AT = /^\/checkpoint\//i;
+/**
+ * The titles a checkpoint page is known by, lower-cased, without the site's ` | LinkedIn`
+ * suffix. On a thread page the frame's title is compared to these by equality (second review
+ * of #11362, N6): a title that merely holds one of these words (a sender's name in it) is no wall.
+ */
+export const WALL_TITLES: readonly string[] = [
+  'security verification', 'security check', 'let\'s do a quick security check', 'verify your identity', 'verify it\'s you',
+  'unusual activity', 'account restricted', 'your account has been restricted', 'we\'ve restricted your account',
+];
+/** Whether a frame title IS a known wall title: trimmed, case-blind, with or without the site's unread count (`(3) `) and ` | LinkedIn`. */
+export function isWallTitle(title: string | undefined): boolean {
+  if (title === undefined) return false;
+  const t = title.trim().replace(/\s+/g, ' ').toLowerCase().replace(/’/g, '\'').replace(/^\(\d{1,3}\+?\) /, '').replace(/ \| linkedin$/, '').trim();
+  return WALL_TITLES.includes(t);
+}
+const LOGIN_AT = /^\/(?:authwall|login|uas\/login|signup)(?:\/|$)/i;
+
+/**
+ * A wall, or null. On a page with a `thread` target (review of #11362, M3) only the address
+ * the tab ended on (its path) and the frame's title are read, never a line of the page text:
+ * that page's first lines are the narrowed list, and the first row's name is the sender's.
+ * A sender named like a checkpoint heading must not write the stop file. The title counts
+ * only when it IS a known wall title (`isWallTitle`; N6), since a title can carry a name too.
+ * A wall this does not know (another address, another title) shows as a page with no
+ * "Messaging" heading: the thread layout marks that (`notMessaging`) and the edge stops
+ * opening threads for the sweep; the next list page's wall check, which reads more, decides.
+ */
+export function detectWall(read: PageRead, page?: PageSpec): WallKind | null {
   const nav = read.navigateResult ?? '';
   const frame = frameOf(read.pageText);
+  // T4 P5: the connections page too. Its first lines are the page's count and filter chips today, but right after them
+  // stand the newest connection's name and headline, which that person wrote: a headline must not write the stop file.
+  if (page?.thread || page?.id === CONNECTIONS_PAGE_ID) {
+    const paths = endedOnPaths(read);
+    if (paths.some((p) => CHECKPOINT_AT.test(p))) return 'checkpoint';
+    if (isWallTitle(frame.title)) return 'checkpoint';
+    if (paths.some((p) => LOGIN_AT.test(p))) return 'login';
+    return null;
+  }
   const where = `${nav}\n${frame.url ?? ''}`;
   const heads = [...(frame.title && frame.title.length <= WALL_LINE_MAX ? [frame.title] : []), ...topRegion(read.pageText)];
   if (CHECKPOINT_PATH.test(where) || CHECKPOINT_TEXT.test(nav) || heads.some((t) => CHECKPOINT_TEXT.test(t))) return 'checkpoint';
@@ -115,7 +155,8 @@ function drift(page: string, layout: string, reason: LayoutDrift['reason'], deta
 }
 
 export function parsePage(page: PageSpec, read: PageRead, now: Date, ref: RefMaker): ParseResult {
-  if (page.id.startsWith('thread:')) return { items: parseThread(read.pageText, page.id.slice('thread:'.length)), follow: [], layout: 'thread@synthetic' };
+  // T4 P2: a thread-search page yields one conversation or a refusal, never an item.
+  if (page.thread) return parseThreadSearch(page, read, ref);
   const layouts = LAYOUTS[page.id];
   if (!layouts) return { items: [], follow: [] };
   const layout = layouts.find((l) => l.recognize(read));
@@ -129,10 +170,12 @@ export function parsePage(page: PageSpec, read: PageRead, now: Date, ref: RefMak
   const r = layout.parse(page, read, now, ref);
   const amb = r.ambiguous?.[0];
   const skippedItems = (r.itemSkipped ?? []).reduce((t, s) => t + s.count, 0);
+  // What was read: items, or, on a page that makes none (connections), its rows.
+  const readCount = r.items.length + (r.connections?.rows.length ?? 0);
   const d = amb ? drift(page.id, layout.id, 'parse-ambiguous', amb.reason)
     : layout !== layouts[0] ? drift(page.id, layout.id, 'fallback', layouts[0]!.id)
-      : skippedItems > 0 && skippedItems >= r.items.length
-        ? drift(page.id, layout.id, 'items-skipped', `${skippedItems} item(s) skipped against ${r.items.length} read: ${(r.itemSkipped ?? []).map((s) => `${s.code} ${s.count}`).join(', ')}`)
+      : skippedItems > 0 && skippedItems >= readCount
+        ? drift(page.id, layout.id, 'items-skipped', `${skippedItems} item(s) skipped against ${readCount} read: ${(r.itemSkipped ?? []).map((s) => `${s.code} ${s.count}`).join(', ')}`)
         : undefined;
   return { ...r, layout: layout.id, ...(d ? { layoutDrift: d } : {}) };
 }

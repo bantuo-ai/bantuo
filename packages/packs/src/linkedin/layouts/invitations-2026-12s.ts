@@ -1,5 +1,5 @@
-import type { PageRead, RawItem, RefMaker } from '../../types.ts';
-import { deepLink } from '../pages.ts';
+import type { InvitationListRead, PageRead, RawItem, RefMaker } from '../../types.ts';
+import { deepLink, PARTY_PROFILE_LINK, partyProfileId } from '../pages.ts';
 import { ItemSkips, TextCursor, descendants, either, exact, isText, nodeText, ownIds, ownLinks, seq, structureTree, structureUnusable, under, type Matcher, type Tree, type TreeNode } from '../structure.ts';
 import { footerAt, frameOf, sectionResult, tally, type Line, type SectionParse } from '../text.ts';
 import type { PageLayout } from './layout.ts';
@@ -45,6 +45,25 @@ import type { PageLayout } from './layout.ts';
 // close to the item before it (H1). The body runs from the head to the note (or to the last
 // line before the buttons when there is no note), as the text-first layout cut it.
 //
+// T4 P5 (12/3), additions, all from the page's own nodes:
+//   - the page field `mutuals` (`yes` or `no`; spec 7.1; in `patternFields`): whether the card
+//     shows a mutual line. Taken by structure AND position only (review of #11455, F9): the text
+//     nodes before the buttons must be exactly the headline, or exactly the headline and one more,
+//     each the card's own direct child with nothing under it. The FIRST is the headline, which the
+//     inviter wrote, so it is never read as the mutual line: a headline saying "… is a mutual
+//     connection" gives `no`. A SECOND node in the page's mutual form gives `yes`. A note stands
+//     after the buttons and is never read for it. Any other shape (no node, three nodes, a nested
+//     one, a second node in another form): the field is ABSENT, never `yes`. It is a weak signal
+//     all the same: whether a card has a mutual line depends on who the sender is connected to;
+//   - `partyRef` (F6): the inviter's profile as the connections page would key it, in one form;
+//   - `invitationList` (spec 1.2, "left the manager"): this layout's id, the refs read, the names
+//     on the cards read (local only), the cards in the structure, the cards skipped, and the
+//     page's own count chip (the first filter chip with a number, a `checkbox` or `label` node
+//     before the first card: `Focused <n>`; `Verified` and `Mutual Connections` chips count a
+//     subset and are never it). The read is `complete` only when the chip is there, equals the
+//     cards, and no card was skipped; the empty state only with its chip saying zero. See
+//     `invitesLeftManager`.
+//
 // The older text-first `invitations@2026-12` stays registered behind this layout (fallback):
 // when this one does not recognize the structure, it reads the page and the drift line says so.
 
@@ -70,9 +89,30 @@ export const INVITATIONS_2026_12S_MARKERS = {
   lead: 8,
   slack: 3,
   perCard: 12,
-  /** A card's own link: the inviter's profile path. Whole href. */
-  profileLink: /^(?:https:\/\/www\.linkedin\.com)?\/in\/([A-Za-z0-9_%-]{1,100})\/?$/,
+  /** A mutual line, as the page writes it (a node before the buttons that is not the first). */
+  mutual: /^\d{1,5} (?:mutual|shared) connections?$|^.{1,200} (?:is a mutual connection|and \d{1,5} others? mutual connections?)$/i,
+  /** The count chip: a filter with a number. */
+  countChip: /^(?:all|focused|other|people|invitations|received)\s*\(?(\d{1,4})\)?$/i,
+  /** A card's own link: the inviter's profile path, then at most a locale segment and a query (F6). Whole href; group 1 is the id as written. */
+  profileLink: PARTY_PROFILE_LINK,
 } as const;
+
+/** This layout's id: what `InvitationListRead.layout` says made the refs. */
+export const INVITATIONS_2026_12S_ID = 'invitations@2026-12s';
+
+/**
+ * The `mutuals` page field of one card, or undefined when the card is not exactly the expected
+ * shape (review of #11455, F9). `before` are the card's text nodes before its buttons, outside
+ * its head. Guards (each has a test): one or two nodes only; each the card's own direct child
+ * with nothing under it; the first is the headline and never the mutual line; the second must
+ * have the page's mutual form.
+ */
+function mutualsOf(card: TreeNode, before: readonly TreeNode[]): 'yes' | 'no' | undefined {
+  if (before.length < 1 || before.length > 2) return undefined;
+  if (before.some((n) => n.parent !== card || n.children.length > 0)) return undefined;
+  if (before.length === 1) return 'no';
+  return M.mutual.test(before[1]!.name!) ? 'yes' : undefined;
+}
 
 const M = INVITATIONS_2026_12S_MARKERS;
 
@@ -84,13 +124,17 @@ const within = (n: TreeNode, role: string) => { for (let a = n.parent; a; a = a.
  * the suggestions heading, not nested in another `listitem` or in a navigation), and whether an
  * Accept button sits anywhere in it. `undefined` without the header.
  */
-function receivedSection(tree: Tree): { cards: TreeNode[]; accept: boolean } | undefined {
+function receivedSection(tree: Tree): { cards: TreeNode[]; accept: boolean; count?: number } | undefined {
   const h = tree.nodes.find((n) => n.name === M.header);
   if (!h) return undefined;
   const end = tree.nodes.find((n) => n.index > h.index && n.role === 'heading' && n.name !== undefined && M.sectionEnd.test(n.name) && !within(n, 'listitem'));
   const inSection = (n: TreeNode) => n.index > h.index && (!end || n.index < end.index);
   const cards = tree.nodes.filter((n) => inSection(n) && n.role === 'listitem' && !within(n, 'listitem') && !within(n, 'navigation'));
-  return { cards, accept: tree.nodes.some((n) => inSection(n) && isButton(M.acceptButton)(n)) };
+  // The count chip: the first filter chip with a number before the first card, a chip node of the page's own (never text in a card).
+  const first = cards[0];
+  const chip = tree.nodes.find((n) => inSection(n) && (!first || n.index < first.index) && (n.role === 'checkbox' || n.role === 'label') && n.name !== undefined && M.countChip.test(n.name));
+  const count = chip ? Number(M.countChip.exec(chip.name!)![1]) : undefined;
+  return { cards, accept: tree.nodes.some((n) => inSection(n) && isButton(M.acceptButton)(n)), ...(count !== undefined ? { count } : {}) };
 }
 
 /**
@@ -131,7 +175,7 @@ export function recognizeInvitationsStructure(read: PageRead): boolean {
   return sec.cards.some((c) => descendants(c).some(isButton(M.acceptButton)));
 }
 
-export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker, links: string | undefined): SectionParse & { itemSkips: ItemSkips } {
+export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker, links: string | undefined): SectionParse & { itemSkips: ItemSkips; list?: InvitationListRead } {
   const S = 'invitations';
   const skips = new ItemSkips(S);
   const fail = (reason: string) => ({ items: [], itemSkips: skips, ambiguous: { section: S, code: 'parse_ambiguous' as const, reason } });
@@ -142,7 +186,8 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
   if (!sec) return fail('no "Manage invitations" in the page structure');
   if (!sec.cards.length) {
     if (sec.accept) return fail('Accept buttons in the page structure, but no received invitation cards');
-    return { items: [], itemSkips: skips };
+    // The empty state: complete only when the page's own chip says zero.
+    return { items: [], itemSkips: skips, list: { layout: INVITATIONS_2026_12S_ID, refs: [], names: [], cards: 0, skipped: 0, ...(sec.count !== undefined ? { count: sec.count } : {}), complete: sec.count === 0 } };
   }
 
   const ls = frameOf(text).body;
@@ -185,6 +230,9 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
     const end = note ? at.end : pre(ls, at.start);
     // No arrival time (review of #11330, H5): the nodes before the buttons include the
     // inviter-written headline, so a time-looking one is not trusted. None was seen on a real page.
+    const mutuals = mutualsOf(card, before);
+    // F6: the party as the connections page keys it, in one form. Absent when the id is not one `profileId` reads.
+    const party = partyProfileId(`/in/${ids[0]!}/`);
     items.push({
       kind: 'invite',
       externalRef: ref('invite', `in/${ids[0]!}`),
@@ -192,20 +240,27 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
       party: { name },
       deepLink: deepLink('invite'),
       personWritten: !!note,
+      ...(mutuals !== undefined ? { patternFields: { mutuals } } : {}),
+      ...(party !== null ? { partyRef: ref('connection', `in/${party}`) } : {}),
     });
   }
   const skipped = tally(S, kinds);
-  return { items, itemSkips: skips, ...(skipped ? { skipped } : {}) };
+  const list: InvitationListRead = {
+    layout: INVITATIONS_2026_12S_ID, refs: items.map((i) => i.externalRef), names: items.map((i) => i.party.name!), cards: sec.cards.length, skipped: skips.total,
+    ...(sec.count !== undefined ? { count: sec.count } : {}),
+    complete: sec.count !== undefined && sec.count === sec.cards.length && skips.total === 0,
+  };
+  return { items, itemSkips: skips, list, ...(skipped ? { skipped } : {}) };
 }
 
 /** The invitation manager, structure-first (12/2), fitted to its real structure. */
 export const INVITATIONS_2026_12S: PageLayout = {
-  id: 'invitations@2026-12s',
+  id: INVITATIONS_2026_12S_ID,
   page: 'invitations',
   recognize: recognizeInvitationsStructure,
   parse: (_page, read, now, ref) => {
     const r = parseInvitationsStructure(read.pageText, now, ref, read.links);
     const itemSkipped = r.itemSkips.list();
-    return { ...sectionResult(r), ...(itemSkipped ? { itemSkipped } : {}) };
+    return { ...sectionResult(r), ...(itemSkipped ? { itemSkipped } : {}), ...(r.list ? { invitationList: r.list } : {}) };
   },
 };

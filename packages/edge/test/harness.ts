@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { keyedRef, linkedinPack, linkedin } from '@bantuo/packs';
 import type { ChannelPack, RawItem } from '@bantuo/packs';
 import { parseConfig, type EdgeConfig, type EdgeConfigInput } from '../src/config.ts';
-import { MemorySecrets, SECRET } from '../src/secrets.ts';
-import { sweep, type SweepReport } from '../src/sweep.ts';
+import { MemorySecrets, SECRET, storeKey } from '../src/secrets.ts';
+import { Store } from '../src/store.ts';
+import { sweep, type SweepDeps, type SweepReport } from '../src/sweep.ts';
 import type { BackupExcluder } from '../src/captures.ts';
 import { FakeApi, type FakeApiOptions } from './fake-api.ts';
 
@@ -21,21 +22,52 @@ chmodSync(FAKE_CLAUDE, 0o755);
 export interface Scenario {
   pages?: Record<string, { pageText: string; links?: string; navigateResult?: string }>;
   checkpoint?: { pageText: string; navigateResult?: string };
-  init?: Partial<Record<'reader' | 'extractor' | 'ruler', {
+  init?: Partial<Record<'reader' | 'extractor' | 'ruler' | 'summarizer' | 'drafter', {
     extraTools?: readonly string[]; dropTools?: readonly string[]; extraMcp?: readonly string[]; model?: string; permissionMode?: string;
     extraPlugins?: ReadonlyArray<{ name: string; path?: string; source?: string }>; version?: string;
+    /** Apply the override to the reader of this page only. */
+    onlyOn?: string;
   }>>;
   reader?: {
     checkpointAt?: string; navigateTo?: string; modelText?: string; actingTool?: string;
     /** Browser pin: select another id, skip the select (navigate first), skip the list, pass other input, fail the select, select twice, navigate in the select's turn. */
     selectDevice?: string; skipSelect?: boolean; skipList?: boolean; selectInput?: unknown; selectError?: boolean; selectTwice?: boolean; navigateWithSelect?: boolean;
     navigateTwice?: boolean; secondUrl?: string; readOtherTab?: boolean; otherTabText?: string; readWithNavigate?: boolean; navigateExtraKey?: boolean;
-    failNavigate?: boolean; skipPageText?: boolean; createTab?: boolean; hangOn?: string; failOn?: string;
+    failNavigate?: boolean; skipPageText?: boolean; createTab?: boolean; hangOn?: string;
+    /** The reader ends with an error result AFTER its page loaded and was read. */
+    failAfterRead?: boolean;
+    /** The reader of this page (or of each of these pages) ends with an error result. */
+    failOn?: string | readonly string[];
     /** The relay: ask before the navigate reaches the stream; ask with other input; apply the reader scenario to one URL only. */
     permitEarly?: boolean; permitInputDiffers?: boolean; onlyOn?: string;
   };
-  extractor?: { invalidFirst?: number; flagNone?: boolean };
-  ruler?: { badSpan?: boolean; answer?: string; decisionType?: string; reason?: string; raw?: string };
+  extractor?: ExtractorAnswer & {
+    invalidFirst?: number; flagNone?: boolean;
+    /** An answer for a prompt that holds `when`; with `nth`, only for the n-th extractor call whose prompt holds it (so two runs over one message can differ). */
+    cases?: ReadonlyArray<ExtractorAnswer & { when: string; nth?: number }>;
+  };
+  ruler?: RulerAnswer & {
+    /** A decision type per kind. */ decisionTypes?: Record<string, string>;
+    /** An answer for a prompt that holds `when`; with `nth`, only for the n-th ruler call whose prompt holds it. */
+    cases?: ReadonlyArray<RulerAnswer & { when: string; nth?: number }>;
+  };
+  /** The drafter (T4 P3b): a fixed answer, a raw one, the first n not JSON; `cases` picks an answer by a text the prompt holds. */
+  drafter?: DrafterAnswer & { cases?: ReadonlyArray<DrafterAnswer & { when: string }> };
+  /** The thread summarizer (T4 P2): a fixed summary, a raw answer, or the first n answers not JSON. */
+  summarizer?: { summary?: string; raw?: string; invalidFirst?: number };
+}
+
+/**
+ * One extractor answer: the summary field (a field the ruler and the drafter are given); a raw answer; an instruction
+ * flag whatever the text says; an error result; or a call of a tool BY THAT NAME before answering (the extractor has no
+ * tools, so the step is killed as TOOL_REFUSED and the name stands in the failure's detail).
+ */
+export interface ExtractorAnswer { summary?: string; raw?: string; flag?: boolean; fail?: boolean; callTool?: string }
+
+export interface RulerAnswer { badSpan?: boolean; answer?: string; decisionType?: string; reason?: string; raw?: string; /** The process ends with an error result. */ fail?: boolean }
+
+export interface DrafterAnswer {
+  wants?: string; stands?: string; draft?: string; claims?: ReadonlyArray<{ quote: string; source: string | null }>; raw?: string; invalidFirst?: number;
 }
 
 export interface LogEntry { kind: string; n?: number; args?: string[]; prompt?: string; envKeys?: string[] }
@@ -49,7 +81,7 @@ export interface Rig {
   scenario: Scenario;
   readonly logFile: string;
   readonly token: string;
-  run(pack?: ChannelPack, opts?: { now?: () => Date; capture?: boolean; backupExclude?: BackupExcluder }): Promise<SweepReport>;
+  run(pack?: ChannelPack, opts?: { now?: () => Date; capture?: boolean; backupExclude?: BackupExcluder; monotonicMs?: () => number; draftFromAnswer?: NonNullable<SweepDeps['draftFromAnswer']> }): Promise<SweepReport>;
   /** The folders the sweep asked to exclude from backups (the fake excluder; tmutil never runs in tests). */
   readonly excluded: string[];
   log(): LogEntry[];
@@ -75,6 +107,8 @@ export async function rig(opts: { scenario?: Scenario; config?: Partial<EdgeConf
     pacing: { command: pace('pace'), threadCommand: pace('pace-thread'), maxTries: 3 },
     checkpointStopFile: join(dir, 'stop', 'li-checkpoint.hold'),
     chromeDeviceId: PINNED_DEVICE,
+    // The person's own profile: required as soon as threads are read (N5); not used with `reads.maxThreads` 0.
+    self: { profileSlug: linkedin.PLANTED_SELF.slug },
     checkpointReportCommand: ['/bin/sh', '-c', `printf '{"kind":"checkpoint-report","args":"%s"}\\n' "$*" >> "$0"`, logFile],
     budget: { maxModelCalls: 100 },
     stepTimeoutMs: 20_000,
@@ -85,7 +119,7 @@ export async function rig(opts: { scenario?: Scenario; config?: Partial<EdgeConf
     config: parseConfig({ ...base, ...opts.config }),
     scenario: { pages: { ...linkedin.PLANTED_PAGES }, checkpoint: linkedin.PLANTED_CHECKPOINT, ...opts.scenario },
     excluded: [],
-    async run(pack = linkedinPack, opts: { now?: () => Date; capture?: boolean; backupExclude?: BackupExcluder } = {}) {
+    async run(pack = linkedinPack, opts: { now?: () => Date; capture?: boolean; backupExclude?: BackupExcluder; monotonicMs?: () => number; draftFromAnswer?: NonNullable<SweepDeps['draftFromAnswer']> } = {}) {
       writeFileSync(scenarioFile, JSON.stringify(r.scenario));
       const backupExclude: BackupExcluder = (d) => { r.excluded.push(d); return { status: 'excluded' }; };
       return sweep({ config: r.config, secrets, pack, backupExclude, ...opts });
@@ -102,13 +136,25 @@ export async function rig(opts: { scenario?: Scenario; config?: Partial<EdgeConf
   return r;
 }
 
+/**
+ * The body of every item in the rig's store, by the content hash its row holds. Only the store's
+ * own key can say which text a hash is of: the hash is keyed (per install, per item), so the
+ * planted texts alone no longer give it.
+ */
+export async function storedBodiesByHash(r: Rig): Promise<Map<string, string>> {
+  const store = new Store(join(r.config.dataDir, 'store.sqlite'), await storeKey(r.secrets));
+  try {
+    return new Map(store.rawRows().map((row) => store.get(String(row['key']))!).map((it) => [it.contentHash, it.body] as const));
+  } finally { store.close(); }
+}
+
 /** Bodies of the planted items, as the pack parses them (for "never left the machine" checks). */
 export function plantedBodies(): string[] {
   return plantedItems().map((i) => i.body);
 }
 
-/** The planted items, as the pack parses them. */
-export function plantedItems(): RawItem[] {
+/** The planted items, as the pack parses them. `refKeyBytes`: the key their refs are made under (a sweep's is derived from its store key). */
+export function plantedItems(refKeyBytes: Uint8Array = new Uint8Array(32)): RawItem[] {
   const now = new Date();
   const out: RawItem[] = [];
   const queue = [...linkedin.START_PAGES];
@@ -116,7 +162,7 @@ export function plantedItems(): RawItem[] {
     const p = queue.shift()!;
     const read = linkedin.PLANTED_PAGES[p.url];
     if (!read) continue;
-    const res = linkedin.parsePage(p, read, now, keyedRef(new Uint8Array(32)));
+    const res = linkedin.parsePage(p, read, now, keyedRef(refKeyBytes));
     out.push(...res.items);
     queue.push(...res.follow);
   }

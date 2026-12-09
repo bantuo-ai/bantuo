@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { foldAll, genesisHash, link, type ChainedEvent, type Hex256 } from '@bantuo/core';
 import { verifyText } from '../src/report.ts';
-import { exportFile, PERSON, records } from './fixture.ts';
+import { exportFile, format2Folds, PERSON, records } from './fixture.ts';
 
 /** Tests for the findings of the 12/2 security review of this package. */
 
@@ -61,15 +61,20 @@ describe('large exports fold in linear time (finding 4)', () => {
     let prev = genesisHash(PERSON);
     const events: ChainedEvent[] = [...base, ...many].map((r, i) => { const e = link(prev, r, i + 1); prev = e.hash; return e; });
     const t0 = performance.now();
-    const r = verifyText(JSON.stringify({ ...exportFile(), events, folds: foldAll(events) }));
+    const r = verifyText(JSON.stringify({ ...exportFile(), events, folds: format2Folds(events) }));
     expect(r.ok).toBe(true);
     expect(performance.now() - t0).toBeLessThan(10_000);
   });
 });
 
 describe('check 1 says what it cannot see (finding 5)', () => {
-  it('a pass states that a cut-off tail and renumbered seqs are not detected', () => {
+  it('a pass states plainly what it proves (the log is internally consistent) and what it does not (that nothing was removed or rewritten)', () => {
     const r = verifyText(text());
-    expect(r.checks[0]!.detail).toContain('not a cut-off tail and not renumbered seqs');
+    // Reworded 12/4 after the second look (V2): no new mechanism, the limit said in plain words.
+    expect(r.checks[0]!.detail).toContain('internally consistent');
+    expect(r.checks[0]!.detail).toContain('does NOT prove that nothing was removed or rewritten');
+    // Piece 7: no longer "until head receipts (check 7) exist. They are not in this version" (check 7 shipped in 0.12.0).
+    expect(r.checks[0]!.detail).toContain('This log holds no receipt, so nothing held outside the ledger binds it');
+    expect(r.checks[0]!.detail).not.toContain('not in this version');
   });
 });

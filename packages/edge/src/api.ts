@@ -25,10 +25,54 @@ export interface ClientOptions {
 
 const retryable = (status: number | null) => status === null || status === 429 || status >= 500;
 
+/** The code of a refusal, when the answer's body carries one (a closed word, never text). */
+export function replyCode(body: unknown): string {
+  const c = body && typeof body === 'object' && 'code' in body ? (body as { code: unknown }).code : undefined;
+  return typeof c === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(c) ? c : '';
+}
+
+/**
+ * Whether a sweep plan says its ledger TAKES the word that a content hash is keyed
+ * (`capabilities.contentKeyed === true`; 12/7). Only then does an item digest carry
+ * `contentKeyed`: a ledger built before the word refuses a body with a key it does not know.
+ */
+export function planTakesKeyed(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { contentKeyed?: unknown }).contentKeyed === true;
+}
+
+/**
+ * The edge as witness (F7 piece 3; `witness.ts`): what the client asks of the journal. Absent
+ * (`witness.enabled` off, or a ledger that issues no receipts), `post` is exactly what it was.
+ *   `begin`     journals the request BEFORE it is sent and gives the fields it carries: a new
+ *               post id, the newest receipt held (or the one named), the edge's clock.
+ *   `answered`  completes the row with the answer; a request that got none stays open.
+ */
+export interface WitnessPort {
+  witnessed(path: string): boolean;
+  begin(path: string, body: unknown, o?: WitnessSend): { n: number; witness: { post: string; after: string | null; edgeAt: string } };
+  answered(n: number, reply: Reply, o?: { resend?: boolean }): void;
+  /**
+   * The copy guard (CG-b): asked AFTER a new request's row is journaled and BEFORE it leaves. Null: send it. A reply: the
+   * request was stopped and never left (its row stays open, marked stopped). Absent, or the guard off: never asked.
+   * Never asked before a request sent again (`resend`).
+   */
+  guard?(n: number): Promise<Reply | null>;
+}
+/** `after`: name this receipt instead of the newest one (a question to the ledger: does it hold it?). */
+export interface WitnessSend { readonly after: string | null; readonly probe: true }
+
+/** The ledger's refusal of a post id that already has a receipt for another request (or whose request would now write again). */
+export const WITNESS_POST_REUSED = 'WITNESS_POST_REUSED';
+
 export class PlaneClient {
   private readonly f: typeof fetch;
   private readonly o: ClientOptions;
   constructor(o: ClientOptions) { this.o = o; this.f = o.fetch ?? fetch; }
+
+  private port: WitnessPort | null = null;
+  /** From here on, every post to a route the journal covers is journaled and carries its witness fields. */
+  useWitness(port: WitnessPort) { this.port = port; }
 
   private async once(method: 'GET' | 'POST', path: string, body: unknown, attempt: number, note?: Record<string, unknown>): Promise<Reply> {
     let status: number | null = null;
@@ -56,11 +100,46 @@ export class PlaneClient {
   /** A read: one attempt (the plan falls back to its cache). */
   get(path: string): Promise<Reply> { return this.once('GET', path, null, 1); }
 
-  async post(path: string, body: unknown, note?: Record<string, unknown>): Promise<Reply> {
+  /**
+   * `final` (T4 P5): statuses that are an answer for THIS post and are not sent again, though
+   * they are 5xx. The outcomes post passes 501: "not in this plane yet" does not change within
+   * a sweep. Every other post is retried exactly as before.
+   */
+  async post(path: string, body: unknown, note?: Record<string, unknown>, final?: readonly number[], witness?: WitnessSend): Promise<Reply> {
+    const port = this.port;
+    if (port === null || !port.witnessed(path)) return this.send(path, body, note, final);
+    // F7 piece 3. ONE post id per request, made here: the retries inside `send` are the same bytes under the same id, so
+    // the ledger answers a request it already took with its first receipt and writes nothing. The row is journaled BEFORE
+    // the first byte leaves. When the ledger says the id cannot be used again (`WITNESS_POST_REUSED`: the same body
+    // would now write), the request goes once more under a NEW id, as a new row. Once: a second refusal is the answer.
+    let last!: Reply;
+    for (let round = 1; round <= 2; round++) {
+      const row = port.begin(path, body, witness);
+      // The copy guard: journaled FIRST (above), asked second. A request it stops stays an open row and is not sent.
+      const stopped = port.guard ? await port.guard(row.n) : null;
+      if (stopped !== null) return stopped;
+      last = await this.send(path, { ...(body as Record<string, unknown>), witness: row.witness }, note, final);
+      port.answered(row.n, last);
+      if (!(last.status === 409 && replyCode(last.body) === WITNESS_POST_REUSED)) break;
+    }
+    return last;
+  }
+
+  /**
+   * A journaled request that never got its answer (the process died, the ledger was away), sent again by a LATER sweep:
+   * the SAME bytes, so the same post id. Never under a new id: whatever of it is still due, the sweep sends itself.
+   */
+  async resend(path: string, sent: unknown, n: number): Promise<Reply> {
+    const last = await this.send(path, sent, { witness: 'the same request again: it had no answer' });
+    this.port?.answered(n, last, { resend: true });
+    return last;
+  }
+
+  private async send(path: string, body: unknown, note?: Record<string, unknown>, final?: readonly number[]): Promise<Reply> {
     let last: Reply | undefined;
     for (let attempt = 1; attempt <= this.o.tries; attempt++) {
       last = await this.once('POST', path, body, attempt, note);
-      if (last.ok || !retryable(last.status)) return last;
+      if (last.ok || !retryable(last.status) || (last.status !== null && final?.includes(last.status))) return last;
       if (attempt < this.o.tries && this.o.backoffMs > 0) await new Promise((r) => setTimeout(r, this.o.backoffMs * attempt));
     }
     return last!;

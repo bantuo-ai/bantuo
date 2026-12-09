@@ -1,4 +1,4 @@
-import type { PackManifest } from '@bantuo/core';
+import type { OutcomeBasis, PackManifest } from '@bantuo/core';
 
 /**
  * The contract between a channel pack and the edge (design, "Pack contract"). A pack is
@@ -20,6 +20,181 @@ export interface PageSpec {
   readonly pace: 'list' | 'thread';
   /** Also ask the reader for the page's structure (`read_page`), for links the page text lacks. */
   readonly wantLinks: boolean;
+  /**
+   * Set on a thread-search page (T4 P2): the conversation of ONE list row, opened by address
+   * (the messaging search for the row's sender; no click). It carries what the parser needs to
+   * check the result: the row's item ref and the sender's name exactly as the row showed it.
+   * The reader still navigates to exactly `url` and nothing else. The name is in `url` (it is
+   * what the person would type into the site's own message search) and here; `id` never holds it.
+   */
+  readonly thread?: ThreadTarget;
+}
+
+/** The list row a thread-search page was offered for. */
+export interface ThreadTarget {
+  /** The external ref of the list row's item. A thread read never re-keys it. */
+  readonly itemRef: string;
+  /** The sender's display name, exactly as the row showed it: the pane's participant must equal it. */
+  readonly sender: string;
+  /**
+   * The row's preview as the list's page text showed it (review of #11362, M1): the pane's
+   * newest message must be the other person's and its text must start with this (the list
+   * may cut it short, with or without an ellipsis), or the pane is not the row's conversation
+   * as the list showed it (`thread_row_mismatch`).
+   */
+  readonly preview: string;
+  /**
+   * The person's own profile public id (the `<id>` of `linkedin.com/in/<id>/`), from the edge's
+   * config (`self.profileSlug`; review of #11362, M2). A message is `self` only when its
+   * speaker link is this profile. Without it nobody is the person (second review, N5): a read
+   * with any speaker who is not the participant is refused. The pack never offers it; the edge
+   * adds it before the page is read, and its config refuses to read threads without it.
+   */
+  readonly selfProfile?: string;
+  /**
+   * True when the edge already holds this item's conversation (the store then checks the
+   * thread id and the participant's profile). Absent or false: this read would be the FIRST
+   * bind of a conversation to the row, and the row's preview must then be enough to tell the
+   * conversation by (second review, N4): at least `FIRST_BIND_PREVIEW_MIN` characters, or the
+   * newest message's whole text. The pack never offers it; the edge adds it.
+   */
+  readonly bound?: boolean;
+  /**
+   * Whose message the pane's newest one must be (T4 P5). Absent or `other`: the other person's
+   * (a reply is owed; the P2 read). `self`: the person's own, the OUTCOME read of a row whose
+   * preview starts `You: ` (spec 1.1): the newest message must be under the person's own profile
+   * (`selfProfile`) and start with the row's preview after its `You: ` prefix. Every other check
+   * of the pane is the same in both modes. `preview` is the row's preview as the list showed it,
+   * with the prefix, in both modes.
+   *
+   * An outcome read is tied to its item by the conversation the edge already holds, never by the
+   * display name alone (review of #11455, F4): `self` REQUIRES `boundThreadId`, `boundProfile`
+   * and `anchor`. Without all three the read is refused (`thread_unbound`). Nothing is ever
+   * bound in this mode: `bound` is not read.
+   */
+  readonly expect?: 'other' | 'self';
+  /**
+   * Outcome read only: the thread id the edge's store holds for this item, from an earlier
+   * `expect: 'other'` read (`ThreadRead.threadId`). The address the tab ended on must name it.
+   */
+  readonly boundThreadId?: string;
+  /**
+   * Outcome read only: the participant's profile the edge's store holds for this item, as that
+   * earlier read returned it (`ThreadRead.participantHref`). The pane title's profile must be it.
+   */
+  readonly boundProfile?: string;
+  /**
+   * Outcome read only: the other person's last message that the ruling answered. The LAST
+   * message of the other person in the read must be it, or the reply in the pane is not the
+   * reply to that ruling (`thread_anchor_mismatch`). Local: it never leaves the machine.
+   */
+  readonly anchor?: ThreadAnchor;
+}
+
+/**
+ * The message a ruling answered (review of #11455, F4): its exact text as the earlier read
+ * returned it (`ThreadMessage.text`), or its keyed hash (`threadAnchorHash(ref, text)`, under the
+ * edge's own ref key, so an edge need not keep the text for this).
+ */
+export type ThreadAnchor = { readonly text: string } | { readonly hash: string };
+
+/** What an outcome read needs from the edge's stored binding. See `ThreadTarget`. */
+export interface ThreadBinding {
+  readonly boundThreadId: string;
+  readonly boundProfile: string;
+  readonly anchor: ThreadAnchor;
+}
+
+/** One message of an opened conversation, as its pane showed it. */
+export interface ThreadMessage {
+  /**
+   * `other`: the message's speaker link is the pane title's profile. `self`: its speaker link is
+   * the person's own profile (see `ThreadTarget.selfProfile`). A message from anyone else
+   * refuses the whole read.
+   */
+  readonly speaker: 'self' | 'other';
+  /** The time as shown (`1:11 PM`). */
+  readonly time: string;
+  /** The day header the message stood under, as shown (`TODAY`), when there was one. */
+  readonly day?: string;
+  /** The message's whole text: an exact slice of the page text. */
+  readonly text: string;
+}
+
+/** One conversation as read from its opened pane (T4 P2). Never an item: it belongs to a list row's item. */
+export interface ThreadRead {
+  /** The list row's item ref (from the page's `thread` target). */
+  readonly itemRef: string;
+  /** From the address the tab ended on (`/messaging/thread/<id>/`). */
+  readonly threadId: string;
+  /** The other party's display name, from the pane's title. Equal to the expected sender, or there is no read. */
+  readonly participant: string;
+  /**
+   * The other party's profile, from the pane title's link, in one form
+   * (`https://www.linkedin.com/in/<id>/`, the id lower-cased). The edge keeps it with the thread
+   * and refuses a later read for the same item that shows another profile or another thread id.
+   */
+  readonly participantHref: string;
+  /** In the order the pane showed them (oldest first). */
+  readonly messages: readonly ThreadMessage[];
+  /**
+   * Whether earlier messages may exist that this read does not hold. True unless the pane
+   * itself shows the conversation is whole (its opening profile card above the first message).
+   */
+  readonly startMissing: boolean;
+  /**
+   * On an outcome read (`ThreadTarget.expect` is `self`; T4 P5), always: the newest run of
+   * consecutive `self` messages, which follows the other person's last message in this read
+   * (oldest first; the same objects as the tail of `messages`). That last message is the
+   * target's `anchor`, or there is no read. The texts stay on the person's machine and are
+   * never logged: the edge compares them with its draft and posts a class and a distance,
+   * never a text, a length or a span.
+   */
+  readonly sentReply?: readonly ThreadMessage[];
+}
+
+/**
+ * Why a thread-search page gave no thread (the read yields nothing; never a partial thread):
+ *   - `thread_mismatch`: the pane that opened is another person's conversation;
+ *   - `thread_group`: a speaker who is neither the participant nor the person (by profile link);
+ *   - `thread_row_mismatch`: the pane's newest message is not the other person's, or its text
+ *     does not start with the list row's preview: not the conversation as the row showed it;
+ *     or, for a first bind, the row's preview is too short to tell a conversation by. On an
+ *     outcome read (`expect: 'self'`): the newest message is not the person's own, the row's
+ *     preview does not start `You: `, or the newest message does not start with what follows it;
+ *   - `thread_unbound`: an outcome read (`expect: 'self'`) without the edge's stored binding
+ *     (`boundThreadId`, `boundProfile`, `anchor`), or with one that is not well-formed. A
+ *     conversation is never bound to an item on the person's own words;
+ *   - `thread_anchor_mismatch`: an outcome read whose last message of the other person is not
+ *     the message the ruling answered (they wrote again since, or the read holds none of theirs);
+ *   - `thread_ambiguous`: an element of the pane did not fit a message's shape, or a message's
+ *     text could not be located exactly once, in order, in the pane's part of the page text;
+ *   - `thread_no_text`: the pane is in the structure but its text is not in the page text;
+ *   - `thread_no_pane`: no person's conversation is open (a sponsored one, or none);
+ *   - `thread_unreadable`: no usable structure, no message list, or no thread address.
+ */
+export type ThreadRefusalCode = 'thread_mismatch' | 'thread_group' | 'thread_row_mismatch' | 'thread_unbound' | 'thread_anchor_mismatch' | 'thread_ambiguous' | 'thread_no_text' | 'thread_no_pane' | 'thread_unreadable';
+
+export interface ThreadRefusal {
+  readonly itemRef: string;
+  readonly code: ThreadRefusalCode;
+  /** One plain line about the page's shape. Never the page's text. */
+  readonly reason: string;
+  /**
+   * Set on a `thread_unreadable` whose page structure has no "Messaging" heading at all (or
+   * there is no structure): the page is not the messaging page, and may be a wall whose
+   * address and title are not known here. The edge then opens no further thread this sweep
+   * (second review of #11362, N6). The page's own structure decides it, never text a sender wrote.
+   */
+  readonly notMessaging?: boolean;
+  /**
+   * Set on a `thread_row_mismatch` of an OUTCOME read (the row showed the person's own word
+   * last) whose pane was read whole and whose newest message stands under the PARTICIPANT's
+   * profile (second look of 12/4, E8): the row's `You: ` opening was the other person's text,
+   * not the list's marker. The speaker is told by the message's profile link in the page
+   * structure, never by text. The edge then makes no further outcome read for that ruling.
+   */
+  readonly newestOther?: boolean;
 }
 
 /** What one reader step returned, taken from tool results in the stream, never from the model's own text. */
@@ -81,9 +256,125 @@ export interface RawItem {
    * words, which the other person writes (second security review, 12/2, F14).
    */
   readonly fields?: Readonly<Record<string, string>>;
+  /**
+   * Page fields read for the pattern key (T4 P5, spec 7.1): an invite's `mutuals` (`yes` or
+   * `no`). The same form as `fields` (a segment key, a short word from a fixed set, never text
+   * someone wrote), read from the page's own nodes. Kept apart from `fields` on purpose:
+   * `fields` leave the machine with the item's digest today, and a new value leaving it is the
+   * edge's to add and its review's to see. The edge sends these as digest fields once it does
+   * (`{ ...fields, ...patternFields }`); until then they go nowhere. The edge sends them only
+   * from an allowlist of key AND value (`mutuals`: `yes` or `no`).
+   *
+   * `mutuals` is a WEAK signal (review of #11455, F9). The layout takes it only from a node in
+   * the page's own place for it, and leaves it out when a card is not exactly the expected
+   * shape; but whether a card has that node depends on who the sender is connected to, which
+   * the sender can arrange. It may shade a pattern; it is never evidence about the person.
+   */
+  readonly patternFields?: Readonly<Record<string, string>>;
+  /**
+   * An invite's party as the connections page would key it (review of #11455, F6): the keyed
+   * ref of the inviter's profile in ONE form (`ref('connection', 'in/<profile id>')`, the id
+   * as `partyProfileId` normalises it: case, percent-encoding, a trailing slash, a locale
+   * segment and a query are not part of it). Equal to `ConnectionRow.ref` of that person's row.
+   * Local: the edge keeps it with the invite and gives it to `inviteOutcomes`. Absent when the
+   * item's layout has no profile link to take it from (the text-first invitation layout).
+   */
+  readonly partyRef?: string;
+  /**
+   * True when `externalRef` was keyed from what the page's TEXT shows (a name and a headline:
+   * the text-first invitation layout), not from a profile link (review of #11455, F3). The
+   * structure-first layout keys the same invite by its profile, so such a ref can vanish from
+   * the list while the invite is still pending. The edge must not watch such an item for an
+   * outcome; `invitesLeftManager` and `inviteOutcomes` refuse it either way.
+   */
+  readonly textKeyed?: true;
 }
 
 export type WallKind = 'checkpoint' | 'login';
+
+/**
+ * One outcome a page shows for an item (T4 P5, spec section 1), made by pack code from the
+ * page's own structure; no model step is in its path. The edge joins a row to a watched item by
+ * `itemRef` (the item's external ref, built the way the item's own layout builds it), adds the
+ * ids, its ruling and the time of the read, and posts core's `Outcome`. A row carries no name,
+ * no profile id, no address and no text another person wrote: it is EXACTLY the scalar fields
+ * below (review of #11455, F5; a test enumerates the keys). The edge still never posts a row
+ * as it stands: it builds core's `Outcome` from an allowlist and validates it before sending.
+ *
+ * Every (kind, outcome, basis) a layout can make is declared in manifest 0.4.0 (a test holds
+ * the two together).
+ */
+export interface OutcomeRow {
+  readonly kind: string;
+  /** The manifest's outcome name: `replied`, `no-reply`, `accepted`, `connected`. (`gone` is never a row: it is an absence, see `inviteOutcomes`. An invite's `accepted` is decided by `inviteOutcomes` too, never from a row alone.) */
+  readonly outcome: string;
+  /** Where it was read. `list` never confirms a reply (F3): only `thread` does. */
+  readonly basis: OutcomeBasis;
+  /** The external ref of the item this row is about. */
+  readonly itemRef: string;
+  /** The page's own date for the outcome, as shown (`December 2, 2026` of a `Connected on` node), when it has the page's date form. */
+  readonly dateText?: string;
+  /**
+   * Set on a `no-reply` row. The row says only what the list shows now: the other person's
+   * message is the last. It is an outcome only when the edge reads it after the ruling's due
+   * date, with the content hash the ruling was made on (spec 1.1); the ledger refuses it earlier.
+   */
+  readonly dueGated?: true;
+}
+
+/** One row of the connections page (T4 P5). Local to the edge: none of it is sent. */
+export interface ConnectionRow {
+  /** Keyed ref of the connection's profile in one form (`connection:<hmac>` over `in/<profile id>`, see `partyProfileId`): what an invite's `partyRef` is matched against. */
+  readonly ref: string;
+  /** The display name as the row shows it. Never a match key: a name can only WITHHOLD a `gone` (see `inviteOutcomes`). */
+  readonly name: string;
+  /** The row's `Connected on` date as shown, when it has the page's date form. */
+  readonly dateText?: string;
+}
+
+/** The connections page as one read saw it (T4 P5, spec 1.2). */
+export interface ConnectionsRead {
+  /** In the page's order. */
+  readonly rows: readonly ConnectionRow[];
+  /**
+   * True only when the page's own dates show it lists the newest connection first: at least two
+   * rows, every row dated in the page's form, no row older than the row after it, and the first
+   * row's day later than the last row's. A page of one row, with an undated row, or whose rows
+   * all share one day has an unknown order. Else false, and no invite reads as `gone` from this
+   * read. `inviteOutcomes` works the order out again from the rows; it does not trust this flag.
+   */
+  readonly newestFirst: boolean;
+  /** Rows the structure shows that were not read (not a row's shape, no name node, two profiles, no profile id, past the row cap). A bad row counts once. Any makes the read incomplete. */
+  readonly rowsSkipped: number;
+  /** The page's own count of connections (its heading), when it shows one. */
+  readonly total?: number;
+}
+
+/** The invitation manager's received list as one read saw it (T4 P5, spec 1.2: "left the manager"). */
+export interface InvitationListRead {
+  /** The layout that made every ref of this read (`invitations@2026-12s`). An invite watched under a ref another layout made is never "left" by this read (`rekeyed`). */
+  readonly layout: string;
+  /** The external refs of the invite items this read made. */
+  readonly refs: readonly string[];
+  /**
+   * The display names on the cards read, in page order (review of #11455, F3). Local only:
+   * never sent, never a match key. A watched invite whose name is still here under another ref
+   * is never "left" (`same-name`).
+   */
+  readonly names: readonly string[];
+  /** Invitation cards in the page structure, of any kind (connect, follow, subscribe, ...). */
+  readonly cards: number;
+  /** Cards that were not read (skipped one by one). */
+  readonly skipped: number;
+  /** The page's own count chip, when the structure shows it. */
+  readonly count?: number;
+  /**
+   * True only when the page's own count chip is there, equals `cards`, and no card was skipped.
+   * The empty state (no card) is complete only with its chip saying zero: a page that shows no
+   * card and no count has told nothing.
+   */
+  readonly complete: boolean;
+}
 
 /**
  * A section of a page the parser could not read with certainty (roadmap, security review
@@ -185,13 +476,40 @@ export interface ParseResult {
    * section still yields no items (fail closed); this says why in plain words. Run record only.
    */
   readonly layoutDrift?: LayoutDrift;
-  /** Further pages this page leads to (thread pages for unread conversations). */
+  /** Further pages this page leads to (a row's thread-search page; the edge decides whether to read it). */
   readonly follow: PageSpec[];
+  /**
+   * The conversation a thread-search page opened (T4 P2), when it passed every check. The list
+   * row's item keeps its ref, its body and its content hash: a thread is never an item.
+   */
+  readonly thread?: ThreadRead;
+  /** Why a thread-search page gave no thread. Exactly one of `thread` and `threadRefused` is set for such a page. */
+  readonly threadRefused?: ThreadRefusal;
   /**
    * Conversations the site itself may have marked read because this page loaded (LinkedIn's
    * messaging list opens its top conversation). Recorded in the run record; no names.
    */
   readonly mayMarkRead?: MarkedRead[];
+  /**
+   * Outcomes the page shows (T4 P5): from the messaging list (`replied` and `no-reply`, basis
+   * `list`), an outcome read of a conversation (`replied`, basis `thread`), the connections
+   * page (`accepted` for an invite, `connected` for a follower, basis `connections`). Never an
+   * item, and never from a section that failed.
+   */
+  readonly outcomeRows?: OutcomeRow[];
+  /**
+   * Per item ref, the page that could confirm a `replied` row of the messaging list (review of
+   * #11455, F5: kept out of the row, because it holds the sender's name, the search address and
+   * the preview). Local only. Each is an OFFER, not readable as it stands: it has no binding,
+   * and the pane parser refuses it (`thread_unbound`). The edge builds the page to read with
+   * `threadSearchPage(itemRef, sender, preview, 'self', binding)` from its stored binding, adds
+   * the person's own profile, and counts the read under the thread cap. Never in `follow`.
+   */
+  readonly confirmPages?: Readonly<Record<string, PageSpec>>;
+  /** The connections page's rows, order and completeness (only from that page). */
+  readonly connections?: ConnectionsRead;
+  /** The invitation manager's list as read (only from the structure-first layout of that page). */
+  readonly invitationList?: InvitationListRead;
 }
 
 export interface MarkedRead {
@@ -257,8 +575,11 @@ export interface ChannelPack {
   parse(page: PageSpec, read: PageRead, now: Date, ref: RefMaker): ParseResult;
   /**
    * A login wall or a security checkpoint, from where the tab ended and the page's top region
-   * only (its first lines), never from text deep in the page that someone else wrote.
+   * only (its first lines), never from text deep in the page that someone else wrote. On a
+   * page with a `thread` target (pass the page) a wall is read from the address the tab ended
+   * on and the frame's title only, and the title only when it IS a known wall title (equal,
+   * not containing one): that page's first lines hold the sender's name, and its title may.
    */
-  detectWall(read: PageRead): WallKind | null;
+  detectWall(read: PageRead, page?: PageSpec): WallKind | null;
   deepLink(kind: string, ref: { threadId?: string }): string;
 }

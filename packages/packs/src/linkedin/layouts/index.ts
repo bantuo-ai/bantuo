@@ -1,4 +1,5 @@
 import type { PageLayout } from './layout.ts';
+import { CONNECTIONS_2026_12S } from './connections-2026-12s.ts';
 import { INVITATIONS_2026_12 } from './invitations-2026-12.ts';
 import { INVITATIONS_2026_12S } from './invitations-2026-12s.ts';
 import { MESSAGING_2026_12S } from './messaging-2026-12s.ts';
@@ -9,6 +10,8 @@ export * from './invitations-2026-12.ts';
 export * from './invitations-2026-12s.ts';
 export * from './notifications-2026-12s.ts';
 export * from './messaging-2026-12s.ts';
+export * from './thread-pane-2026-12s.ts';
+export * from './connections-2026-12s.ts';
 
 /**
  * Every registered layout, per page, newest first. The dispatcher uses the first one that
@@ -27,4 +30,6 @@ export const LAYOUTS: Readonly<Record<string, readonly PageLayout[]>> = {
   invitations: [INVITATIONS_2026_12S, INVITATIONS_2026_12],
   notifications: [NOTIFICATIONS_2026_12S],
   messaging: [MESSAGING_2026_12S],
+  // T4 P5: not a start page; the edge asks for it (`connectionsPage`).
+  connections: [CONNECTIONS_2026_12S],
 };

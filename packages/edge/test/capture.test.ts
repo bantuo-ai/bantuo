@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { join } from 'node:path';
 import { linkedin, linkedinPack } from '@bantuo/packs';
 import { captureFileName, capturesRoot, listCaptures } from '../src/captures.ts';
+import { settledRoot } from '../src/settled-log.ts';
 import { codeChecks, pageFields } from '../src/checks.ts';
 import { main, summary } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
@@ -158,7 +159,8 @@ describe('diagnostic capture (sweep --capture, founder call 12/2)', () => {
     const dir = join(capturesRoot(r.config.dataDir), rep.sweepId);
     expect(rep.capture).toEqual({ dir, pages: 3, backup: 'excluded' });
     // F15: the captures folder is excluded from backups once, when the capture is made.
-    expect(r.excluded).toEqual([capturesRoot(r.config.dataDir)]);
+    // M5: and the settled folder, at the start of every sweep.
+    expect(r.excluded).toEqual([settledRoot(r.config.dataDir), capturesRoot(r.config.dataDir)]);
     expect(mode(capturesRoot(r.config.dataDir))).toBe(0o700);
     expect(mode(dir)).toBe(0o700);
     expect(readdirSync(dir).sort()).toEqual(['README.txt', 'invitations.json', 'messaging.json', 'notifications.json']);

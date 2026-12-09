@@ -48,6 +48,28 @@ export type EventRejectCode =
 const ACTOR_ID = /^[A-Za-z0-9@._:-]{1,128}$/;
 const IDEM_KEY = /^[\x21-\x7e]{1,600}$/;
 
+const PLAIN_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const KEYS_NAMED = 8;
+
+/**
+ * The keys a strict payload did not recognise, for the refusal's message (review of 12/3,
+ * L5): an export from a newer plane then fails with the field's name, not a bare
+ * `<payload>`. Keys only, never a value. A key comes from the file, so only a plain
+ * identifier is printed (anything else counts as `other`), and at most KEYS_NAMED of them.
+ */
+function unknownKeys(issues: readonly { code?: string; path: readonly PropertyKey[]; keys?: unknown }[]): string {
+  const keys: string[] = [];
+  for (const i of issues) {
+    if (i.code !== 'unrecognized_keys' || !Array.isArray(i.keys)) continue;
+    const at = i.path.length > 0 ? `${i.path.join('.')}.` : '';
+    for (const k of i.keys) keys.push(typeof k === 'string' && PLAIN_KEY.test(k) ? `${at}${k}` : '<other>');
+  }
+  if (keys.length === 0) return '';
+  const shown = [...new Set(keys)];
+  const more = shown.length > KEYS_NAMED ? `, and ${shown.length - KEYS_NAMED} more` : '';
+  return ` (unrecognised key(s): ${shown.slice(0, KEYS_NAMED).join(', ')}${more}; a field this version does not know, perhaps written by a newer version)`;
+}
+
 /**
  * Check one record against the vocabulary before it is appended. Throws EventRejected
  * with a code; returns the record with its payload as parsed (strict: no extra fields).
@@ -69,7 +91,7 @@ export function validateEvent(rec: EventRecord): EventRecord {
   const parsed = spec.payload.safeParse(rec.payload);
   if (!parsed.success) {
     const where = parsed.error.issues.map((i) => i.path.join('.') || '<payload>').join(', ');
-    throw new EventRejected('BAD_PAYLOAD', `${rec.type}: ${where}`);
+    throw new EventRejected('BAD_PAYLOAD', `${rec.type}: ${where}${unknownKeys(parsed.error.issues)}`);
   }
   return { ...rec, payload: parsed.data as Record<string, unknown> };
 }

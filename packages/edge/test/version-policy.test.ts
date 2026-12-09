@@ -54,7 +54,7 @@ describe('the Claude Code version policy in a sweep', () => {
     const rep = await r.run();
     expect(rep.refusals).toHaveLength(1);
     expect(rep.refusals[0]).toMatchObject({ step: 'reader', code: 'VERSION_TOO_OLD' });
-    expect(rep.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0 });
+    expect(rep.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
     expect(rep.rulings).toBe(0);
     const s = summary(rep);
     expect(s).toContain('Claude Code 2.1.333 is older than the minimum 2.1.334: update Claude Code');
@@ -68,7 +68,7 @@ describe('the Claude Code version policy in a sweep', () => {
     const off = await r.run();
     expect(off.refusals).toHaveLength(1);
     expect(off.refusals[0]).toMatchObject({ step: 'reader', code: 'PLUGIN_NOT_BUILTIN', detail: 'not built in and not in allowPlugins: org-hooks (org-hooks@managed)' });
-    expect(off.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0 });
+    expect(off.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
     await r.close();
 
     r = await rig({ scenario: { init }, config: { allowPlugins: ['org-hooks'] } });

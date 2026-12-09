@@ -196,7 +196,7 @@ describe('P1.2 the card and check folds', () => {
   });
 
   it('a closed card refuses every further act', () => {
-    const later = { ...ev('card.acted'), type: 'card.declined', idempotency_key: 'card-no:x', payload: { cardId: CARD, itemId: ITEM } };
+    const later = { ...ev('card.acted'), at: t3.at(-1)!.at, type: 'card.declined', idempotency_key: 'card-no:x', payload: { cardId: CARD, itemId: ITEM } };
     expect(() => foldsOk([...t3, later])).toThrow(/is done/);
   });
 

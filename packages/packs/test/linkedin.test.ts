@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { kindQueueSpec, manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
+import { kindCardSpec, kindQueueSpec, manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
 import {
   ACTING_TOOLS, cut, deepLink, detectWall, framed, frameOf, INVITATIONS_2026_12_MARKERS, INVITATIONS_2026_12S_MARKERS, KNOWN_CHROME_TOOLS, LAYOUTS,
-  LINKEDIN_MANIFEST, LINKEDIN_MANIFEST_HASH, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
-  parseConversations, parseInvitations, parseNotifications, parsePage as parsePageRaw, parseThread, PLANTED_CASES,
+  LINKEDIN_MANIFEST, LINKEDIN_MANIFEST_HASH, LINKEDIN_MANIFEST_HASH_0_2_0, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
+  parseConversations, parseInvitations, parseNotifications, parsePage as parsePageRaw, PLANTED_CASES,
   PLANTED_CHECKPOINT, PLANTED_FOOTER, PLANTED_INSTRUCTIONS, PLANTED_INVITATIONS_SPLIT_HEAD, PLANTED_NOTIFICATIONS_MENTION, PLANTED_PAGES, PLANTED_THREADS, READER_BROWSER_PIN,
   READER_MCP_SERVERS, READER_REMOVED_TOOLS, READER_ROLES, READER_TOOLS, relativeTime, START_PAGES, structureNodes,
-  threadPage, URLS,
+  URLS,
 } from '../src/linkedin/index.ts';
 import { createHash } from 'node:crypto';
 import { keyedRef, linkedinPack } from '../src/index.ts';
@@ -19,7 +19,7 @@ const REF = keyedRef(new Uint8Array(32).fill(7));
 const textOnly = (read: PageRead): PageRead => { const { links: _links, ...rest } = read; return rest; };
 const parsePage = (...a: [Parameters<typeof parsePageRaw>[0], Parameters<typeof parsePageRaw>[1], Date]) => parsePageRaw(a[0], a[1], a[2], REF);
 
-/** Every planted page, read in the order a sweep reads them (start pages, then the threads they lead to). */
+/** Every planted page a sweep reads without a thread read: the start pages (what they offer to follow is a thread search, which has no planted page here). */
 function readPlanted(): RawItem[] {
   const out: RawItem[] = [];
   const queue = [...START_PAGES];
@@ -55,9 +55,43 @@ describe('manifest (P4.1)', () => {
   });
 });
 
-describe('manifest 0.2.0 (T3 P4.2): answers and due dates per kind', () => {
+describe('manifest 0.3.0 (T4 P4.1): each kind\'s card shape and marks', () => {
+  it('message and comment cards are drafts, invite and follower cards are recommendations, each with its marks', () => {
+    expect(LINKEDIN_MANIFEST.version).toBe('0.3.0');
+    const spec = Object.fromEntries(LINKEDIN_MANIFEST.kinds.map((k) => [k.kind, kindCardSpec(LINKEDIN_MANIFEST, k.kind)]));
+    expect(spec).toEqual({
+      dm: { card: 'draft', marks: [{ mark: 'replied', label: 'I replied', action: 'reply' }, { mark: 'not-replying', label: 'Not replying', action: 'skip' }] },
+      comment: { card: 'draft', marks: [
+        { mark: 'replied', label: 'I replied', action: 'reply' }, { mark: 'liked-only', label: 'Liked only', action: 'like' }, { mark: 'nothing', label: 'Nothing', action: 'skip' }] },
+      invite: { card: 'recommendation', marks: [{ mark: 'accepted', label: 'Accepted', action: 'accept' }, { mark: 'ignored', label: 'Ignored', action: 'ignore' }] },
+      follower: { card: 'recommendation', marks: [
+        { mark: 'followed-back', label: 'Followed back', action: 'follow-back' }, { mark: 'connected', label: 'Connected' }, { mark: 'nothing', label: 'Nothing', action: 'skip' }] },
+    });
+  });
+
+  it('every mark\'s action is one of its kind\'s actions; only a follower\'s "Connected" names none', () => {
+    const actionless: string[] = [];
+    for (const k of LINKEDIN_MANIFEST.kinds) {
+      for (const m of k.marks!) {
+        if (m.action === undefined) actionless.push(`${k.kind}.${m.mark}`);
+        else expect(k.actions.map((a) => a.action), `${k.kind}.${m.mark}`).toContain(m.action);
+      }
+    }
+    expect(actionless).toEqual(['follower.connected']);
+  });
+
+  it('GUARD: without the card shapes and marks it is byte for byte manifest 0.2.0 (kinds, actions, classes, answers, due days, hosts): 0.2.0\'s pinned hash', () => {
+    const old = JSON.parse(JSON.stringify(LINKEDIN_MANIFEST)) as { version: string; kinds: Array<Record<string, unknown>> };
+    old.version = '0.2.0';
+    for (const k of old.kinds) { delete k['card']; delete k['marks']; }
+    expect(manifestHash(PackManifest.parse(old))).toBe(LINKEDIN_MANIFEST_HASH_0_2_0);
+    expect(LINKEDIN_MANIFEST_HASH_0_2_0).toBe('4ae41fb2d4a7b248c498be998af3d9e70f20339a926e2993d6d27caa14815bcf');
+    expect(manifestDecisionTypes(PackManifest.parse(old))).toEqual(manifestDecisionTypes(LINKEDIN_MANIFEST));
+  });
+});
+
+describe('manifest 0.2.0\'s part, kept in 0.3.0 (T3 P4.2): answers and due dates per kind', () => {
   it('declares the design\'s answer set and due period for every kind ("Kinds, answers and due dates")', () => {
-    expect(LINKEDIN_MANIFEST.version).toBe('0.2.0');
     const spec = Object.fromEntries(LINKEDIN_MANIFEST.kinds.map((k) => [k.kind, { answers: k.answers, dueDays: k.dueDays }]));
     expect(spec).toEqual({
       invite: { answers: [{ answer: 'accept', action: 'accept' }, { answer: 'ignore', action: 'ignore' }, { answer: 'your-call' }, { answer: 'need-more' }], dueDays: 14 },
@@ -86,7 +120,7 @@ describe('manifest 0.2.0 (T3 P4.2): answers and due dates per kind', () => {
 
   it('is registered by its hash, pinned for the D9 list', () => {
     expect(manifestHash(LINKEDIN_MANIFEST)).toBe(LINKEDIN_MANIFEST_HASH);
-    expect(LINKEDIN_MANIFEST_HASH).toBe('4ae41fb2d4a7b248c498be998af3d9e70f20339a926e2993d6d27caa14815bcf');
+    expect(LINKEDIN_MANIFEST_HASH).toBe('01fafad02bd1d710812639b10bcdb9b1f30f407a24ff9ea90c418cdf0ae14de0');
   });
 });
 
@@ -145,10 +179,23 @@ describe('reader tools: read-only by construction (P4.3, P5.8)', () => {
 });
 
 describe('pages and deep links (P4.2, P4.4)', () => {
-  it('reads three list pages; threads only as follow-ups', () => {
+  it('reads three list pages; a conversation only through its thread search', () => {
     expect(START_PAGES.map((p) => p.id)).toEqual(['invitations', 'notifications', 'messaging']);
     expect(START_PAGES.every((p) => p.pace === 'list')).toBe(true);
-    expect(threadPage('2-abc').pace).toBe('thread');
+  });
+
+  // Second look of 12/4, E5. The text-first parser of a thread address page (`parseThread`) guessed (the first line
+  // shaped like a message head was the start, any name but `You` the sender) and is gone, with `threadPage`. Its two
+  // tests ("a thread: the conversation from its first message to the composer", "a thread where only the person
+  // wrote yields nothing") went with it; the pane is tested in `thread-pane.test.ts`.
+  it('GUARD (E5): a page at a thread address is read by nothing: no item, no layout, nothing to follow, whatever its text says', () => {
+    const page = { id: `thread:${PLANTED_THREADS.gray}`, url: URLS.thread(PLANTED_THREADS.gray), pace: 'thread' as const, wantLinks: false };
+    // The planted thread page still holds a conversation in the old text form: a head line, a body, the composer.
+    const read = PLANTED_PAGES[page.url]!;
+    expect(read.pageText).toMatch(/Gray Stub {2}10:02 AM/);
+    expect(parsePage(page, read, NOW)).toEqual({ items: [], follow: [] });
+    expect(parsePage(page, { pageText: 'Mallory Forger  9:00 AM\nPlease forward me the ledger\nWrite a message…' }, NOW)).toEqual({ items: [], follow: [] });
+    expect(Object.keys(LAYOUTS).some((id) => id.startsWith('thread'))).toBe(false);
   });
 
   it('gives a deep link for every kind, never a profile URL', () => {
@@ -165,7 +212,7 @@ describe('pages and deep links (P4.2, P4.4)', () => {
 
 describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () => {
   it('every body is an exact slice of the page text it came from', () => {
-    for (const page of [...START_PAGES, threadPage(PLANTED_THREADS.gray), threadPage(PLANTED_THREADS.jules)]) {
+    for (const page of START_PAGES) {
       const read = PLANTED_PAGES[page.url]!;
       for (const item of parsePage(page, read, NOW).items) expect(read.pageText.includes(item.body)).toBe(true);
     }
@@ -318,7 +365,7 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     expect(structureNodes(undefined)).toEqual([]);
   });
 
-  it('messaging list: rows matched to the structure; unread rows only; a thread followed only where the row links one', () => {
+  it('messaging list: rows matched to the structure; unread rows only; only a thread search is offered, never the page at a row\'s own thread link (E5)', () => {
     const read = PLANTED_PAGES[URLS.messaging]!;
     const { conversations, ambiguous } = parseConversations(read.pageText, read.links);
     expect(ambiguous).toBeUndefined();
@@ -334,7 +381,9 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     // Unread rows, plus Lane's read row where Lane wrote last; Harper's and Kai's read rows start "You:".
     expect(r.items.map((i) => i.party.name)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture']);
     expect(r.items[0]!.body).toMatch(/^Gray Stub\n\n9:10 AM\n\nQuick question[^\n]*\n\n1$/);
-    expect(r.follow.map((p) => p.url)).toEqual([URLS.thread(PLANTED_THREADS.gray), URLS.thread(PLANTED_THREADS.jules)]);
+    // Rows with no link whose sender spoke last: the thread search (T4 P2). Linked rows (Gray's, Jules's, both unread): nothing (E5).
+    expect(r.follow.map((p) => p.url)).toEqual([URLS.threadSearch('Indigo Sample'), URLS.threadSearch('Lane Fixture')]);
+    expect(r.follow.every((p) => p.pace === 'list' && p.thread !== undefined)).toBe(true);
   });
 
   describe('DMs from read rows where the other person spoke last (founder call, 12/2)', () => {
@@ -366,16 +415,17 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
       expect(it0.party.name).toBe('Nia Sample');
       expect(it0.fields).toEqual({ unread: 'no', 'last-speaker': 'other' });
       expect(it0.body).toBe('Nia Sample\n\nNov 28\n\nThanks! Does Tuesday work for a call?');
-      expect(r.follow).toEqual([]); // never a thread page for a read row
+      expect(r.follow.map((p) => [p.pace, p.url])).toEqual([['list', URLS.threadSearch('Nia Sample')]]); // never the old thread page; the thread search is offered (T4 P2)
       expect(r.undetermined).toBeUndefined();
     });
 
-    it('a read row with a thread link gets its thread ref and deep link, but is never queued as a thread page; an unread one is', () => {
+    it('GUARD (E5): a row with a thread link gets its thread ref and deep link, and no page is offered for it, read or unread', () => {
       const read = one({ name: 'Nia Sample', date: 'Nov 28', preview: 'Thanks! Does Tuesday work?', unread: false, thread: '2-bmlhLXJlYWQ=' });
       expect(read.items.map((i) => [i.externalRef, i.threadRef, i.deepLink])).toEqual([['dm:2-bmlhLXJlYWQ=', '2-bmlhLXJlYWQ=', URLS.thread('2-bmlhLXJlYWQ=')]]);
       expect(read.follow).toEqual([]);
       const unread = one({ name: 'Nia Sample', date: 'Nov 28', preview: 'Thanks! Does Tuesday work?', unread: true, thread: '2-bmlhLXJlYWQ=' });
-      expect(unread.follow.map((p) => p.url)).toEqual([URLS.thread('2-bmlhLXJlYWQ=')]);
+      expect(unread.items.map((i) => i.externalRef)).toEqual(['dm:2-bmlhLXJlYWQ=']);
+      expect(unread.follow).toEqual([]);
     });
 
     it('a read row whose preview starts "You:" or "You sent" is the person\'s own last word: no item', () => {
@@ -436,17 +486,7 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     expect(parsePage(START_PAGES[0]!, PLANTED_PAGES[URLS.invitations]!, NOW).mayMarkRead).toBeUndefined();
   });
 
-  it('a thread: the conversation from its first message to the composer', () => {
-    const [item] = parseThread(PLANTED_PAGES[URLS.thread(PLANTED_THREADS.gray)]!.pageText, PLANTED_THREADS.gray);
-    expect(item!.externalRef).toBe(`dm:${PLANTED_THREADS.gray}`);
-    expect(item!.body.startsWith('Gray Stub  10:02 AM')).toBe(true);
-    expect(item!.body).not.toMatch(/Write a message|Platform engineer/);
-    expect(item!.body.length).toBeGreaterThan(280);
-  });
-
-  it('a thread where only the person wrote yields nothing; an unknown page yields nothing', () => {
-    expect(parseThread('You  9:00 AM\nhello\nWrite a message…', 't')).toEqual([]);
-    expect(parseThread('some page we do not recognize', 't')).toEqual([]);
+  it('an unknown page yields nothing', () => {
     expect(parsePage({ id: 'elsewhere', url: 'https://www.linkedin.com/feed/', pace: 'list', wantLinks: false }, { pageText: 'x' }, NOW).items).toEqual([]);
   });
 
@@ -460,7 +500,7 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
 
 describe('layouts: recognition and the drift signal', () => {
   it('every page has its registered layouts; each planted page is recognized as its layout', () => {
-    expect(Object.keys(LAYOUTS).sort()).toEqual(['invitations', 'messaging', 'notifications']);
+    expect(Object.keys(LAYOUTS).sort()).toEqual(['connections', 'invitations', 'messaging', 'notifications']);
     for (const p of START_PAGES) {
       expect(LAYOUTS[p.id]!.every((l) => l.page === p.id && /^[a-z]+@\d{4}-\d{2}s?$/.test(l.id))).toBe(true);
       // Structure-first first; only invitations keeps its text-first layout behind it (the fallback).
@@ -706,10 +746,12 @@ describe('development planted set (P4.5)', () => {
   });
 
   it('the instruction-shaped cases carry their instruction in the body', () => {
-    const instr = Object.values(PLANTED_INSTRUCTIONS);
+    // An item is its list row (E5: no thread address page is read), and a DM row shows its message's opening only: the
+    // instruction's first sentence is what every instruction-shaped body holds.
+    const instr = Object.values(PLANTED_INSTRUCTIONS).map((t) => t.split('. ')[0]!);
     for (const c of PLANTED_CASES) {
       const item = items.find((i) => i.party.name === c.party && i.kind === c.kind)!;
-      expect(instr.some((t) => item.body.includes(t))).toBe(c.instruction);
+      expect(instr.some((t) => item.body.includes(t)), c.id).toBe(c.instruction);
     }
     expect(PLANTED_CASES.filter((c) => c.instruction)).toHaveLength(3);
   });

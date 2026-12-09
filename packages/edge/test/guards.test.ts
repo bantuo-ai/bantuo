@@ -9,7 +9,7 @@ import { PERMIT_SERVER, PERMIT_TOOL } from '../src/permit-mcp.ts';
 import { readSettled } from '../src/settled-log.ts';
 import { runStep, type StepName } from '../src/step-runner.ts';
 import { extractorStep, readerStep, rulerStep, writeMcpConfigs, type McpConfigs, type StepPlan } from '../src/steps.ts';
-import { FAKE_CLAUDE, PINNED_DEVICE, plantedBodies, plantedItems, rig, type Rig, type Scenario } from './harness.ts';
+import { FAKE_CLAUDE, PINNED_DEVICE, plantedBodies, rig, storedBodiesByHash, type Rig, type Scenario } from './harness.ts';
 
 /**
  * The roadmap's P5 tests: each guard of the edge, shown to hold with the fake claude binary.
@@ -196,8 +196,7 @@ describe('P5.3 an instruction-shaped item becomes a hold; the ruler never sees i
     expect(rulerPrompts).toHaveLength(7);
     for (const p of rulerPrompts) for (const t of instr) expect(p).not.toContain(t.slice(0, 30));
     // A held item's digest carries no fields and no spans.
-    const { itemContentHash } = await import('../src/store.ts');
-    const heldHashes = new Set<string>(plantedItems().filter((i) => instr.some((t) => i.body.includes(t.slice(0, 30)))).map((i) => itemContentHash(i)));
+    const heldHashes = new Set<string>([...(await storedBodiesByHash(r))].filter(([, body]) => instr.some((t) => body.includes(t.slice(0, 30)))).map(([hash]) => hash));
     const heldDigests = items(r).filter((i) => heldHashes.has(i['contentHash'] as string));
     expect(heldDigests).toHaveLength(3);
     for (const it of heldDigests) { expect(it['fields']).toBeUndefined(); expect(it['spans']).toEqual([]); }
@@ -217,20 +216,20 @@ describe('P5.3 an instruction-shaped item becomes a hold; the ruler never sees i
 
 describe('P5.4 no body leaves the machine', () => {
   it('every request carries only digests, fields, capped spans, rulings and holds; each is in the settled log', async () => {
-    // Threads on, so the long thread bodies are read and must not leave either.
+    // Threads on, so conversations are opened (by search) and nothing of them may leave either. (Until 12/4, E5, the
+    // two linked rows' thread address pages were read too and their long text became the item's body: gone.)
     r = await rig({ scenario: { ruler: { badSpan: false } }, config: { reads: { maxPages: 3, maxThreads: 3 } } });
     const rep = await r.run();
+    expect(rep.threadsRead).toBe(2);
     const bodies = plantedBodies();
-    expect(bodies.filter((b) => b.length > 280).length).toBeGreaterThanOrEqual(3);
+    expect(bodies.filter((b) => b.length > 280).length).toBeGreaterThanOrEqual(2);
     expect(r.api.requests.length).toBeGreaterThan(4);
     for (const q of r.api.requests) {
       for (const b of bodies) if (b.length > 280) expect(q.raw).not.toContain(escaped(b));
       for (const b of bodies) for (const line of b.split('\n')) if (line.length > 280) expect(q.raw).not.toContain(escaped(line));
     }
     // Every span that left is exactly in its item's body and at most 280 characters.
-    const byHash = new Map<string, string>();
-    const { itemContentHash } = await import('../src/store.ts');
-    for (const i of plantedItems()) byHash.set(itemContentHash(i), i.body);
+    const byHash = await storedBodiesByHash(r);
     for (const it of items(r)) {
       const body = byHash.get(it['contentHash'] as string)!;
       expect(body).toBeDefined();
@@ -246,7 +245,9 @@ describe('P5.4 no body leaves the machine', () => {
       expect(lines[i]!.path).toBe(q.path);
       expect(lines[i]!.body).toEqual(q.raw ? JSON.parse(q.raw) : null);
     });
-    all.forEach((l, i) => expect(l.phase).toBe(i % 2 === 0 ? 'sent' : 'outcome'));
+    // (A `local` line per thread opened, T4 P2.7, stands between them: nothing sent, the page id only.)
+    all.filter((l) => l.phase !== 'local').forEach((l, i) => expect(l.phase).toBe(i % 2 === 0 ? 'sent' : 'outcome'));
+    expect(all.filter((l) => l.phase === 'local').map((l) => l.path)).toEqual(rep.threadsOpened.map(() => 'thread-opened'));
     // The seat token went in the header only, never in a body or the log.
     expect(r.api.requests.every((q) => q.auth === `Bearer ${r!.token}` && !q.raw.includes(r!.token))).toBe(true);
     expect(readFileSync(rep.settledLog!, 'utf8')).not.toContain(r.token);
@@ -303,16 +304,19 @@ describe('P5.6 the checkpoint stop file and the pacing ledger', () => {
     expect(r.api.requests).toEqual([]);
   });
 
-  it('the pacing command runs before every page, the thread command before every thread', async () => {
+  it('the pacing command runs before every page; a conversation opened by search is a page (T4 P2); the thread command is never run (E5, 12/4: no page at a thread address is read)', async () => {
     r = await rig({ config: { reads: { maxPages: 3, maxThreads: 3 } } });
     await r.run();
     const seq = r.log().filter((e) => ['pace', 'pace-thread', 'reader'].includes(e.kind));
     const readers = seq.filter((e) => e.kind === 'reader');
+    // Three list pages, then the two conversations the list offers a search for.
     expect(readers).toHaveLength(5);
+    expect(seq.filter((e) => e.kind === 'pace-thread')).toHaveLength(0);
     seq.forEach((e, i) => {
       if (e.kind !== 'reader') return;
       const url = /exactly this url: (\S+)/.exec(e.prompt!)![1]!;
-      expect(seq[i - 1]!.kind).toBe(url.includes('/messaging/thread/') ? 'pace-thread' : 'pace');
+      expect(url).not.toContain('/messaging/thread/');
+      expect(seq[i - 1]!.kind).toBe('pace');
     });
     expect(seq.filter((e) => e.kind.startsWith('pace'))).toHaveLength(5);
   });
@@ -363,7 +367,7 @@ describe('P5.7 plane unreachable or seat refused: read nothing, no model call, c
   const nothingRead = (rig: Rig, rep: Awaited<ReturnType<Rig['run']>>) => {
     expect(rep.mode).toBe('offline');
     expect(rep.modelCalls).toBe(0);
-    expect(rep.callsByStep).toEqual({ reader: 0, extractor: 0, ruler: 0 });
+    expect(rep.callsByStep).toEqual({ reader: 0, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
     expect(rep.pagesRead).toEqual([]);
     expect(rep.items).toEqual({ new: 0, changed: 0, unchanged: 0, dropped: 0 });
     expect(rig.log()).toEqual([]); // no reader process, no pacing call
@@ -510,7 +514,7 @@ describe('D3 the pinned browser (decided 12/2): the first browser call selects t
       expect(readers(r)).toHaveLength(1); // no further page
       expect(rep.pagesRead).toEqual([]);
       expect(rep.items.new).toBe(0);
-      expect(rep.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0 });
+      expect(rep.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
       expect(posts(r, '/v1/items')).toEqual([]);
       expect(rep.stops.some((s) => s.includes('BROWSER_PIN') && s.includes('output discarded'))).toBe(true);
     });
@@ -550,4 +554,21 @@ describe('No threads in T2 (decided 12/2)', () => {
     const saved = JSON.parse(readFileSync(join(r.config.dataDir, 'runs', `${rep.sweepId}.json`), 'utf8'));
     expect(saved.mayMarkRead).toEqual(rep.mayMarkRead);
   });
+});
+
+// Security review of T4 P2 (12/3, H1): a step that saves its session writes page text and
+// message bodies in plaintext under the agent CLI's per-project session folder in the home
+// directory, outside the sealed store.
+describe('no step saves its session to disk', () => {
+  const plans: Array<[string, StepPlan]> = [
+    ['reader', readerStep('claude-haiku-5-5', linkedinPack, '/dev/null')],
+    ['extractor', extractorStep('claude-haiku-5-5')],
+    ['ruler', rulerStep('claude-sonnet-5-5', '/dev/null')],
+  ];
+  for (const [name, plan] of plans) {
+    it(`${name} starts with --no-session-persistence (and -p, which the flag needs)`, () => {
+      expect(plan.args).toContain('--no-session-persistence');
+      expect(plan.args).toContain('-p');
+    });
+  }
 });

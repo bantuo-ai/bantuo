@@ -60,12 +60,14 @@ export const excludeFromBackups: BackupExcluder = (dir) => {
   }
 };
 
-function mkdirPrivate(dir: string) {
+/** Make a folder only its owner can enter (0700), and set that mode on one that exists. */
+export function mkdirPrivate(dir: string) {
   mkdirSync(dir, { recursive: true, mode: DIR_MODE });
   chmodSync(dir, DIR_MODE); // the umask may have widened or narrowed what mkdir made
 }
 
-function writePrivate(file: string, text: string) {
+/** Write a file only its owner can read (0600). */
+export function writePrivate(file: string, text: string) {
   writeFileSync(file, text, { mode: FILE_MODE });
   chmodSync(file, FILE_MODE);
 }

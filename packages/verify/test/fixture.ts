@@ -39,7 +39,8 @@ export function records(): EventRecord[] {
   });
   const list: EventRecord[] = [
     { person_id: PERSON, type: 'seat.created', actor_kind: 'plane', actor_id: 'plane:exchange', at: '', idempotency_key: 'seat:jti-1',
-      payload: { seatId: SEAT, scopes: ['items:write', 'rulings:write'], expiresAt: '2027-03-01T09:00:00.000Z' }, content_hash: null },
+      // 12/4 (V11): the seat holds the scope of every event it writes in these logs (a hold too).
+      payload: { seatId: SEAT, scopes: ['items:write', 'rulings:write', 'holds:write'], expiresAt: '2027-03-01T09:00:00.000Z' }, content_hash: null },
     item(ITEM_1, 'c1', idem.item('linkedin', h('ref1'))),
     item(ITEM_2, 'c2', idem.item('linkedin', h('ref2'))),
     { person_id: PERSON, type: 'type.created', actor_kind: 'plane', actor_id: 'plane:rulings', at: '', idempotency_key: 'type:linkedin.invite.ignore',
@@ -101,12 +102,25 @@ export function recordsT3(): EventRecord[] {
   return [...records(), ...t3].map((r, i) => ({ ...r, at: at(i) }));
 }
 
+/**
+ * The eight folds a format-2 export carries. Core's fold also returns the three T4 P5 tables
+ * and the replays table of piece I
+ * (empty for these logs); format 2 has no place for them, so an export leaves them out.
+ */
+export function format2Folds(events: ChainedEvent[]) {
+  const s = foldAll(events);
+  // And the two tables of vocabulary version 4 (receipts, restores): empty for these logs too.
+  const { outcomes: _o, silentChecks: _s, epochs: _e, replays: _r, receipts: _w, restores: _x, ...rest } = s;
+  return rest;
+}
+
 /** A format-2 (T3) export of these events, with the folds core computes. */
 export function exportFile(events = chained()) {
   return {
     format: 'bantuo-export', formatVersion: 2, vocabularyVersion: 1, chainVersion: 1,
-    personId: PERSON, genesis: genesisHash(PERSON), exportedAt: '2026-12-02T00:00:00.000Z',
-    events, folds: foldAll(events),
+    // After the last event of every log here (12/4, V12: an export is never dated before its own last event).
+    personId: PERSON, genesis: genesisHash(PERSON), exportedAt: '2026-12-03T00:00:00.000Z',
+    events, folds: format2Folds(events),
   };
 }
 

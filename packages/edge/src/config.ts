@@ -15,6 +15,44 @@ const argv = z.array(z.string().min(1)).min(1);
 const model = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
 const path = z.string().min(1);
 
+/** A LinkedIn public id as the config takes it: letters (of any script), digits, `-` and `_`; 3 to 100 characters. */
+export const PROFILE_SLUG = /^[\p{L}\p{N}_-]{3,100}$/u;
+
+/** What the config check says when threads are to be read and the person's own profile is not named (N5). */
+export const SELF_REQUIRED = 'reads.maxThreads is above 0, so self.profileSlug must be set: the public id of your own LinkedIn profile (the <id> of linkedin.com/in/<id>/). Without it a thread\'s messages cannot be told apart as yours or someone else\'s. Set it, or set reads.maxThreads to 0.';
+
+/**
+ * What a sweep reports when drafting is on and threads are not read (T4 P3b). Not a refusal:
+ * a comment draft works from the comment itself and needs no thread.
+ */
+export const DRAFT_DM_NEEDS_THREADS = 'draft.enabled is on and reads.maxThreads is 0: a reply to a message (kind dm) is drafted from its conversation, so no dm item gets a draft (and none is delayed) until reads.maxThreads is above 0. Replies to comments are drafted from the comment itself and need no thread.';
+
+/** Notes on a config that is valid but may not do what was meant. Printed with every sweep's summary. */
+export function configNotes(c: Pick<EdgeConfig, 'draft' | 'reads'>): string[] {
+  return c.draft.enabled && c.reads.maxThreads === 0 ? [DRAFT_DM_NEEDS_THREADS] : [];
+}
+
+/**
+ * What a sweep reports when the outcome step is on and no outcome thread read can be made
+ * (T4 P5). Not a refusal: a reply seen in the messaging list is still recorded (basis `list`),
+ * and invites are watched; only the read that CONFIRMS a reply (and reads the sent text for
+ * the draft class) is off.
+ */
+export const OUTCOME_READS_NEED_THREADS = 'outcomes.enabled is on and reads.maxThreads is 0: an outcome thread read (the read that confirms a reply, basis thread, and gives a draft its class) needs reads.maxThreads above 0 and self.profileSlug (the public id of your own LinkedIn profile). Until then a reply is recorded from the messaging list only (basis list), which never confirms it.';
+/** What a sweep reports when the connections page may be read and nothing would use it. */
+export const CONNECTIONS_NEEDS_OUTCOMES = 'reads.connections is on and outcomes.enabled is off: the connections page is read only by the outcome step, so it is never loaded.';
+/** What a sweep reports when invites are watched and the page that decides their outcome is off. */
+export const INVITES_NEED_CONNECTIONS = 'outcomes.enabled is on and reads.connections is off: an invite that left the invitation manager gets no outcome (accepted or gone) until reads.connections is on. The connections page is never loaded.';
+
+/** Notes on the outcome switches (T4 P5). Printed with every sweep's summary. */
+export function outcomeNotes(c: Pick<EdgeConfig, 'outcomes' | 'reads' | 'self'>): string[] {
+  const out: string[] = [];
+  if (c.outcomes.enabled && (c.reads.maxThreads === 0 || c.self.profileSlug === undefined)) out.push(OUTCOME_READS_NEED_THREADS);
+  if (c.outcomes.enabled && c.reads.connections !== true) out.push(INVITES_NEED_CONNECTIONS);
+  if (!c.outcomes.enabled && c.reads.connections === true) out.push(CONNECTIONS_NEEDS_OUTCOMES);
+  return out;
+}
+
 /** Hosts a plane may be reached on over plain http: this machine only. */
 export const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', '[::1]', 'localhost'];
 
@@ -62,11 +100,19 @@ export const EdgeConfig = z.strictObject({
     reader: model.default('claude-haiku-5-5'),
     extractor: model.default('claude-haiku-5-5'),
     ruler: model.default('claude-sonnet-5-5'),
-  }).default({ reader: 'claude-haiku-5-5', extractor: 'claude-haiku-5-5', ruler: 'claude-sonnet-5-5' }),
+    /** The thread summary step (T4 P2.5): no tools, like the extractor. */
+    summarizer: model.default('claude-haiku-5-5'),
+    /** The drafter (T4 P3b): no tools, like the extractor. It writes text the person may send, so the default is the ruler's model. */
+    drafter: model.default('claude-sonnet-5-5'),
+  }).default({ reader: 'claude-haiku-5-5', extractor: 'claude-haiku-5-5', ruler: 'claude-sonnet-5-5', summarizer: 'claude-haiku-5-5', drafter: 'claude-sonnet-5-5' }),
   pacing: z.strictObject({
     /** Run before every page load. It must print READY and exit 0; "NOT READY" or exit 2 means wait and run it again. */
     command: argv,
-    /** Run before every thread opened from the messaging list. */
+    /**
+     * Run before every thread page opened from a list row's own link (the T2 thread follow; no
+     * row of the live list has such a link). A conversation opened by address through the
+     * messaging search (T4 P2) is a full page load and is paced with `command`, not this.
+     */
     threadCommand: argv,
     /** How many times to run a pacing command for one page before giving up on LinkedIn for the sweep. */
     maxTries: z.int().min(1).max(20).default(6),
@@ -89,11 +135,123 @@ export const EdgeConfig = z.strictObject({
     /** List pages per sweep (invitations, notifications, messaging). */
     maxPages: z.int().min(0).max(10).default(3),
     /**
-     * Thread pages per sweep, unread conversations only. Opening a thread marks it read on
-     * LinkedIn, so the default is 0 (decided 2026-12-02): DMs come from the messaging list's rows.
+     * Conversations opened per sweep. Opening one marks it read on LinkedIn, so the default is
+     * 0 (decided 2026-12-02): DMs come from the messaging list's rows. Above 0 (T4 P2; the
+     * founder's starting value is 4), the sweep opens the conversation of a row that is new or
+     * changed and where the other person spoke last, most recent first, each a full page load
+     * at the list pace; the rest wait for the next sweep.
      */
     maxThreads: z.int().min(0).max(20).default(0),
+    /**
+     * The connections page (T4 P5, spec 1.2). Off unless `true` (absent is off): the page is
+     * never loaded. On, and only with `outcomes.enabled`, the sweep loads it ONCE, at the list
+     * pace, and only on a sweep where a watched invite left the invitation manager on a complete
+     * read and has no outcome yet. Most sweeps do not load it.
+     */
+    connections: z.boolean().optional(),
   }).default({ maxPages: 3, maxThreads: 0 }),
+  /**
+   * The person the edge works for, as LinkedIn names them (review of #11362, M2).
+   * `profileSlug` is the public id of their own profile: the `<id>` in
+   * `https://www.linkedin.com/in/<id>/`. With it, a thread's message is the person's (`self`)
+   * only when its speaker link is that profile; any other speaker refuses the read. It is
+   * REQUIRED when threads are read (`reads.maxThreads` above 0; second review of #11362, N5):
+   * without it nobody could be told to be the person, and one stranger in a conversation
+   * would have been taken for them. Not used with `reads.maxThreads` 0.
+   */
+  self: z.strictObject({
+    profileSlug: z.string().regex(PROFILE_SLUG, { message: 'self.profileSlug must be a LinkedIn public id: the <id> of linkedin.com/in/<id>/ (letters, digits, - and _; 3 to 100 characters), not an address' }).optional(),
+  }).default({}),
+  /**
+   * Draft replies (T4 P3b). Off by default. On, the sweep drafts a reply for a message (kind
+   * `dm`) or a comment whose ruling says a reply is due, in its own `claude -p` with no tools,
+   * and posts the draft (at most 2,000 characters), a context note (at most 600) and the
+   * draft's source marks with the ruling. A `dm` draft is made from the stored conversation,
+   * so it needs `reads.maxThreads` above 0 (`DRAFT_DM_NEEDS_THREADS`); a comment draft does not.
+   */
+  draft: z.strictObject({
+    enabled: z.boolean().default(false),
+    /**
+     * A local JSON file `{ "profiles": ["<linkedin public id>", ...], "names": ["Display Name", ...] }`
+     * of people NOT to draft for (another workflow drafts for them). An item from one is ruled
+     * as usual and gets no draft. Set and missing, unreadable or not of that shape: no draft at
+     * all that sweep (fail closed), reported. Its contents are never posted or logged.
+     */
+    skipFile: path.optional(),
+    /** The most drafter runs in one sweep; items beyond it go without a draft. */
+    maxPerSweep: z.int().min(0).max(100).default(6),
+    /** The most characters of recent messages (or of a comment's body) the drafter is given. */
+    recentChars: z.int().min(500).max(24_000).default(6_000),
+  }).default({ enabled: false, maxPerSweep: 6, recentChars: 6_000 }),
+  /**
+   * Observed outcomes (T4 P5). Off by default: no outcome step, no post, no extra page read,
+   * nothing written to the outcome tables. On, the sweep watches each ruling the plane
+   * acknowledged in an EARLIER sweep and posts what the pages then show (`POST /v1/outcomes`):
+   * the outcome's name, where it was read, a whole-second time and, for a reply to a ruling
+   * that had a draft, the draft's class and distance. Never text. Code only: no model step.
+   */
+  outcomes: z.strictObject({
+    enabled: z.boolean().default(false),
+    /**
+     * The most outcome thread reads in one sweep WHILE a reply-owed thread is due (F2). They
+     * share `reads.maxThreads` with reply-owed reads, which go first; with none due, outcome
+     * reads may use the whole cap. They need `reads.maxThreads` above 0 and `self.profileSlug`.
+     */
+    maxThreadReads: z.int().min(0).max(20).default(2),
+  }).default({ enabled: false, maxThreadReads: 2 }),
+  /**
+   * The baseline replay: the noise floor (T4 P5, piece I; `baseline.ts`). Off by default: no
+   * replay, no post, no state file, no model call. On, at most once in 7 days and after
+   * everything else in a sweep, the edge extracts and rules already-resolved turns of `dm`
+   * conversations it ALREADY HOLDS, twice (run A, run B: each its own extractor process and
+   * its own ruler process), and posts counts only (`POST /v1/replays`). It reads no page.
+   * Each turn's message is given to the extractor (as an item body) and its extracted fields
+   * to the ruler, exactly as a live item's are; nothing else of a conversation reaches a model.
+   */
+  baseline: z.strictObject({
+    enabled: z.boolean().default(false),
+    /**
+     * The most turns one run reports (one per conversation, newest first). A noise floor
+     * needs 20 turns that BOTH runs extracted and ruled, and a turn either run fails on or
+     * flags is dropped and replaced from the turns left, so the default leaves room above 20
+     * (review of 12/3, L1). Each turn costs 4 model calls (two extractors, two rulers).
+     */
+    maxItems: z.int().min(20).max(40).default(26),
+    /**
+     * The wall-clock cap of one whole replay, in minutes (review of 12/3, M4). Past it the
+     * run stops cleanly before its next model call, posts nothing, and counts as an attempt.
+     */
+    maxMinutes: z.int().min(1).max(60).default(10),
+  }).default({ enabled: false, maxItems: 26, maxMinutes: 10 }),
+  /**
+   * The edge as witness (F7). Off by default: no journal, no hello, no nonce, and every
+   * request, file, run record and line of output is what it was. On, AND only when the
+   * ledger's sweep plan says it issues receipts (`capabilities.witness`), the edge keeps a
+   * journal of what it sent and of every receipt the ledger gave it (`witness.db` in the data
+   * folder; ids, hashes, decisions and times, never text; as private as the store), says hello before it reads anything, and
+   * makes each new item's nonce itself. `bantuo-edge receipts export` writes the journal as
+   * the file the verifier takes.
+   */
+  witness: z.strictObject({
+    enabled: z.boolean().default(false),
+    /**
+     * The keyed content hash: an edge does not START witnessing (its first journal) while its store has items on an
+     * unkeyed hash that still owe the ledger a post: what they post would put that hash in the journal of receipts.
+     * The sweep is refused with the count and the cure (sweep with witnessing off until `content-hash status` says 0
+     * owed). `true` here is your word that you accept it and want witnessing to start anyway. It changes nothing once
+     * a journal exists.
+     */
+    startWithUnkeyedOwed: z.boolean().default(false),
+    /**
+     * The copy guard (F7, CG-b; design `2026-12-10-t4-f7-copy-guard-design.md`). Off by default: nothing is asked and
+     * nothing changes. On, AND only when the ledger's sweep plan says `capabilities.copyGuard`, the edge asks the ledger
+     * (`GET /v1/receipts/newest`) at the start of every run and before every NEW witnessed request (journaled first)
+     * whether another copy of this data folder, on the same sign-in, has sent since this one last did. If so, it sends
+     * nothing new and says what to do. Needs witness.enabled. Publish/run verifier 0.17.0 or later first: it is the
+     * verifier that reads the rows this guard closes as never sent.
+     */
+    copyGuard: z.boolean().default(false),
+  }).default({ enabled: false, startWithUnkeyedOwed: false, copyGuard: false }),
   /** Names or handles never to engage with: an item from one carries the `do-not-engage` trigger hit. */
   doNotEngage: z.array(z.string().min(1)).default([]),
   /** Local item history, in days; 90 at most (design, "Data lifecycle"). */
@@ -103,6 +261,11 @@ export const EdgeConfig = z.strictObject({
     tries: z.int().min(1).max(10).default(3),
     backoffMs: z.int().min(0).max(60_000).default(2_000),
   }).default({ tries: 3, backoffMs: 2_000 }),
+}).superRefine((c, ctx) => {
+  // N5: reading threads needs to know which profile is the person's own.
+  if (c.reads.maxThreads > 0 && c.self.profileSlug === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['self', 'profileSlug'], message: SELF_REQUIRED });
+  }
 });
 export type EdgeConfig = z.infer<typeof EdgeConfig>;
 export type EdgeConfigInput = z.input<typeof EdgeConfig>;
@@ -116,6 +279,7 @@ export function parseConfig(raw: unknown): EdgeConfig {
     dataDir: expand(c.dataDir),
     checkpointStopFile: expand(c.checkpointStopFile),
     claudeBin: expand(c.claudeBin),
+    draft: { ...c.draft, ...(c.draft.skipFile !== undefined ? { skipFile: expand(c.draft.skipFile) } : {}) },
   };
 }
 

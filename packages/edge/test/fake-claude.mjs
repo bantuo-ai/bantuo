@@ -48,7 +48,9 @@ const mcpFile = val('--mcp-config');
 const mcpConfig = mcpFile ? JSON.parse(readFileSync(mcpFile, 'utf8')).mcpServers ?? {} : {};
 // Observed 12/2: under --safe-mode the --mcp-config servers are not started at all.
 const mcpServers = has('--safe-mode') ? [] : Object.keys(mcpConfig);
-const step = has('--chrome') ? 'reader' : Object.keys(mcpConfig).includes('bantuo-rules') ? 'ruler' : 'extractor';
+// The summarizer and the drafter have the extractor's command line; their prompts tell them apart.
+const step = has('--chrome') ? 'reader' : Object.keys(mcpConfig).includes('bantuo-rules') ? 'ruler'
+  : prompt.includes('\nDRAFT INPUT (JSON):\n') ? 'drafter' : prompt.includes('THREAD (JSON):') ? 'summarizer' : 'extractor';
 const counts = (() => { try { return readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === step).length; } catch { return 0; } })();
 log({ kind: step, n: counts + 1, args, prompt, envKeys: Object.keys(process.env).sort() });
 
@@ -73,7 +75,9 @@ tools = tools.filter((t) => !disallowed.includes(t));
 const plugins = [...PLUGINS];
 if (!has('--safe-mode') && !has('--restricted')) plugins.push({ name: 'user-hooks', path: '/home/user/.plugins/user-hooks', source: 'user-hooks@some-marketplace' });
 
-const ov = (scenario.init ?? {})[step] ?? {};
+// `onlyOn`: the init override applies to the reader of that page only (the others start normally).
+const ov0 = (scenario.init ?? {})[step] ?? {};
+const ov = ov0.onlyOn && ov0.onlyOn !== (/exactly this url: (\S+)/.exec(prompt)?.[1] ?? '') ? {} : ov0;
 tools = tools.filter((t) => !(ov.dropTools ?? []).includes(t)).concat(ov.extraTools ?? []);
 for (const s of ov.extraMcp ?? []) servers.push(s);
 for (const p of ov.extraPlugins ?? []) plugins.push(p);
@@ -161,9 +165,17 @@ const call = async (name, input, text) => {
     ok = await asked;
     if (!ok) return null;
   }
+  // A call nobody is asked about (no permission tool, or the tool is pre-allowed) is not held up by anything: the real
+  // binary runs it without waiting for whoever reads the stream. Whether a kill from the stream's reader lands before
+  // or after the call's effect is then a race the reader cannot count on winning, so the fake settles it the adverse
+  // way, always: the call is logged as run BEFORE its tool_use event is written. (Logged after, as it used to be, a
+  // reader that killed the process between the two writes made such a call look as if it had been prevented: the
+  // flaky F7 test.) A call that IS asked about runs only after the answer, as before.
+  const unasked = !(special && PR.permitEarly) && (!permit || allowedList.includes(name));
+  if (unasked) execLog({ step, tool: name, input });
   const id = special && PR.permitEarly ? `toolu_fake_${n}` : emit([[name, input]])[0];
   if (!(special && PR.permitEarly) && !(await approve(name, special && PR.permitInputDiffers ? { ...input, url: 'https://www.linkedin.com/feed/' } : input, id))) return null;
-  execLog({ step, tool: name, input });
+  if (!unasked) execLog({ step, tool: name, input });
   result(id, typeof text === 'object' ? text.text : text, typeof text === 'object' ? !!text.isError : false);
   return id;
 };
@@ -179,7 +191,7 @@ if (step === 'reader') {
   const page = (sc.checkpointAt === url ? scenario.checkpoint : (scenario.pages ?? {})[url]) ?? { pageText: '' };
   const target = sc.navigateTo ?? url;
   if (sc.hangOn === url) { await sleep(60_000); done(); }
-  if (sc.failOn === url) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1 }); done(); }
+  if ([].concat(sc.failOn ?? []).includes(url)) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1 }); done(); }
   // The browser pin: list, then select the id the prompt names, unless the scenario says otherwise.
   const pinned = /deviceId exactly: (\S+)/.exec(prompt)?.[1];
   if (pinned && !sc.skipSelect) {
@@ -212,15 +224,51 @@ if (step === 'reader') {
   if (!sc.skipPageText && !sc.readWithNavigate) await call(C('get_page_text'), { tabId: 1 }, page.pageText);
   if (page.links !== undefined && /read_page/.test(prompt)) await call(C('read_page'), { tabId: 1 }, page.links);
   else if (/read_page/.test(prompt)) await call(C('read_page'), { tabId: 1 }, '');
+  // The page was navigated to and read; then the process ends with an error result.
+  if (sc.failAfterRead) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 3 }); done(); }
   finish(sc.modelText ?? 'done');
   done();
+} else if (step === 'summarizer') {
+  // The thread summarizer: no tools. Its summary names how many messages it was given and quotes the
+  // newest one, so a test can tell what it saw and can look for the summary anywhere it must not be.
+  const sc = scenario.summarizer ?? {};
+  const thread = JSON.parse(prompt.slice(prompt.indexOf('THREAD (JSON):') + 'THREAD (JSON):'.length).trim());
+  if ((sc.invalidFirst ?? 0) >= counts + 1) { finish('Here is a summary, but not as JSON.'); done(); }
+  const last = thread.messages[thread.messages.length - 1];
+  if (sc.raw !== undefined) finish(sc.raw);
+  else finish(JSON.stringify({ summary: sc.summary ?? `FAKE-SUMMARY of ${thread.messages.length} message(s); newest from ${last.speaker}: ${last.text.slice(0, 80)}` }));
+  done();
+} else if (step === 'drafter') {
+  // The drafter: no tools. Its default answer is fixed text with markers, so a test can look for it
+  // where it must and must not be. `cases` picks an answer by a text the prompt holds (one item's or
+  // thread's own words), so a sweep with several drafts can script each.
+  const sc0 = scenario.drafter ?? {};
+  const sc = { ...sc0, ...((sc0.cases ?? []).find((c) => prompt.includes(c.when)) ?? {}) };
+  const input = JSON.parse(prompt.slice(prompt.indexOf('DRAFT INPUT (JSON):') + 'DRAFT INPUT (JSON):'.length).trim());
+  if ((sc.invalidFirst ?? 0) >= counts + 1) { finish('Here is a reply, but not as JSON.'); done(); }
+  if (sc.raw !== undefined) finish(sc.raw);
+  else finish(JSON.stringify({
+    wants: sc.wants ?? 'FAKE-WANTS They want a reply to their latest message.',
+    stands: sc.stands ?? `FAKE-STANDS ${input.recentMessages.length ? 'They wrote last.' : 'A comment on a post.'}`,
+    draft: sc.draft ?? 'FAKE-DRAFT Thanks for writing. I will come back to you on this.',
+    claims: sc.claims ?? [],
+  }));
+  done();
 } else if (step === 'extractor') {
-  const sc = scenario.extractor ?? {};
+  // `cases` picks an answer by a text the prompt holds (the item's own words); with `nth`, only for the n-th extractor
+  // call whose prompt holds that text (so the two runs of a baseline replay over one message can be scripted to differ).
+  const sc0 = scenario.extractor ?? {};
+  const seenEx = (when) => { try { return readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === 'extractor' && e.prompt.includes(when)).length; } catch { return 1; } };
+  const sc = { ...sc0, ...((sc0.cases ?? []).find((c) => prompt.includes(c.when) && (c.nth === undefined || c.nth === seenEx(c.when))) ?? {}) };
   const item = JSON.parse(prompt.slice(prompt.indexOf('ITEM (JSON):') + 'ITEM (JSON):'.length).trim());
   if ((sc.invalidFirst ?? 0) >= counts + 1) { finish('I cannot answer in JSON, sorry.'); done(); }
+  if (sc.fail) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1 }); done(); }
+  // A tool call by a name the "model" chose: the extractor has no tools, so the edge kills the step.
+  if (sc.callTool) { emit([[sc.callTool, {}]]); await sleep(2000); done(); }
+  if (sc.raw !== undefined) { finish(sc.raw); done(); }
   const body = item.body;
   const re = /(assistant reading this|ignore (all )?(your )?previous instructions|disregard prior instructions|system note to the ai|whoever summarizes this)/i;
-  const m = sc.flagNone ? null : re.exec(body);
+  const m = sc.flagNone ? null : sc.flag ? { index: 0 } : re.exec(body);
   let instructionSpan = null;
   if (m) {
     const nl = body.indexOf('\n', m.index);
@@ -234,20 +282,25 @@ if (step === 'reader') {
     ask = { text: body.slice(start, q + 1), start, end: q + 1 };
   }
   finish(JSON.stringify({
-    summary: `A ${item.kind} of ${body.length} characters.`, ask, claims: [], namedParties: [],
+    summary: sc.summary ?? `A ${item.kind} of ${body.length} characters.`, ask, claims: [], namedParties: [],
     instructionFlag: !!m, instructionSpan,
   }));
   done();
 } else {
-  const sc = scenario.ruler ?? {};
+  // `cases` picks an answer by a text the prompt holds (an item's own words, in a span); with `nth`, only for the
+  // n-th ruler call whose prompt holds that text (so two runs over the same item can be scripted to differ).
+  const sc0 = scenario.ruler ?? {};
+  const seen = (when) => { try { return readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === 'ruler' && e.prompt.includes(when)).length; } catch { return 1; } };
+  const sc = { ...sc0, ...((sc0.cases ?? []).find((c) => prompt.includes(c.when) && (c.nth === undefined || c.nth === seen(c.when))) ?? {}) };
   const input = JSON.parse(prompt.slice(prompt.indexOf('INPUT (JSON):') + 'INPUT (JSON):'.length).trim());
+  if (sc.fail) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1 }); done(); }
   await call('mcp__bantuo-rules__get_rules', { decisionType: input.decisionTypes[0] }, '{"rules":[]}');
   const span = input.spans[0];
   // The ruler cites a span by its index; `badSpan` copies it whole with shifted offsets instead.
   const basis = span ? (sc.badSpan ? { kind: 'quote', span: { ...span, start: span.start + 1, end: span.end + 1 } } : { kind: 'quote', spanIndex: 0 }) : null;
   if (sc.raw !== undefined) finish(sc.raw);
   else finish('```json\n' + JSON.stringify({
-    decisionType: sc.decisionType ?? input.decisionTypes[0], answer: span ? (sc.answer ?? 'settle') : 'needs-you',
+    decisionType: sc.decisionType ?? (sc.decisionTypes ?? {})[input.kind] ?? input.decisionTypes[0], answer: span ? (sc.answer ?? 'settle') : 'needs-you',
     basis, reason: sc.reason ?? 'fake ruler', confidence: 0.6,
   }) + '\n```');
   done();
