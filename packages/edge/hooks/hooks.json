@@ -1,0 +1,17 @@
+{
+  "description": "Bantuo edge: at the start (or resume) of a Claude Code session, say once that a run of this data folder was refused by the copy guard, until you act. Reads only; prints nothing when there is no note; always exits 0.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" notice --session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -10,7 +10,8 @@ import { pace, type CommandResult } from '../src/commands.ts';
 import { parseConfig } from '../src/config.ts';
 import { codeChecks, onDoNotEngage } from '../src/checks.ts';
 import { handle } from '../src/rules-mcp.ts';
-import { contentHashOf, itemContentHash } from '../src/store.ts';
+import { contentHashOf, itemContentHash as keyedItemContentHash, unkeyedItemContentHash, type HashedRead } from '../src/store.ts';
+import { contentKey } from '../src/crypto.ts';
 import type { Hex256 } from '@bantuo/core';
 
 describe('store crypto', () => {
@@ -226,7 +227,7 @@ describe('config', () => {
   };
   it('fills defaults and expands ~', () => {
     const c = parseConfig(base);
-    expect(c.models).toEqual({ reader: 'claude-haiku-5-5', extractor: 'claude-haiku-5-5', ruler: 'claude-sonnet-5-5' });
+    expect(c.models).toEqual({ reader: 'claude-haiku-5-5', extractor: 'claude-haiku-5-5', ruler: 'claude-sonnet-5-5', summarizer: 'claude-haiku-5-5', drafter: 'claude-sonnet-5-5' });
     expect(c.checkpointStopFile.startsWith('~')).toBe(false);
     expect(c.retentionDays).toBe(90);
     expect(c.reads).toEqual({ maxPages: 3, maxThreads: 0 }); // T2 opens no thread unless asked
@@ -279,7 +280,12 @@ describe('the ruler\'s rules server', () => {
   });
 });
 
-describe('the content hash that decides changed vs unchanged', () => {
+// Run twice: under the keyed form (what a new or changed observation is hashed with) and under the unkeyed form (kept
+// only to compare a fresh read against a row first read before the keyed build). What the hash COVERS is the same in both.
+describe.each([
+  ['keyed (scheme 2)', (raw: HashedRead) => keyedItemContentHash(contentKey(Buffer.alloc(32, 3)), 'linkedin|dm-list:a', raw), (kind: string, body: string) => keyedItemContentHash(contentKey(Buffer.alloc(32, 3)), 'linkedin|dm-list:a', { kind, body })],
+  ['unkeyed (scheme 1, for comparing against an old row only)', (raw: HashedRead) => unkeyedItemContentHash(raw), contentHashOf],
+] as const)('the content hash that decides changed vs unchanged: %s', (_name, itemContentHash, contentHashOf) => {
   const row = (date: string, preview: string, count: boolean) => `Gray Stub\n\n${date}\n\n${preview}${count ? '\n\n1' : ''}`;
   const dm = (date: string, preview: string, count: boolean) => ({ kind: 'dm', body: row(date, preview, count), changeBasis: ['Gray Stub', preview] });
 

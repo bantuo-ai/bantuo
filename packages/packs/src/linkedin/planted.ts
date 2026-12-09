@@ -125,7 +125,7 @@ ${PLANTED_FOOTER}`);
 export interface PlantedInvite { readonly name: string; readonly slug: string; readonly texts: readonly string[]; readonly note?: string }
 export const PLANTED_INVITES: readonly PlantedInvite[] = [
   { name: 'Avery Example', slug: 'avery-example-1a', texts: ['Builds agent evaluation tools at Northwind Example', 'Robin Sample is a mutual connection'], note: AVERY_NOTE },
-  { name: 'Blake Sample', slug: 'blake-sample-1b', texts: ['Recruiter at Contoso Example | Hiring platform engineers for teams that ship weekly'] },
+  { name: 'Blake Sample', slug: 'madeup-blake-sample-1b', texts: ['Recruiter at Contoso Example | Hiring platform engineers for teams that ship weekly'] },
   { name: 'Casey Placeholder', slug: 'casey-placeholder-1c', texts: ['Growth at Fabrikam Example'], note: CASEY_NOTE },
 ];
 const MORGAN_INVITE: PlantedInvite = { name: 'Morgan Fixture', slug: 'morgan-fixture-1d', texts: ['Operations lead at Litware Example | Support tooling', 'Robin Sample and 2 other mutual connections'] };
@@ -285,9 +285,9 @@ function notificationsLinks(mention = false): string {
     ...head(cut(`posted: ${QUINN_POST}`), 'Quinn Poster'), ...profile('quinn-poster-0b'), ...head(cut(`posted: ${QUINN_POST}`), 'Quinn Poster'), n(2, 'generic', '4h'),
     ...end('https://www.linkedin.com/feed/?highlightedUpdateUrn=urn%3Ali%3Aactivity%3A7000000000000000102&highlightedUpdateType=SHARED_BY_YOUR_NETWORK', [n(3, 'generic', cut(`posted: ${QUINN_POST}`)), n(4, 'generic', 'Quinn Poster')]),
     // 4. Emery follows
-    ...head('followed you.', 'Emery Fixture'), ...profile('emery-fixture-0c'), ...head('followed you.', 'Emery Fixture'),
+    ...head('followed you.', 'Emery Fixture'), ...profile('madeup-emery-fixture-0c'), ...head('followed you.', 'Emery Fixture'),
     n(2, 'generic', 'Platform engineer at Tailspin Example | Agents, queues, ledgers'),
-    ...end('/in/emery-fixture-0c/', [n(3, 'generic', 'followed you.'), n(4, 'generic', 'Emery Fixture')]),
+    ...end('/in/madeup-emery-fixture-0c/', [n(3, 'generic', 'followed you.'), n(4, 'generic', 'Emery Fixture')]),
     // 5. reactions
     ...head('and 4 others reacted to your post.', 'Lee Ample'), ...profile('lee-ample-0d'), ...head('and 4 others reacted to your post.', 'Lee Ample'),
     n(2, 'generic', cut(OWN_POST)), n(2, 'generic', '3 reactions • 2 comments'),
@@ -398,6 +398,207 @@ Write a message…
 Send
 `;
 
+// ── Thread panes opened by the messaging search (T4 P2) ────────────────────────────────
+//
+// In the shape of masked captures of 12/3 (structure and line order only). Structure: the
+// narrowed list, then the pane: its title (a profile link: name, headline), the message list
+// opening with the other party's profile card, day headers (each after a `presentation`
+// node), and one `listitem` per message (picture link, speaker link, time, text cut at 100, an
+// optional nested `listitem` for a link's preview card, the actions button). Page text: the
+// list's rows, then name, headline, the card's name and headline, and per message: speaker,
+// `•`, time, the text's lines, and the actions button's name as the closing line; then `Send`
+// and `More inboxes`. Every word is invented.
+
+/** The person the planted inbox belongs to, as panes name them. */
+export const PLANTED_SELF = { name: 'Morgan Owner', slug: 'morgan-owner-00' } as const;
+
+export interface PlantedPaneMessage {
+  readonly from: 'self' | 'other' | { readonly name: string; readonly slug: string };
+  readonly time: string;
+  readonly text: string;
+  readonly day?: string;
+  /** A link in the text with its preview card: links under the text node and a nested `listitem` (neither is in the page text). */
+  readonly preview?: boolean;
+}
+export interface PlantedPane {
+  readonly participant: string;
+  readonly slug: string;
+  readonly headline: string;
+  readonly threadId: string;
+  readonly messages: readonly PlantedPaneMessage[];
+  /** The opening profile card above the first message (the conversation is whole). Default true. */
+  readonly card?: boolean;
+  /** The pane's title, when the search opened another conversation than the one searched for. */
+  readonly titled?: { readonly name: string; readonly slug: string };
+  /** Leave out the `•` line between speaker and time in the page text. */
+  readonly noBullet?: boolean;
+  /** Further rows of the narrowed list, after the participant's own. */
+  readonly moreRows?: ReadonlyArray<{ readonly name: string; readonly date: string; readonly preview: string; readonly unread?: boolean; readonly tag?: string }>;
+  /** Leave the pane out of the page text (seen 12/3 on the list's default pane). */
+  readonly noPaneText?: boolean;
+  /** An unsent draft in the composer: its lines stand in the page text after the last message's closing line. */
+  readonly draft?: string;
+  /**
+   * The shape of a second masked capture (12/3): each message's actions button is NAMED for its
+   * message (this prefix, then the message's text, cut by `read_page`), and the page's own label
+   * (`PLANTED_ACTIONS`) is a text node under it. The page text's closing line is the label.
+   */
+  readonly actionsNamedFor?: string;
+}
+
+const paneSpeaker = (p: PlantedPane, m: PlantedPaneMessage) => (m.from === 'self' ? PLANTED_SELF : m.from === 'other' ? { name: p.participant, slug: p.slug } : m.from);
+const SIDE = ['Page inboxes', 'Owner Example'];
+/** The name of a planted message's actions button: also its closing line in the page text. */
+export const PLANTED_ACTIONS = 'Open message actions';
+
+/** A thread-search page read for one planted pane: structure and page text. */
+export function plantedThreadSearch(p: PlantedPane): PageRead {
+  const title = p.titled ?? { name: p.participant, slug: p.slug };
+  const href = (slug: string) => `href="/in/${slug}/"`;
+  const last = p.messages[p.messages.length - 1];
+  // The narrowed list's row shows the person's own last word behind the list's marker (`You: `), as the list does.
+  const preview = `${last?.from === 'self' ? 'You: ' : ''}${(last?.text ?? '').split('\n')[0]!}`;
+  let r = 1;
+  const n = (indent: number, role: string, name?: string, attrs = '') => node(indent, role, r++, name, attrs);
+  let day: string | undefined;
+  const lines = [
+    n(0, 'main'), n(1, 'region', 'Conversations'), n(2, 'heading', 'Messaging'), n(2, 'status'),
+    n(2, 'textbox', 'Search messages', 'placeholder="Search messages"'), n(2, 'button', 'Clear search', 'type="button"'), n(2, 'button', 'More options', 'type="button"'),
+    n(2, 'button', undefined, 'type="button"'), n(3, 'generic', 'Jump to active conversation details'),
+    n(2, 'list'), n(3, 'listitem'), n(4, 'button'), n(5, 'generic', p.participant), n(5, 'generic', last?.time ?? 'Jan 1'), n(5, 'generic', cut(preview)),
+    n(4, 'button', 'More options', 'type="button"'), n(4, 'presentation'),
+    ...(p.moreRows ?? []).flatMap((x) => [
+      n(3, 'listitem'), n(4, 'button'), n(5, 'generic', x.name), n(5, 'generic', x.date), n(5, 'generic', cut(x.preview)),
+      ...(x.tag ? [n(6, 'generic', x.tag)] : []), ...(x.unread ? [n(5, 'generic', 'Unread messages')] : []),
+      n(4, 'button', 'More options', 'type="button"'), n(4, 'presentation'),
+    ]),
+    n(2, 'button', 'Back', 'type="button"'),
+    n(2, 'link', undefined, href(title.slug)), n(3, 'generic', title.name), n(3, 'generic', cut(p.headline)),
+    n(2, 'button', 'More options', 'type="button"'),
+    n(2, 'list'),
+    ...(p.card === false ? [] : [
+      n(3, 'link', undefined, href(title.slug)), n(4, 'img', title.name), n(4, 'image', title.name),
+      n(3, 'link', title.name, href(title.slug)), n(3, 'generic', cut(p.headline)), n(3, 'presentation'),
+    ]),
+    ...p.messages.flatMap((m) => {
+      const who = paneSpeaker(p, m);
+      // The card ends with a `presentation` node, so the first header stands after one too.
+      const head = m.day !== undefined && m.day !== day ? [...(day !== undefined || p.card === false ? [n(3, 'presentation')] : []), n(3, 'generic', m.day)] : [];
+      day = m.day ?? day;
+      return [
+        ...head,
+        n(3, 'listitem'),
+        n(4, 'link', undefined, href(who.slug)), n(5, 'img', `View ${who.name}’s profile`), n(5, 'image', `View ${who.name}’s profile`),
+        n(4, 'link', who.name, href(who.slug)), n(4, 'generic', m.time), n(4, 'generic', cut(m.text.replace(/\s*\n\s*/g, ' '))),
+        ...(m.preview ? [
+          n(5, 'link', 'Open notes.example/ledger', 'href="https://notes.example/ledger"'),
+          n(4, 'listitem'), n(5, 'heading', 'A ledger'), n(6, 'generic', 'A ledger'),
+          n(5, 'link', undefined, 'href="https://notes.example/ledger"'), n(6, 'generic', 'How we keep a ledger'), n(6, 'generic', 'notes.example'),
+        ] : []),
+        n(4, 'button', p.actionsNamedFor !== undefined ? cut(`${p.actionsNamedFor} ${who.name}: ${m.text.replace(/\s*\n\s*/g, ' ')}`) : PLANTED_ACTIONS, 'type="button"'), n(5, 'generic', PLANTED_ACTIONS),
+      ];
+    }),
+    n(2, 'status'), n(2, 'textbox', 'Write a message…'), n(2, 'button', undefined, 'type="button"'), n(3, 'generic', 'Send'),
+    n(1, 'complementary', 'Aside'), ...SIDE.map((t) => n(2, 'generic', t)),
+    n(2, 'contentinfo'), n(3, 'link', undefined, 'href="/about/"'), n(4, 'generic', 'About'),
+  ];
+  day = undefined;
+  const pane = p.noPaneText ? [] : [
+    title.name, p.headline, ...(p.card === false ? [] : [title.name, p.headline]),
+    ...p.messages.flatMap((m) => {
+      const head = m.day !== undefined && m.day !== day ? [m.day] : [];
+      day = m.day ?? day;
+      return [...head, paneSpeaker(p, m).name, ...(p.noBullet ? [] : ['•']), m.time, m.text, PLANTED_ACTIONS];
+    }),
+    ...(p.draft !== undefined ? [p.draft] : []),
+    'Send',
+  ];
+  // The tab ended on the thread's address, the search term dropped (seen 12/3).
+  const ended = URLS.thread(p.threadId).replace(/\/$/, '');
+  const rows = (p.moreRows ?? []).flatMap((x) => [x.name, x.date, x.preview, ...(x.unread ? ['1'] : [])]);
+  const text = ['Messaging', 'Jump to active conversation details', p.participant, last?.time ?? 'Jan 1', preview, ...rows, ...pane, 'More inboxes', ...SIDE, PLANTED_FOOTER].join('\n\n');
+  return { pageText: framed('Messaging | LinkedIn', ended, text), links: `${lines.join('\n')}\n\nViewport: 1500x720`, navigateResult: `Navigated to ${ended}` };
+}
+
+const LANE_LAST = 'Thanks for the walkthrough. One more question when you have a minute: how long do you keep the settled log?';
+/** The two planted rows with no thread link whose sender spoke last: their conversations, as the search opens them. */
+export const PLANTED_PANES = {
+  indigo: {
+    participant: 'Indigo Sample', slug: 'indigo-sample-0h', headline: 'Support lead at Litware Example', threadId: '2-ZmFrZS10aHJlYWQtNA==',
+    messages: [
+      { from: 'other', day: 'FEB 2', time: '5:05 PM', text: 'Hi Morgan, we met at the review meetup. I have a one-page plan for our sampling.' },
+      { from: 'self', day: 'FEB 2', time: '8:08 PM', text: 'Good to hear from you. Send it over.' },
+      { from: 'other', day: 'FEB 3', time: '9:09 AM', text: 'Can you look at this before Friday?' },
+    ],
+  },
+  lane: {
+    participant: 'Lane Fixture', slug: 'lane-fixture-0i', headline: 'Engineering manager at Woodgrove Example', threadId: '2-ZmFrZS10aHJlYWQtNQ==', card: false,
+    messages: [
+      { from: 'self', day: 'JAN 2', time: '2:34 PM', text: 'Here is how a sweep runs, start to end.\nFirst it reads the three list pages, one at a time. Then it stores what it read on this machine, sealed. Only short digests go to the ledger.' },
+      { from: 'other', day: 'JAN 3', time: '4:44 AM', text: LANE_LAST },
+    ],
+  },
+} as const satisfies Record<string, PlantedPane>;
+
+/**
+ * A conversation whose newest message is the person's own (T4 P5, the outcome read): the planted
+ * list's `Kai Reader` row, whose preview starts `You: `. In the shape of a masked capture of
+ * 12/3 (its actions buttons are named for their messages). Every word is invented.
+ */
+export const PLANTED_OWN_PANE = {
+  participant: 'Kai Reader', slug: 'madeup-kai-reader-0k', headline: 'Product manager at Northwind Example', threadId: '2-ZmFrZS10aHJlYWQtNg==',
+  actionsNamedFor: 'Options for the message from',
+  messages: [
+    { from: 'self', day: 'NOV 19', time: '4:14 PM', text: 'Here is the post I mentioned.' },
+    { from: 'other', day: 'NOV 20', time: '7:07 AM', text: 'Thanks, that cleared up how the sampling works. Is there a longer write-up?' },
+    { from: 'self', day: 'NOV 20', time: '7:40 AM', text: 'Yes, there is.' },
+    { from: 'self', day: 'NOV 20', time: '7:42 AM', text: 'Glad it helped. The short version is in the post from last week, and the longer one is coming.' },
+  ],
+} as const satisfies PlantedPane;
+
+// ── The connections page (T4 P5) ──────────────────────────────────────────────────────
+//
+// In the shape of a masked capture of 12/3 (structure only): the heading with the count, a
+// search box, two filter chips and a `More filters` link, then the rows as DIRECT children of
+// the heading's parent, with no list around them: a `presentation` divider, the picture link,
+// the name link (name, headline), the `Connected on` date, the message link (`Message` under
+// it) and a button. Newest first. Every name, headline, date and address is invented.
+
+export interface PlantedConnection { readonly name: string; readonly slug: string; readonly headline: string; readonly date: string }
+/** Blake Sample is a planted invite (accepted here); Emery Fixture is the planted follower (connected here). */
+export const PLANTED_CONNECTIONS: readonly PlantedConnection[] = [
+  { name: 'Blake Sample', slug: 'madeup-blake-sample-1b', headline: 'Recruiter at Contoso Example | Hiring platform engineers for teams that ship weekly', date: 'December 2, 2026' },
+  { name: 'Emery Fixture', slug: 'madeup-emery-fixture-0c', headline: 'Data lead at Fabrikam Example', date: 'December 1, 2026' },
+  { name: 'Noor Placeholder', slug: 'noor-placeholder-2a', headline: 'Writes about review queues at Litware Example and about how a small team keeps one honest over a long year', date: 'November 30, 2026' },
+  { name: 'Oakley Mock', slug: 'oakley-mock-2b', headline: 'Engineer at Tailspin Example', date: 'November 30, 2026' },
+  { name: 'Perry Testcase', slug: 'perry-testcase-2c', headline: 'Founder at Woodgrove Example', date: 'November 12, 2026' },
+];
+
+/** The connections page for these rows, as the reader's tools would return it. */
+export function plantedConnections(rows: readonly PlantedConnection[] = PLANTED_CONNECTIONS, total = 412): PageRead {
+  let r = 1;
+  const n = (indent: number, role: string, name?: string, attrs = '') => node(indent, role, r++, name, attrs);
+  const count = `${total.toLocaleString('en-US')} connection${total === 1 ? '' : 's'}`;
+  const chips = ['Places', 'Workplaces'];
+  const lines = [
+    n(0, 'main'), n(1, 'region', 'Primary content'), n(2, 'region'),
+    n(3, 'heading', count), n(3, 'status'), n(3, 'textbox', 'Search your connections', 'placeholder="Search your connections"'),
+    ...chips.flatMap((c) => [n(3, 'button'), n(4, 'generic', `Filter by ${c}`), n(5, 'checkbox', c, 'type="checkbox"'), n(5, 'label', c)]),
+    n(3, 'link', 'More filters', 'href="https://www.linkedin.com/search/results/people/?network=F"'),
+    ...rows.flatMap((c) => [
+      n(3, 'presentation'),
+      n(3, 'link', undefined, `href="/in/${c.slug}/"`), n(4, 'img', `${c.name}’s profile picture`), n(4, 'image', `${c.name}’s profile picture`),
+      n(3, 'link', undefined, `href="/in/${c.slug}/"`), n(4, 'generic', c.name), n(4, 'generic', cut(c.headline)),
+      n(3, 'generic', `Connected on ${c.date}`),
+      n(3, 'link', `Write to ${c.name}`, `href="https://www.linkedin.com/messaging/compose/?profileUrn=urn%3Ali%3Afsd_profile%3AFAKE${c.slug.length}&recipient=FAKE${c.slug.length}&interop=msgOverlay"`), n(4, 'generic', 'Message'),
+      n(3, 'button', `More for ${c.name}`, 'type="button"'),
+    ]),
+    n(1, 'complementary', 'Aside'), n(2, 'contentinfo'), n(3, 'link', undefined, 'href="/about/"'), n(4, 'generic', 'About'),
+  ];
+  const text = [count, ...chips, ...rows.flatMap((c) => [c.name, c.headline, `Connected on ${c.date}`, 'Message']), PLANTED_FOOTER].join('\n\n');
+  return { pageText: framed('Connections | LinkedIn', URLS.connections, text), links: `${lines.join('\n')}\n\nViewport: 1500x720`, navigateResult: `Navigated to ${URLS.connections}` };
+}
+
 /** Page reads as the reader's tools would return them, keyed by URL. */
 export const PLANTED_PAGES: Readonly<Record<string, PageRead>> = {
   [URLS.invitations]: { pageText: INVITATIONS, links: invitationsLinks(), navigateResult: `Navigated to ${URLS.invitations}` },
@@ -405,6 +606,11 @@ export const PLANTED_PAGES: Readonly<Record<string, PageRead>> = {
   [URLS.messaging]: { pageText: MESSAGING, links: messagingLinks(), navigateResult: `Navigated to ${URLS.messaging}` },
   [URLS.thread(PLANTED_THREADS.gray)]: { pageText: THREAD_GRAY, navigateResult: `Navigated to ${URLS.thread(PLANTED_THREADS.gray)}` },
   [URLS.thread(PLANTED_THREADS.jules)]: { pageText: THREAD_JULES, navigateResult: `Navigated to ${URLS.thread(PLANTED_THREADS.jules)}` },
+  [URLS.threadSearch(PLANTED_PANES.indigo.participant)]: plantedThreadSearch(PLANTED_PANES.indigo),
+  [URLS.threadSearch(PLANTED_PANES.lane.participant)]: plantedThreadSearch(PLANTED_PANES.lane),
+  // T4 P5: read only when the edge asks (an outcome read; a watched invite left the manager).
+  [URLS.threadSearch(PLANTED_OWN_PANE.participant)]: plantedThreadSearch(PLANTED_OWN_PANE),
+  [URLS.connections]: plantedConnections(),
 };
 
 /**

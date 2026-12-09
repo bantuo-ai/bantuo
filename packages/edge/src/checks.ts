@@ -14,7 +14,7 @@ export const DO_NOT_ENGAGE = 'do-not-engage';
 
 const norm = (s: string) => s.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase().replace(/^@/, '');
 
-export function onDoNotEngage(item: RawItem, list: readonly string[]): boolean {
+export function onDoNotEngage(item: Pick<RawItem, 'party'>, list: readonly string[]): boolean {
   const set = new Set(list.map(norm));
   return [item.party.name, item.party.handle].some((v) => v !== undefined && set.has(norm(v)));
 }

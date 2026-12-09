@@ -13,12 +13,17 @@ const check = (x: unknown, id: number) => verify(x).checks.find((c) => c.id === 
 const flip = (s: string, at = 5) => s.slice(0, at) + (s[at] === '0' ? '1' : '0') + s.slice(at + 1);
 
 describe('a good export', () => {
-  it('passes checks 1 and 2 and reports 3 to 7 as not in this version', () => {
+  it('passes checks 1 and 2, has nothing to check in 3 and 8 to 10, and reports 4 to 7 as not in this version', () => {
     const r = verify(exportFile());
     expect(r.ok).toBe(true);
     expect(r.checks.map((c) => [c.id, c.status])).toEqual([
-      [1, 'pass'], [2, 'pass'],
-      [3, 'not-in-this-version'], [4, 'not-in-this-version'], [5, 'not-in-this-version'], [6, 'not-in-this-version'], [7, 'not-in-this-version'],
+      [1, 'pass'], [2, 'pass'], [3, 'pass'],
+      [4, 'not-in-this-version'], [5, 'not-in-this-version'], [6, 'not-in-this-version'], [7, 'not-in-this-version'],
+      [8, 'pass'], [9, 'pass'], [10, 'pass'], [11, 'pass'],
+    ]);
+    // A log written before the sampler has no epoch, outcome, silent ruling or pattern key: the lines say so.
+    expect(r.checks.filter((c) => [3, 8, 9, 10].includes(c.id)).map((c) => c.detail)).toEqual([
+      'no epoch in this log: nothing to redraw', '0 outcomes', '0 silent rulings, 0 card events naming one', '0 verdicts with a pattern key',
     ]);
   });
 
@@ -91,7 +96,7 @@ describe('check 2: folds recompute (P4.2)', () => {
 
   it('events that cannot fold fail at that seq, even when the chain is whole', () => {
     const recs = records();
-    recs[5] = { ...recs[5]!, type: 'check.drawn' }; // a reserved type, chained correctly
+    recs[5] = { ...recs[5]!, type: 'planted.result' }; // a reserved type, chained correctly
     const x = { ...exportFile(), events: chained(recs) }; // folds from the good export
     expect(check(x, 1).status).toBe('pass');
     expect(check(x, 2)).toMatchObject({ status: 'fail', seq: x.events[5]!.seq, detail: expect.stringContaining('RESERVED_EVENT_TYPE') });
@@ -101,8 +106,11 @@ describe('check 2: folds recompute (P4.2)', () => {
 describe('a file this version cannot read is reported, never guessed at', () => {
   it.each([
     ['not JSON', '{'],
-    ['another format version', JSON.stringify({ ...exportFile(), formatVersion: 3 })],
-    ['another vocabulary version', JSON.stringify({ ...exportFile(), vocabularyVersion: 2 })],
+    ['another format version', JSON.stringify({ ...exportFile(), formatVersion: 5 })],
+    ['format 4 without its tables', JSON.stringify({ ...exportFile(), formatVersion: 4 })],
+    ['format 3 without its tables', JSON.stringify({ ...exportFile(), formatVersion: 3 })],
+    ['another vocabulary version', JSON.stringify({ ...exportFile(), vocabularyVersion: 5 })],
+    ['vocabulary version 0', JSON.stringify({ ...exportFile(), vocabularyVersion: 0 })],
     ['an unknown field', JSON.stringify({ ...exportFile(), extra: 1 })],
     ['content in an event', JSON.stringify({ ...exportFile(), events: exportFile().events.map((e, i) => (i === 1 ? { ...e, content: 'hi' } : e)) })],
   ])('%s', (_n, text) => {
@@ -137,7 +145,7 @@ describe('the command line', () => {
 
   it('--json prints the report', () => {
     const r = run(exportFile(), '--json');
-    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, checks: [{ id: 1, status: 'pass' }, { id: 2, status: 'pass' }, {}, {}, {}, {}, {}] });
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, checks: [{ id: 1, status: 'pass' }, { id: 2, status: 'pass' }, { id: 3 }, {}, {}, {}, {}, { id: 8 }, { id: 9 }, { id: 10 }, { id: 11 }] });
   });
 
   it('exits 2 on usage and on an unreadable file', () => {

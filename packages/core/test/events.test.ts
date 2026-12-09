@@ -9,6 +9,10 @@ import { CONTENT_1, ITEM, SEAT, story } from './fixtures.ts';
 
 /** Every event type the design names (Event vocabulary, plus unit 13's Drafts group). */
 const DESIGN_EVENTS = [
+  // Vocabulary version 3 (12/5): the two names that say when adaptation is on.
+  'adapt.started', 'adapt.stopped',
+  // Vocabulary version 4 (12/5): the receipt a seat's write ends with, and the restore of a log from a backup.
+  'receipt.issued', 'log.restored',
   'item.observed', 'item.duplicate', 'outcome.observed', 'hold.raised', 'hold.released',
   'ruling.recorded', 'ruling.voided', 'verdict.issued',
   'card.opened', 'card.updated', 'card.acted', 'card.deferred', 'card.declined', 'card.expired',
@@ -20,22 +24,25 @@ const DESIGN_EVENTS = [
   'killswitch.on', 'killswitch.off',
   'seat.created', 'seat.revoked', 'person.deleted', 'party.merged', 'party.split', 'key.shredded',
   'replay.run', 'epoch.opened', 'epoch.closed',
+  // Vocabulary version 2 (12/3, after the review of the plane's sampler): the one name added to the design's list.
+  'epoch.abandoned',
   'draft.redrafted', 'draft.replaced', 'draft.redraft_requested', 'draft.edited',
 ];
 
 const rec = (i: number): EventRecord => story()[i]!;
 
-describe('the vocabulary is closed at version 1', () => {
-  it('lists exactly the design\'s event types', () => {
-    expect(VOCABULARY_VERSION).toBe(1);
+describe('the vocabulary is closed at version 3: version 1, one name (version 2) and two names (version 3)', () => {
+  it('lists exactly the design\'s event types, epoch.abandoned, and adapt.started and adapt.stopped', () => {
+    expect(VOCABULARY_VERSION).toBe(4);
     expect([...EVENT_TYPES].sort()).toEqual([...DESIGN_EVENTS].sort());
   });
 
-  it('T1 to T3 define payloads for exactly nineteen types (T3 adds holds released, cards and checks)', () => {
+  it('T1 to T4 define payloads for exactly twenty-seven types (T3 adds holds released, cards and checks; T4 P5 the outcome, the draw, the three epoch events and the replay report; 12/5 the two adaptation switches)', () => {
     expect([...IMPLEMENTED_EVENT_TYPES].sort()).toEqual([
+      'adapt.started', 'adapt.stopped',
       'card.acted', 'card.declined', 'card.deferred', 'card.expired', 'card.opened', 'card.updated',
-      'check.answered', 'check.reread',
-      'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'miss.confirmed', 'ruling.recorded', 'ruling.voided',
+      'check.answered', 'check.drawn', 'check.reread', 'epoch.abandoned', 'epoch.closed', 'epoch.opened',
+      'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'log.restored', 'miss.confirmed', 'outcome.observed', 'receipt.issued', 'replay.run', 'ruling.recorded', 'ruling.voided',
       'seat.created', 'seat.revoked', 'type.created', 'verdict.issued',
     ]);
   });
@@ -136,7 +143,8 @@ describe('idempotency keys follow the contract table', () => {
     expect(idem.ruling(ITEM, 2, CONTENT_1, CONTENT_1)).toBe(`ruling:${ITEM}:2:${CONTENT_1}:${CONTENT_1}`);
     expect(idem.itemChanged(ITEM, 3)).toBe(`chg:${ITEM}:3`);
     expect(idem.execution('run-1')).toBe('exec:run-1');
-    expect(idem.outcome(ITEM, 'replied')).toBe(`outcome:${ITEM}:replied`);
+    // T4 P5 (spec 3.2): per ruling, outcome and basis; the earlier `outcome:<itemId>:<kind>` was never written.
+    expect(idem.outcome(CONTENT_1, 'replied', 'thread')).toBe(`outcome:${CONTENT_1}:replied:thread`);
     expect(idem.receipt(SEAT as never, 7)).toBe(`receipt:${SEAT}:7`);
   });
 });

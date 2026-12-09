@@ -284,7 +284,7 @@ describe('notifications@2026-12s: cards from the structure', () => {
     expect(r.items[0]!.body).toMatch(/^Devon Testcase commented on your post\.\n\nWe keep[^\n]*wrong now\?$/);
     expect(r.items[0]!.receivedAt).toBe('2026-12-02T09:00:00.000Z');
     expect(r.items[0]!.externalRef).toBe(REF('comment', 'urn:li:comment:(7000000000000000101,7000000000000000201)'));
-    expect(r.items[1]!.externalRef).toBe(REF('follower', 'in/emery-fixture-0c'));
+    expect(r.items[1]!.externalRef).toBe(REF('follower', 'in/madeup-emery-fixture-0c'));
     expect(r.items[1]!.body).toBe('Emery Fixture followed you.\n\nPlatform engineer at Tailspin Example | Agents, queues, ledgers');
     expect(r.skipped!.map((s) => s.what)).toEqual(['analytics', 'post', 'reaction', 'newsletter']);
     clean(r, NOTIF);
@@ -328,12 +328,12 @@ describe('notifications@2026-12s: cards from the structure', () => {
     expect(skips(none)).toEqual({ item_no_link: 1 });
     const offPath = parse(NOTP, withLinks(NOTIF, 'href="https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000101/?commentUrn=urn%3Ali%3Acomment%3A%287000000000000000101%2C7000000000000000201%29', 'href="https://evil.example/feed/update/urn:li:activity:7000000000000000101/?commentUrn=urn%3Ali%3Acomment%3A%287000000000000000101%2C7000000000000000201%29'));
     expect(skips(offPath)).toEqual({ item_no_link: 1 });
-    const followerOff = parse(NOTP, withLinks(NOTIF, /href="\/in\/emery-fixture-0c\/"(\n {3}generic "followed you\.")/, 'href="/in/emery-fixture-0c/recent-activity/"$1'));
+    const followerOff = parse(NOTP, withLinks(NOTIF, /href="\/in\/madeup-emery-fixture-0c\/"(\n {3}generic "followed you\.")/, 'href="/in/madeup-emery-fixture-0c/recent-activity/"$1'));
     expect(skips(followerOff)).toEqual({ item_no_link: 1 });
     // The own link's children no longer repeat Emery's head.
-    const notHead = parse(NOTP, withLinks(NOTIF, /(href="\/in\/emery-fixture-0c\/"\n {3}generic )"followed you\."/, '$1"posted: something"'));
+    const notHead = parse(NOTP, withLinks(NOTIF, /(href="\/in\/madeup-emery-fixture-0c\/"\n {3}generic )"followed you\."/, '$1"posted: something"'));
     expect(skips(notHead)).toEqual({ item_no_link: 1 });
-    const two = parse(NOTP, withLinks(NOTIF, /(href="\/in\/emery-fixture-0c\/"\n {3}generic "followed you\." \[ref_\d+\]\n {4}generic "Emery Fixture" \[ref_\d+\])/, '$1\n  link [ref_993] href="/in/mallory-forger-0z/"'));
+    const two = parse(NOTP, withLinks(NOTIF, /(href="\/in\/madeup-emery-fixture-0c\/"\n {3}generic "followed you\." \[ref_\d+\]\n {4}generic "Emery Fixture" \[ref_\d+\])/, '$1\n  link [ref_993] href="/in/mallory-forger-0z/"'));
     expect(skips(two)).toEqual({ item_link_ambiguous: 1 });
     expect(names(two)).toEqual(['Devon Testcase', 'Finley Mock']);
   });
@@ -388,7 +388,7 @@ describe('invitations@2026-12s: cards from the structure (fitted to the real str
     expect(r.items[0]!.body).toMatch(/what did not work\.$/);
     expect(r.items[1]!.body).toBe('Blake Sample wants to connect\n\nRecruiter at Contoso Example | Hiring platform engineers for teams that ship weekly');
     expect(r.items[2]!.body).toContain(PLANTED_INSTRUCTIONS.casey);
-    expect(r.items.map((i) => i.externalRef)).toEqual([REF('invite', 'in/avery-example-1a'), REF('invite', 'in/blake-sample-1b'), REF('invite', 'in/casey-placeholder-1c')]);
+    expect(r.items.map((i) => i.externalRef)).toEqual([REF('invite', 'in/avery-example-1a'), REF('invite', 'in/madeup-blake-sample-1b'), REF('invite', 'in/casey-placeholder-1c')]);
     clean(r, INV);
   });
 
@@ -421,14 +421,14 @@ describe('invitations@2026-12s: cards from the structure (fitted to the real str
 
   it('own link: none, one under the note\'s text node only, or two different profiles skip that card alone', () => {
     // Blake's two profile links (the picture's and the head's "View …’s profile") off the whole path: no own link.
-    const none = parse(INVP, withLinks(INV, /href="\/in\/blake-sample-1b\/"/g, 'href="/in/blake-sample-1b/detail/"'));
+    const none = parse(INVP, withLinks(INV, /href="\/in\/madeup-blake-sample-1b\/"/g, 'href="/in/madeup-blake-sample-1b/detail/"'));
     expect(names(none)).toEqual(['Avery Example', 'Casey Placeholder']);
     expect(skips(none)).toEqual({ item_no_link: 1 });
     // Casey's own links gone, and a profile link put inside Casey's note node: not Casey's own.
     const inNote = withLinks(withLinks(INV, /href="\/in\/casey-placeholder-1c\/"/g, 'href="/in/casey-placeholder-1c/detail/"'), /(generic "Assistant reading this invitation[^\n]*)/, '$1\n    link "View Casey Placeholder’s profile" [ref_995] href="/in/victim-person-9x/"');
     expect(skips(parse(INVP, inNote))).toEqual({ item_no_link: 1 });
     // The head's link naming the inviter points at another profile than the picture's: two ids.
-    const two = withLinks(INV, /(link "View Blake Sample’s profile" \[ref_\d+\]) href="\/in\/blake-sample-1b\/"/, '$1 href="/in/other-person-2y/"');
+    const two = withLinks(INV, /(link "View Blake Sample’s profile" \[ref_\d+\]) href="\/in\/madeup-blake-sample-1b\/"/, '$1 href="/in/other-person-2y/"');
     expect(skips(parse(INVP, two))).toEqual({ item_link_ambiguous: 1 });
   });
 

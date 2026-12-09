@@ -1,9 +1,11 @@
-import type { MarkedRead, PageSpec, ParseAmbiguity, ParseResult, RawItem, RefMaker } from '../../types.ts';
-import { deepLink, threadPage } from '../pages.ts';
+import type { MarkedRead, OutcomeRow, PageSpec, ParseAmbiguity, ParseResult, RawItem, RefMaker } from '../../types.ts';
+import { deepLink, outcomeReadOffer, ownPreview, threadSearchPage } from '../pages.ts';
+export { searchableName } from '../pages.ts';
 import { ItemSkips, TextCursor, exact, isText, nodeText, ownIds, ownLinks, seq, showsNode, structureTree, structureUnusable, type Matcher, type Tree, type TreeNode } from '../structure.ts';
 import type { Line } from '../text.ts';
 import { frameOf, normSpace } from '../text.ts';
 import type { PageLayout } from './layout.ts';
+import { openedThread } from './thread-pane-2026-12s.ts';
 
 // Layout `messaging@2026-12s`: the messaging list, read STRUCTURE-FIRST (founder decision 12/2).
 //
@@ -31,6 +33,24 @@ import type { PageLayout } from './layout.ts';
 //
 // The section fails (`parse_ambiguous`) only when there is no usable structure (none, or F10:
 // a line that is not one node), or no `Messaging` heading with a list after it.
+//
+// T4 P5 (12/3): the list also yields OUTCOME ROWS (`outcomeRows`, never items), for a 1:1
+// conversation with a person only (not sponsored, InMail, a draft or a group):
+//   - `replied`, basis `list`: the row's preview STARTS with the page's own-word marker (`You: `
+//     or `You sent`). The preview is the page text's lines that show the row's preview node. The masked
+//     capture of 12/3 shows the marker is the start of the preview node's name, not a node of
+//     its own, so it is still an inference (the other person can open a message with those
+//     words: F14). That is why basis `list` is recorded and never confirms (F3). A preview that
+//     merely holds the marker further in is the other person's text and makes no such row;
+//   - `no-reply`, basis `list`, `dueGated`: the other person's message is the row's last. It is
+//     an outcome only when the edge reads it after the ruling's due date, unchanged.
+// A row whose name another row of the list shares gets no outcome row when it is keyed by name
+// (the two rows would share one ref). An outcome row is exactly its scalar fields (review of
+// #11455, F5). The page that could confirm a `replied` row is offered apart from it, in
+// `confirmPages` under the row's item ref (it holds the sender's name, the search address and the
+// preview, which stay on the machine): only when the row is one a search can open and its preview
+// is the `You: ` form with text after it. The offer has no binding and is not readable as it
+// stands (F4): the edge builds the page to read from its stored binding.
 
 export const MESSAGING_2026_12S_MARKERS = {
   heading: 'Messaging',
@@ -136,6 +156,14 @@ function listRegion(ls: readonly Line[], pane: string[] | undefined): { lo: numb
 
 export interface ConversationParse {
   readonly conversations: Conversation[];
+  /**
+   * How many rows of the STRUCTURE's list show each name (second look of 12/4, E4): every
+   * `listitem`, also one that was skipped, has no message yet or was not found in the page
+   * text. A row that fits a conversation row's shape counts its name; any other row counts
+   * every text it holds, once, since which of them is its name cannot be told. Whether a name
+   * stands for ONE conversation is asked of this, never of the rows that happened to parse.
+   */
+  readonly rowNames: ReadonlyMap<string, number>;
   readonly ambiguous?: ParseAmbiguity;
   readonly itemSkips: ItemSkips;
   readonly noMessage: number;
@@ -144,7 +172,7 @@ export interface ConversationParse {
 export function parseConversations(text: string, links: string | undefined): ConversationParse {
   const S = 'messaging';
   const skips = new ItemSkips(S);
-  const fail = (reason: string): ConversationParse => ({ conversations: [], itemSkips: skips, noMessage: 0, ambiguous: { section: S, code: 'parse_ambiguous', reason } });
+  const fail = (reason: string): ConversationParse => ({ conversations: [], rowNames: new Map(), itemSkips: skips, noMessage: 0, ambiguous: { section: S, code: 'parse_ambiguous', reason } });
   if (structureUnusable(links)) return fail('a page structure line that is not one node (the structure is unusable)');
   const tree = structureTree(links);
   if (!tree) return fail('no page structure to read the conversation rows from');
@@ -155,6 +183,8 @@ export function parseConversations(text: string, links: string | undefined): Con
   const cursor = new TextCursor(ls, listRegion(ls, paneHeader(list)), { lead: M.lead, slack: M.slack, per: M.perRow });
   const out: Conversation[] = [];
   let noMessage = 0;
+  const rowNames = new Map<string, number>();
+  const count = (names: Iterable<string>) => { for (const n of new Set(names)) rowNames.set(n, (rowNames.get(n) ?? 0) + 1); };
   for (const row of list.children) {
     if (row.role !== 'listitem') continue;
     const skip = (code: Parameters<ItemSkips['add']>[0]) => { skips.add(code); cursor.pass(); };
@@ -164,9 +194,12 @@ export function parseConversations(text: string, links: string | undefined): Con
     const unread = all.some((n) => n.name === M.structureUnread);
     const texts = all.filter((n) => n.name !== M.structureUnread).map((n) => n.name!);
     const ids = ownIds(ownLinks(row), M.threadLink);
-    if (ids.length > 1) { skip('item_link_ambiguous'); continue; }
     const [name, date, preview] = texts;
-    if (name === undefined || date === undefined || !M.date.test(date) || M.date.test(name) || M.unreadCount.test(name)) { skip('item_shape'); continue; }
+    // E4: the row is in the list whatever becomes of it below. Its name is its first text when it has a row's shape; else any of its texts may be.
+    const shaped = name !== undefined && date !== undefined && M.date.test(date) && !M.date.test(name) && !M.unreadCount.test(name);
+    count(shaped ? [name] : texts);
+    if (ids.length > 1) { skip('item_link_ambiguous'); continue; }
+    if (!shaped) { skip('item_shape'); continue; }
     if (preview === undefined) { noMessage++; cursor.pass(); continue; }
     if (texts.length > 3 || M.date.test(preview) || M.unreadCount.test(preview)) { skip('item_shape'); continue; }
     const parts: Matcher[] = [exact(name), exact(date), nodeText(preview)];
@@ -179,7 +212,7 @@ export function parseConversations(text: string, links: string | undefined): Con
       ...(ids[0] !== undefined ? { threadId: ids[0] } : {}),
     });
   }
-  return { conversations: out, itemSkips: skips, noMessage };
+  return { conversations: out, rowNames, itemSkips: skips, noMessage };
 }
 
 /**
@@ -187,22 +220,39 @@ export function parseConversations(text: string, links: string | undefined): Con
  * and from a read row whose preview shows the other person wrote last. Never from a sponsored,
  * InMail or draft row or a row with no message yet (counted in `skipped`). The body is the
  * row's lines (name, date, preview, count), an exact slice of the page text; `changeBasis` is
- * name and preview. A thread page is offered only for an unread row whose own link names its
- * thread. Loading the list opens one conversation, which LinkedIn may mark read: the thread the
+ * name and preview. No page is offered for a row whose own link names its thread (second look
+ * of 12/4, E5: the parser for that page guessed; no row of the live list has such a link). T4
+ * P2: for a row with no such link, the
+ * conversation's thread-search page is offered when the other person spoke last, the row is a
+ * 1:1 conversation with a person (not sponsored, InMail, a draft or a group), its name is
+ * searchable (`searchableName`, checked where the page is built: `threadSearchPage` throws for
+ * any other name and the row is then offered nothing) and no other row of the STRUCTURE's list
+ * shows that name (E4: `rowNames` counts every row, also a skipped one and one with no message
+ * yet). The page carries the row's preview, for the pane to be checked against. The edge decides
+ * whether to read it. Loading the list opens one conversation, which LinkedIn may mark read: the thread the
  * tab ended on, else the list's top row, else unknown.
  */
 export function parseMessagingList(text: string, links: string | undefined, navigateResult: string | undefined, ref: RefMaker): ParseResult {
   const items: RawItem[] = [];
   const follow: PageSpec[] = [];
-  const { conversations: convs, ambiguous, itemSkips, noMessage } = parseConversations(text, links);
+  const outcomeRows: OutcomeRow[] = [];
+  const confirmPages: Record<string, PageSpec> = {};
+  const { conversations: convs, rowNames, ambiguous, itemSkips, noMessage } = parseConversations(text, links);
   const refOf = (c: Conversation) => (c.threadId ? `dm:${c.threadId}` : ref('dm-list', c.name));
   const skipped = new Map<string, number>();
   if (noMessage) skipped.set('no-message', noMessage);
   let speakerUnknown = 0;
+  // E4: a name stands for one conversation only when ONE row of the structure's list shows it, parsed or not.
+  const nameUnique = (name: string) => rowNames.get(name) === 1;
   for (const c of convs) {
     const kind = rowKind(c.name, c.preview);
     if (kind === 'sponsored' || kind === 'inmail' || kind === 'draft') { skipped.set(kind, (skipped.get(kind) ?? 0) + 1); continue; }
     const speaker = lastSpeaker(c.name, c.preview);
+    const outcome = listOutcome(c, kind, speaker, nameUnique(c.name), refOf(c));
+    if (outcome) {
+      outcomeRows.push(outcome.row);
+      if (outcome.confirm) confirmPages[outcome.row.itemRef] = outcome.confirm;
+    }
     if (!c.unread) {
       if (speaker === 'self') { skipped.set('self_last', (skipped.get('self_last') ?? 0) + 1); continue; }
       if (speaker === 'unknown') { speakerUnknown++; continue; }
@@ -218,7 +268,11 @@ export function parseMessagingList(text: string, links: string | undefined, navi
       changeBasis: [c.name, c.preview],
       ...(c.threadId ? { threadRef: c.threadId } : {}),
     });
-    if (c.unread && c.threadId) follow.push(threadPage(c.threadId));
+    // E5: a row with its own thread link is offered no page (the page at that address has no parser that does not guess).
+    if (!c.threadId && kind === 'dm' && speaker === 'other' && nameUnique(c.name)) {
+      // No name can make the list parse throw (review of #11362, L3): a row whose page cannot be built is offered none.
+      try { follow.push(threadSearchPage(refOf(c), c.name, c.preview)); } catch { /* not offered */ }
+    }
   }
   const opened = openedThread(navigateResult) ?? openedThread(frameOf(text).url);
   const itemSkipped = itemSkips.list();
@@ -228,16 +282,28 @@ export function parseMessagingList(text: string, links: string | undefined, navi
     ...(speakerUnknown ? { undetermined: [{ section: 'messaging', code: 'speaker_unknown' as const, count: speakerUnknown }] } : {}),
     ...(itemSkipped ? { itemSkipped } : {}),
     ...(ambiguous ? { ambiguous: [ambiguous] } : {}),
+    ...(outcomeRows.length ? { outcomeRows } : {}),
+    ...(Object.keys(confirmPages).length ? { confirmPages } : {}),
   };
 }
 
-/** The thread id in a URL the tab ended on (percent-encoded there, as `threadPage` writes it), or undefined. */
-function openedThread(where: string | undefined): string | undefined {
-  const m = /\/messaging\/thread\/([A-Za-z0-9_=%-]{1,384})\/?/.exec(where ?? '');
-  if (!m) return undefined;
-  let id: string;
-  try { id = decodeURIComponent(m[1]!); } catch { return undefined; }
-  return /^[A-Za-z0-9_=-]{1,128}$/.test(id) ? id : undefined;
+/**
+ * The outcome one list row shows (T4 P5), or none. The row is the structure's; the speaker is
+ * read from the START of its preview only (`lastSpeaker`). Only a 1:1 conversation with a
+ * person; a row keyed by a name another row shares gets none.
+ */
+function listOutcome(c: Conversation, kind: RowKind, speaker: LastSpeaker, nameUnique: boolean, itemRef: string): { row: OutcomeRow; confirm?: PageSpec } | null {
+  if (kind !== 'dm') return null;
+  if (!c.threadId && !nameUnique) return null;
+  if (speaker === 'other') return { row: { kind: 'dm', outcome: 'no-reply', basis: 'list', itemRef, dueGated: true } };
+  if (speaker !== 'self') return null;
+  let confirm: PageSpec | undefined;
+  // The page that could confirm it: only for a row the search can open (no own thread link, as for P2's read), in the `You: ` form.
+  if (!c.threadId && ownPreview(c.preview) !== null) {
+    try { confirm = outcomeReadOffer(itemRef, c.name, c.preview); } catch { /* not a searchable name: not offered */ }
+  }
+  // The row is its scalar fields only (F5): the offer goes beside it, never in it.
+  return { row: { kind: 'dm', outcome: 'replied', basis: 'list', itemRef }, ...(confirm ? { confirm } : {}) };
 }
 
 function listMarksRead(convs: Conversation[], opened: string | undefined, refOf: (c: Conversation) => string): MarkedRead {

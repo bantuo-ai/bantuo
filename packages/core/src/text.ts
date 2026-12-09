@@ -14,3 +14,26 @@ export function cutCodePoints(s: string, maxUnits: number): string {
   }
   return out;
 }
+
+const SCRIPT_OF: ReadonlyArray<[string, RegExp]> = [
+  ['Latin', /\p{Script=Latin}/u], ['Cyrillic', /\p{Script=Cyrillic}/u], ['Greek', /\p{Script=Greek}/u],
+];
+
+/**
+ * Whether one word mixes the Latin, Cyrillic and Greek alphabets (T4 P4 review, L1 and L4):
+ * `p\u0430ypal` reads as "paypal" and is not. These three share most of their look-alike
+ * letters, so a word that mixes any two of them is the simple, common case of a spoofed
+ * word. A deliberately simple check: it knows nothing of other look-alikes (a Latin `l`
+ * for a digit `1`, Armenian or Cherokee letters) and it is not a confusables table. Shared
+ * by the manifest's mark labels (refused) and the card's own scan (said in words).
+ */
+export function mixedScriptWord(word: string): boolean {
+  let seen: string | null = null;
+  for (const ch of word) {
+    const script = SCRIPT_OF.find(([, re]) => re.test(ch))?.[0];
+    if (script === undefined) continue;
+    if (seen !== null && seen !== script) return true;
+    seen = script;
+  }
+  return false;
+}

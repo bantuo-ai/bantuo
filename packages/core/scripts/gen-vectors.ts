@@ -9,7 +9,10 @@ import { writeFileSync } from 'node:fs';
 import { canonicalize } from '../src/canonical.ts';
 import { CHAIN_VERSION, genesisHash, link } from '../src/chain.ts';
 import { chainedFields } from '../src/record.ts';
-import { PERSON, t3Story as story } from '../test/fixtures.ts';
+import { asPinned, PERSON, t3Story } from '../test/fixtures.ts';
+
+// The seat's scopes as the vectors were first made (see `asPinned`): the vectors pin hashing, which folds nothing.
+const story = () => asPinned(t3Story());
 
 let prev = genesisHash(PERSON);
 const events = story().map((rec, i) => {

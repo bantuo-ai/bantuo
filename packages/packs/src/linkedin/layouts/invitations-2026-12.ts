@@ -182,6 +182,9 @@ export function parseInvitations(text: string, now: Date, ref: RefMaker): Sectio
       party: { name: b.name },
       deepLink: deepLink('invite'),
       personWritten: b.note,
+      // Review of #11455 (F3): this ref is keyed from the page's text (name, headline), not from a profile link. The
+      // structure-first layout keys the same invite by its profile, so the edge must not watch this item for an outcome.
+      textKeyed: true as const,
       ...(b.receivedAt ? { receivedAt: b.receivedAt } : {}),
     })),
     ...(skipped ? { skipped } : {}),

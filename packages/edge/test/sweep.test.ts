@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Ruling } from '@bantuo/core';
-import { linkedin } from '@bantuo/packs';
+import { linkedin, linkedinPack, type ChannelPack, type PageSpec } from '@bantuo/packs';
 import { readSettled } from '../src/settled-log.ts';
 import { Store } from '../src/store.ts';
 import { storeKey } from '../src/secrets.ts';
@@ -29,7 +29,7 @@ describe('a full sweep over the development planted set', () => {
     expect(rep.extracted).toBe(8);
     expect(rep.holds).toBe(3);
     expect(rep.rulings).toBe(7);
-    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 8, ruler: 7 });
+    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 8, ruler: 7, summarizer: 0, drafter: 0 });
     expect(rep.chromeDeviceId).toBe(PINNED_DEVICE);
     expect(rep.claudeCodeVersions).toEqual(['2.1.334']);
     expect(rep.holdSummary).toBe('holds today: 3 (invite, comment, dm)');
@@ -67,14 +67,54 @@ describe('a full sweep over the development planted set', () => {
     expect((r.api.rulings as Ruling[]).every((x) => x.reason === 'y'.repeat(140))).toBe(true);
   });
 
-  it('with threads allowed, the two linked unread threads are opened too; the thread body replaces the row', async () => {
-    r = await rig({ config: { reads: { maxPages: 3, maxThreads: 3 } } });
+  // Until the second look of 12/4 (E5) this test also saw the two LINKED unread rows opened at their own thread address
+  // (`thread:<id>`, read by a text-first parser that guessed; its body replaced the row). That path is gone.
+  it('with threads allowed, a conversation is opened only by its thread search (T4 P2), under the cap; the page at a linked row\'s own thread address is never read (E5)', async () => {
+    r = await rig({ config: { reads: { maxPages: 3, maxThreads: 1 } } });
     const rep = await r.run();
-    expect(rep.pagesRead).toEqual(['invitations', 'notifications', 'messaging', `thread:${linkedin.PLANTED_THREADS.gray}`, `thread:${linkedin.PLANTED_THREADS.jules}`]);
-    expect(rep.threadsOpened).toHaveLength(2);
+    expect(rep.pagesRead.slice(0, 3)).toEqual(['invitations', 'notifications', 'messaging']);
+    // The cap of 1 gives one read: Indigo's conversation (the most recent row that offers one). Lane's waits.
+    expect(rep.pagesRead).toHaveLength(4);
+    expect(rep.pagesRead[3]).toMatch(/^thread-search:dm-list:[0-9a-f]+$/);
+    expect(rep.pagesRead.some((p) => p.startsWith('thread:'))).toBe(false);
+    expect(r.log().filter((e) => e.kind === 'reader').some((e) => e.prompt!.includes('/messaging/thread/'))).toBe(false);
+    expect(r.log().filter((e) => e.kind === 'pace-thread')).toEqual([]);
+    expect(rep.threadsOpened).toHaveLength(1);
+    expect(rep.threadsRead).toBe(1);
+    expect(rep.threadsWaiting).toBe(1);
     expect(rep.items.new).toBe(10);
-    expect(rep.callsByStep).toEqual({ reader: 5, extractor: 8, ruler: 7 });
+    expect(rep.callsByStep).toEqual({ reader: 4, extractor: 8, ruler: 7, summarizer: 1, drafter: 0 });
     expect(rep.holds).toBe(3);
+  });
+
+  // E5 (second look of 12/4), the edge's own guard, whatever a pack offers: with `reads.maxThreads` above 0 the old
+  // path used to open any page paced as a thread and hand its TEXT to a parser that guessed the sender.
+  describe('GUARD (E5): a page paced as a thread (the page at a thread address) is never read, with thread reading on', () => {
+    const OLD: PageSpec = { id: `thread:${linkedin.PLANTED_THREADS.gray}`, url: linkedin.URLS.thread(linkedin.PLANTED_THREADS.gray), pace: 'thread', wantLinks: false };
+    const never = (rig: Rig, rep: { pagesRead: string[]; threadsOpened: string[] }) => {
+      expect(rep.pagesRead.some((p) => p.startsWith('thread:'))).toBe(false);
+      expect(rep.threadsOpened.some((p) => p.startsWith('thread:'))).toBe(false);
+      expect(rig.log().filter((e) => e.kind === 'reader').some((e) => e.prompt!.includes('/messaging/thread/'))).toBe(false);
+      expect(rig.log().filter((e) => e.kind === 'pace-thread')).toEqual([]);
+    };
+    it('not when a list page offers it to follow (as the messaging list did for a linked unread row)', async () => {
+      const offering: ChannelPack = { ...linkedinPack, parse: (page, read, now, ref) => { const p = linkedinPack.parse(page, read, now, ref); return page.id === 'messaging' ? { ...p, follow: [OLD, ...p.follow] } : p; } };
+      r = await rig({ config: { reads: { maxPages: 3, maxThreads: 4 } } });
+      const rep = await r.run(offering);
+      expect(rep.status).toBe('ok');
+      never(r, rep);
+      // The thread searches the list offered are still read, under the cap: nothing else changed.
+      expect(rep.pagesRead.filter((p) => p.startsWith('thread-search:'))).toHaveLength(2);
+      // And Gray's item is its list row (the preview), not the thread page's text.
+      expect(JSON.stringify(r.api.requests)).not.toContain('Gray Stub  10:02 AM');
+    });
+    it('not when a pack names it as a start page', async () => {
+      const starting: ChannelPack = { ...linkedinPack, startPages: () => [OLD, ...linkedinPack.startPages()] };
+      r = await rig({ config: { reads: { maxPages: 4, maxThreads: 4 } } });
+      const rep = await r.run(starting);
+      never(r, rep);
+      expect(rep.pagesRead.slice(0, 3)).toEqual(['invitations', 'notifications', 'messaging']);
+    });
   });
 
   it('a second sweep over the same pages changes nothing and calls no extractor or ruler', async () => {
@@ -83,7 +123,7 @@ describe('a full sweep over the development planted set', () => {
     const before = r.log().length;
     const rep = await r.run();
     expect(rep.items).toEqual({ new: 0, changed: 0, unchanged: 10, dropped: 0 });
-    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0 });
+    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
     expect(r.log().slice(before).every((e) => e.kind === 'reader' || e.kind.startsWith('pace'))).toBe(true);
   });
 
@@ -152,7 +192,7 @@ describe('a full sweep over the development planted set', () => {
     const rep = await r.run();
     expect(rep.parseAmbiguous).toEqual([]);
     expect(rep.items).toEqual({ new: 0, changed: 0, unchanged: 10, dropped: 0 });
-    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0 });
+    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
     expect(r.api.requests.slice(before).filter((q) => q.path === '/v1/items' || q.path === '/v1/rulings')).toEqual([]);
     // The unread field keeps the value the item was ruled with (a read-only change is not an observation).
     const store = new Store(join(r.config.dataDir, 'store.sqlite'), await storeKey(r.secrets));
@@ -175,7 +215,7 @@ describe('a full sweep over the development planted set', () => {
     const rep = await r.run();
     expect(rep.parseAmbiguous).toEqual([]);
     expect(rep.items).toEqual({ new: 0, changed: 1, unchanged: 9, dropped: 0 });
-    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 1, ruler: 1 });
+    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 1, ruler: 1, summarizer: 0, drafter: 0 });
     expect(rep.rulings).toBe(1);
     const posted = r.api.requests.slice(before).filter((q) => q.path === '/v1/items');
     expect(posted).toHaveLength(1);
@@ -230,7 +270,7 @@ describe('a full sweep over the development planted set', () => {
       const { sweep } = await import('../src/sweep.ts');
       const { linkedinPack } = await import('@bantuo/packs');
       writeFileSync(join(r!.dir, 'scenario.json'), JSON.stringify(r!.scenario));
-      return sweep({ config: r!.config, secrets: r!.secrets, pack: linkedinPack, now: () => new Date(Date.now() + 2 * 86400e3) });
+      return sweep({ config: r!.config, secrets: r!.secrets, pack: linkedinPack, now: () => new Date(Date.now() + 2 * 86400e3) , backupExclude: () => ({ status: 'excluded' }) });
     })();
     expect(later.purged).toBe(10);
   });

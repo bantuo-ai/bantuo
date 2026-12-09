@@ -43,12 +43,23 @@ export const TUPLE: Tuple = {
 export const TUPLE_HASH = tupleHash(TUPLE);
 export const RULING = rulingId(ITEM, 1, CONTENT_1, TUPLE_HASH);
 
+/**
+ * The seat's scopes as this story was first written (T1) and as the chain vectors and the
+ * hashes pinned on main have them. Since 12/4 (V11) a seat's event folds only when the seat
+ * holds the scope for it, so the story a test FOLDS gives the seat `holds:write` as well (it
+ * raises a hold); a real ledger always wrote the scopes a seat really had. `asPinned` puts
+ * the first scopes back: hashing does not fold, so the vectors and the pinned heads stand.
+ */
+export const PINNED_SEAT_SCOPES = ['items:write', 'rulings:write'];
+export const asPinned = (recs: EventRecord[]): EventRecord[] =>
+  recs.map((r) => (r.type === 'seat.created' ? { ...r, payload: { ...r.payload, scopes: [...PINNED_SEAT_SCOPES] } } : r));
+
 export function story(): EventRecord[] {
   return [
     {
       person_id: PERSON, type: 'seat.created', actor_kind: 'plane', actor_id: 'plane:exchange',
       at: '2026-12-01T09:00:00.000001Z', idempotency_key: idem.seatCreated('jti-0001'),
-      payload: { seatId: SEAT, scopes: ['items:write', 'rulings:write'], expiresAt: '2027-03-01T09:00:00Z' },
+      payload: { seatId: SEAT, scopes: ['items:write', 'rulings:write', 'holds:write'], expiresAt: '2027-03-01T09:00:00Z' },
       content_hash: null,
     },
     {

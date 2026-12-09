@@ -1,7 +1,7 @@
 {
   "name": "@bantuo/edge",
   "version": "0.1.0",
-  "description": "Bantuo's edge: the Claude Code plugin that reads your inboxes on your machine, extracts and rules each item in its own locked-down claude -p process, and posts only digests, fields, capped spans, a 280-character excerpt per item that is not held, rulings and holds. Message bodies never leave the machine.",
+  "description": "Bantuo's edge: the Claude Code plugin that reads your inboxes on your machine, extracts and rules each item in its own locked-down claude -p process, and posts only digests, fields, capped spans, a 280-character excerpt per item that is not held, rulings and holds; and, only with drafting turned on (off by default), a draft reply, a context note and capped quotes of its sources. Message bodies never leave the machine.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": { "node": ">=22.12.0" },
@@ -9,7 +9,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist", ".claude-plugin", "commands", "README.md"],
+  "files": ["dist", ".claude-plugin", "commands", "hooks", "README.md"],
   "scripts": {
     "deps": "npm run build --prefix ../core && npm run build --prefix ../packs",
     "precheck": "npm run deps",

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { ChannelPack } from '@bantuo/packs';
 import { PERMIT_SERVER, PERMIT_TOOL } from './permit-mcp.ts';
 import { RULER_TOOLS, RULES_SERVER } from './rule.ts';
+import { REPLAY_FLAG } from './rules-mcp.ts';
 import type { StepExpectation } from './startup-check.ts';
 
 /**
@@ -25,8 +26,14 @@ import type { StepExpectation } from './startup-check.ts';
  * built-in plugins must match exactly, or the step is refused.
  */
 
+/**
+ * `--no-session-persistence` (security review of T4 P2, 12/3, H1): without it every step
+ * saved its whole transcript (page text, message rows, the extractor's input) in plaintext
+ * under the agent CLI's per-project session folder in the home directory, outside the sealed
+ * local store. No step is ever resumed.
+ */
 const common = (model: string, isolation: '--safe-mode' | '--restricted') =>
-  ['-p', isolation, '--strict-mcp-config', '--model', model, '--output-format', 'stream-json', '--verbose'];
+  ['-p', isolation, '--no-session-persistence', '--strict-mcp-config', '--model', model, '--output-format', 'stream-json', '--verbose'];
 
 export interface StepPlan {
   readonly args: string[];
@@ -75,6 +82,23 @@ export function extractorStep(model: string): StepPlan {
   };
 }
 
+/**
+ * The thread summarizer (T4 P2.5): the extractor's command line exactly, with its own model.
+ * No tools, no MCP servers, every customization off; its startup check requires both lists empty.
+ */
+export function summarizerStep(model: string): StepPlan {
+  return extractorStep(model);
+}
+
+/**
+ * The drafter (T4 P3b): the extractor's command line exactly, with its own model. No tools, no
+ * MCP servers, every customization off, no saved session; its startup check requires both
+ * lists empty. It is given one conversation (or one comment) as data and answers in text.
+ */
+export function drafterStep(model: string): StepPlan {
+  return extractorStep(model);
+}
+
 /** The ruler: only the edge's read-only rules server. */
 export function rulerStep(model: string, rulesMcpConfig: string): StepPlan {
   return {
@@ -86,6 +110,13 @@ export function rulerStep(model: string, rulesMcpConfig: string): StepPlan {
 export interface McpConfigs {
   readonly empty: string;
   readonly rules: string;
+  /**
+   * The baseline replay's ruler (T4 P5 piece I, review of 12/3, L5): the same rules server,
+   * started with `--replay`, so party history and precedents are frozen at empty whatever the
+   * live tools serve (see `rules-mcp.ts`). The server's name, and so the ruler's tools and its
+   * startup check, are the live ruler's exactly.
+   */
+  readonly rulesReplay: string;
   /** The reader's permission server, relaying to `permitSocket`. */
   readonly permit: string;
   readonly permitSocket: string;
@@ -98,10 +129,12 @@ export function writeMcpConfigs(dir: string): McpConfigs {
   const server = (name: string) => join(here, '..', `${name}${ext}`);
   const empty = join(dir, 'mcp-none.json');
   const rules = join(dir, 'mcp-rules.json');
+  const rulesReplay = join(dir, 'mcp-rules-replay.json');
   const permit = join(dir, 'mcp-permit.json');
   const permitSocket = join(dir, 'permit.sock');
   writeFileSync(empty, JSON.stringify({ mcpServers: {} }));
   writeFileSync(rules, JSON.stringify({ mcpServers: { [RULES_SERVER]: { type: 'stdio', command: process.execPath, args: [server('rules-mcp')] } } }));
+  writeFileSync(rulesReplay, JSON.stringify({ mcpServers: { [RULES_SERVER]: { type: 'stdio', command: process.execPath, args: [server('rules-mcp'), REPLAY_FLAG] } } }));
   writeFileSync(permit, JSON.stringify({ mcpServers: { [PERMIT_SERVER]: { type: 'stdio', command: process.execPath, args: [server('permit-mcp'), permitSocket] } } }));
-  return { empty, rules, permit, permitSocket };
+  return { empty, rules, rulesReplay, permit, permitSocket };
 }

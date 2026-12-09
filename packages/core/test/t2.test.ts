@@ -85,7 +85,9 @@ describe('the hold fold (P1.4)', () => {
 
   it('refuses a hold whose raisedBy is not the seat that wrote it', () => {
     const forged = { ...hold(), actor_id: OTHER_SEAT };
-    expect(() => foldAll(chain([...s.slice(0, HOLD_EV), forged]))).toThrow(/raised by/);
+    // 12/4 (V11): the other seat is one the log created, with the scope: what is wrong is only `raisedBy`.
+    const other = { ...s[0]!, idempotency_key: 'seat:jti-other', payload: { ...s[0]!.payload, seatId: OTHER_SEAT } };
+    expect(() => foldAll(chain([s[0]!, other, ...s.slice(1, HOLD_EV), forged]))).toThrow(/raised by/);
   });
 
   it('a hold does not change the item, its ruling or its verdict', () => {

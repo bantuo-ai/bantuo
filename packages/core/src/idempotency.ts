@@ -26,7 +26,15 @@ export const idem = {
   ruling: (item: ItemId, observation: number, contentHash: Hex256, tupleHash: Hex256) =>
     `ruling:${item}:${observation}:${contentHash}:${tupleHash}`,
   execution: (runId: string) => `exec:${runId}`,
-  outcome: (item: ItemId, kind: string) => `outcome:${item}:${kind}`,
+  /**
+   * T4 P5 (spec 3.2; replaces `outcome:<itemId>:<kind>`, which nothing ever wrote): one
+   * outcome of a name per ruling per basis. A ruling can then hold `replied` by `list` and
+   * later `replied` by `thread`; and `no-reply`, then a late `replied`. A repeat writes nothing.
+   */
+  outcome: (ruling: string, outcome: string, basis: string) => `outcome:${ruling}:${outcome}:${basis}`,
+  /** T4 P5, piece I: one baseline replay report per run id (a uuid the edge made). A repeat writes nothing. */
+  replay: (runId: string) => `replay:${runId}`,
+  /** @deprecated Never written. A receipt carries no sequence number: `receiptIssued` keys `receipt.issued`. */
   receipt: (seat: SeatId, seq: number) => `receipt:${seat}:${seq}`,
   // Plane-written
   seatCreated: (jti: string) => `seat:${jti}`,
@@ -48,6 +56,22 @@ export const idem = {
   checkAnswered: (ruling: string) => `check:${ruling}`,
   checkReread: (ruling: string) => `reread:${ruling}`,
   missConfirmed: (ruling: string) => `miss:${ruling}`,
+  // T4 P5: the sampler. One draw per ruling; one open and one close per epoch.
+  checkDrawn: (ruling: string) => `draw:${ruling}`,
+  epochOpened: (epoch: number) => `epoch-open:${epoch}`,
+  epochClosed: (epoch: number) => `epoch-close:${epoch}`,
+  /** An epoch ends once: closed (its seed revealed) or abandoned (never revealed). */
+  epochAbandoned: (epoch: number) => `epoch-abandon:${epoch}`,
+  /** Vocabulary version 3 (12/5): the n-th time adaptation was switched (1 on, 2 off, 3 on). */
+  adaptSwitch: (n: number) => `adapt-switch:${n}`,
+  /**
+   * Vocabulary version 4 (12/5): the receipt that ends one seat request. `post` is the UUID
+   * the seat made for the request and sends again on a retry, so a retry writes nothing and
+   * gets the first receipt back. No sequence number is in the key.
+   */
+  receiptIssued: (seat: string, post: string) => `receipt:${seat}:${post}`,
+  /** Vocabulary version 4 (12/5): the n-th restore of the log, from 1. */
+  logRestored: (n: number) => `log-restored:${n}`,
 } as const;
 
 /**

@@ -9,6 +9,7 @@ export * from './pages.ts';
 export * from './parse.ts';
 export * from './reader-tools.ts';
 export * from './planted.ts';
+export * from './outcomes.ts';
 
 /** The LinkedIn pack: reads only, executes nothing. */
 export const linkedinPack: ChannelPack = {

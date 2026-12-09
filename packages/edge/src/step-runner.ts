@@ -35,7 +35,7 @@ import { checkInit, type InitNotes, type Refusal, type StepExpectation } from '.
  * never allowed means a tool ran without the check: the step is killed (PERMIT_MISSING).
  */
 
-export type StepName = 'reader' | 'extractor' | 'ruler';
+export type StepName = 'reader' | 'extractor' | 'ruler' | 'summarizer' | 'drafter';
 
 export interface ToolUse { readonly id: string; readonly name: string; readonly input: unknown }
 export interface ToolResult { readonly text: string; readonly isError: boolean }

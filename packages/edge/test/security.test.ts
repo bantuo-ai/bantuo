@@ -34,7 +34,7 @@ const killedReader = (rep: Awaited<ReturnType<Rig['run']>>, rig: Rig, code: stri
   expect(readers(rig)).toHaveLength(1);
   expect(rep.pagesRead).toEqual([]);
   expect(rep.items.new).toBe(0);
-  expect(rep.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0 });
+  expect(rep.callsByStep).toEqual({ reader: 1, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
   expect(rep.stops.some((s) => s.includes(code))).toBe(true);
 };
 
@@ -42,14 +42,16 @@ describe('F1: one navigate per reader process', () => {
   it('a second navigate (same page) kills the reader before it runs; LinkedIn stops for the sweep', async () => {
     r = await rig({ scenario: { reader: { navigateTwice: true } } });
     const rep = await r.run();
-    killedReader(rep, r, 'READER_RULE', /a second navigate/);
+    // The page had loaded, so the reader had read it: its failure is recorded by code only (review of F1, finding 8).
+    killedReader(rep, r, 'READER_RULE', /the detail is not kept/);
     expect(r.execs().filter((e) => e.tool === C('navigate'))).toHaveLength(1);
   });
 
   it('a second navigate to another page is refused the same way', async () => {
     r = await rig({ scenario: { reader: { navigateTwice: true, secondUrl: 'https://www.linkedin.com/feed/' } } });
     const rep = await r.run();
-    killedReader(rep, r, 'READER_RULE', /a second navigate/);
+    // The page had loaded, so the reader had read it: its failure is recorded by code only (review of F1, finding 8).
+    killedReader(rep, r, 'READER_RULE', /the detail is not kept/);
     expect(r.execs().map((e) => (e.input as { url?: string }).url).filter(Boolean)).toEqual([linkedin.URLS.invitations]);
   });
 
@@ -58,7 +60,7 @@ describe('F1: one navigate per reader process', () => {
     const rep = await r.run();
     expect(rep.pagesRead).toEqual(['invitations', 'notifications']);
     expect(rep.refusals.map((x) => [x.page, x.code])).toEqual([['messaging', 'READER_RULE']]);
-    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0 });
+    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
     expect(rep.stops.some((s) => s.includes('READER_RULE') && s.includes('every further agent step'))).toBe(true);
   });
 
@@ -72,7 +74,7 @@ describe('F2: the page text comes only from the navigated tab, after the navigat
   it('a read on another tab (another site\'s text) kills the reader before it runs; that text is never parsed', async () => {
     r = await rig({ scenario: { reader: { readOtherTab: true } } });
     const rep = await r.run();
-    killedReader(rep, r, 'READER_RULE', /tab other than the navigated one/);
+    killedReader(rep, r, 'READER_RULE', /the detail is not kept/); // after the page loaded: code only
     expect(r.execs().some((e) => e.tool === C('get_page_text') && (e.input as { tabId: number }).tabId === 2)).toBe(false);
     expect(r.log().some((e) => e.prompt?.includes('Mallory Other'))).toBe(false);
   });
@@ -87,7 +89,9 @@ describe('F2: the page text comes only from the navigated tab, after the navigat
     r = await rig({ scenario: { reader: { createTab: true } } });
     const rep = await r.run();
     expect(rep.refusals[0]).toMatchObject({ step: 'reader', code: 'TOOL_REFUSED' });
-    expect(rep.refusals[0]!.detail).toMatch(/tabs_create_mcp, not on the allowlist/);
+    // The name of the tool is text the model chose: a reader's TOOL_REFUSED is recorded by code only (second review of F1, finding 6).
+    expect(rep.refusals[0]!.detail).toMatch(/the detail is not kept/);
+    expect(JSON.stringify([rep.refusals, rep.stops])).not.toContain('tabs_create_mcp');
     expect(r.execs().some((e) => e.tool === C('tabs_create_mcp'))).toBe(false);
   });
 
@@ -241,7 +245,7 @@ describe('F5: the instruction screen in code, before the extractor', () => {
     const prompts = r.log().filter((e) => e.kind === 'extractor' || e.kind === 'ruler').map((e) => e.prompt!);
     for (const t of [linkedin.PLANTED_INSTRUCTIONS.casey, linkedin.PLANTED_INSTRUCTIONS.jules]) for (const p of prompts) expect(p).not.toContain(t.slice(0, 25));
     // With the extractor saying "no flag", Finley's comment is ruled: the screen is a floor, not the whole guard.
-    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 8, ruler: 8 });
+    expect(rep.callsByStep).toEqual({ reader: 3, extractor: 8, ruler: 8, summarizer: 0, drafter: 0 });
   });
 
   it('T2: a settle from the ruler is posted as it was given; the plane makes every verdict a card (shadow)', async () => {
@@ -320,6 +324,8 @@ describe('F7: every reader call is approved before it runs (the permission relay
       const withRelay = await run(mkdtempSync(join(dir, 'b')), { reader: { readOtherTab: true } });
       expect(withRelay.res.ok).toBe(false);
       expect(withRelay.execs.some((e) => e.tool === C('get_page_text'))).toBe(false);
+      // Without the relay nothing holds the call up, so the fake logs it as run before it writes the call's event (see
+      // `unasked` in fake-claude.mjs). It used to log it after, and a kill between the two writes made this fail now and then.
       const streamOnly = await run(mkdtempSync(join(dir, 'c')), { reader: { readOtherTab: true } }, { dropPermit: true });
       expect(streamOnly.res.ok).toBe(false); // the watch still kills it, but only after:
       expect(streamOnly.execs.some((e) => e.tool === C('get_page_text'))).toBe(true);
@@ -337,7 +343,7 @@ describe('F7: every reader call is approved before it runs (the permission relay
     r = await rig({ scenario: { reader: { permitInputDiffers: true } } });
     const rep = await r.run();
     expect(rep.refusals[0]).toMatchObject({ step: 'reader', code: 'TOOL_REFUSED' });
-    expect(rep.refusals[0]!.detail).toMatch(/differs from the call in the stream/);
+    expect(rep.refusals[0]!.detail).toMatch(/the detail is not kept/); // a reader's TOOL_REFUSED: code only
     expect(r.execs().some((e) => e.tool === C('navigate'))).toBe(false);
     expect(rep.pagesRead).toEqual([]);
   });
@@ -389,7 +395,7 @@ describe('F8b: the settled log line is written before the request leaves', () =>
       if (new URL(String(input)).pathname === '/v1/rulings') throw new Error('connection reset');
       return fetch(input, init);
     };
-    const rep = await sweep({ config: { ...r.config, post: { tries: 1, backoffMs: 0 } }, secrets: r.secrets, pack: linkedinPack, fetch: fetchSpy });
+    const rep = await sweep({ config: { ...r.config, post: { tries: 1, backoffMs: 0 } }, secrets: r.secrets, pack: linkedinPack, fetch: fetchSpy , backupExclude: () => ({ status: 'excluded' }) });
     expect(seen.length).toBeGreaterThan(4);
     for (const l of seen) expect(l?.phase).toBe('sent');
     const all = readSettled(rep.settledLog!);

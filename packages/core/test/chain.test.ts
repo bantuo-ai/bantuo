@@ -4,7 +4,10 @@ import { canonicalize } from '../src/canonical.ts';
 import { genesisHash, link, verifyChain } from '../src/chain.ts';
 import { chainedFields, type ChainedEvent } from '../src/record.ts';
 import type { Hex256 } from '../src/hash.ts';
-import { PERSON, t3Story as story } from './fixtures.ts';
+import { asPinned, PERSON, t3Story } from './fixtures.ts';
+
+// The seat's scopes as the vectors were made (see `asPinned`).
+const story = () => asPinned(t3Story());
 
 interface Vectors {
   personId: string;
@@ -47,7 +50,7 @@ describe('chain test vectors (another implementation must reproduce these)', () 
 
   it('the vectors verify as a chain, ending at the recorded head', () => {
     const r = verifyChain(vectors.personId, vectors.events);
-    expect(r).toEqual({ ok: true, count: vectors.events.length, head: vectors.head });
+    expect(r).toEqual({ ok: true, count: vectors.events.length, head: vectors.head, backSteps: 0, largestBackStepMicros: 0 });
   });
 });
 
@@ -108,6 +111,6 @@ describe('verifyChain finds the first broken seq', () => {
   });
 
   it('an empty chain verifies with the genesis as head', () => {
-    expect(verifyChain(PERSON, [])).toEqual({ ok: true, count: 0, head: genesisHash(PERSON) });
+    expect(verifyChain(PERSON, [])).toEqual({ ok: true, count: 0, head: genesisHash(PERSON), backSteps: 0, largestBackStepMicros: 0 });
   });
 });

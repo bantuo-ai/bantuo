@@ -1,24 +1,33 @@
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CAPS, deepLinkHostsOf, ItemDigest, manifestHash, type Hold, type Ruling } from '@bantuo/core';
-import { keyedRef, type BrowserPin, type ChannelPack, type LayoutDrift, type MarkedRead, type PageRead, type PageSpec, type RawItem, type ReaderToolRoles } from '@bantuo/packs';
-import { PlaneClient } from './api.ts';
-import { Capture, deleteExpiredCaptures, type BackupExcluder } from './captures.ts';
+import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, Ruling, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
+import { keyedRef, type BrowserPin, type ChannelPack, type InvitationListRead, type LayoutDrift, type MarkedRead, type OutcomeRow, type PageRead, type PageSpec, type ParseResult, type RawItem, type ReaderToolRoles, type ThreadRefusalCode } from '@bantuo/packs';
+import { PlaneClient, planTakesKeyed, replyCode, type Reply } from './api.ts';
+import { baselineStep, type BaselineReport } from './baseline.ts';
+import { acquireSweepLock, LOCK_LOST_MESSAGE, lockedMessage, type SweepLock } from './lock.ts';
+import { Capture, deleteExpiredCaptures, mkdirPrivate, type BackupExcluder } from './captures.ts';
 import { codeChecks } from './checks.ts';
 import { pace, runCommand } from './commands.ts';
-import type { EdgeConfig } from './config.ts';
+import { configNotes, outcomeNotes, type EdgeConfig } from './config.ts';
 import { refKey } from './crypto.ts';
+import {
+  commentDraftInput, draftFromAnswer, drafterPrompt, DRAFTER_PROMPT_HASH, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, newestOf, onSkipList, parseDrafterAnswer,
+  rulingWantsDraft, screenDraftInput, threadDraftInput, threadFitsWhole, type DrafterInput, type DrafterOut, type FactCorpus, type SkipList,
+} from './draft.ts';
 import { checkedSpans, extractorPrompt, holdOf, parseExtract, type ExtractRecord } from './extract.ts';
 import { cutExcerpt, partyDigest } from './excerpt.ts';
+import { emptyOutcomeReport, outcomePlan, outcomeReadBackedOff, outcomeStep, patternFieldsAllowed, postOutcomes, replyOwedCap, watchAcknowledged, type ItemMeta, type OutcomeCtx, type OutcomePlan, type OutcomeReport } from './outcome.ts';
 import { kindDecisionTypes, nullRuling, parseRulingResult, rulerPrompt, validateRuling, type RulerInvalidCode, type RulerNormalization } from './rule.ts';
-import { screenBody } from './screen.ts';
+import { screenIncoming, screenMessageHits } from './screen.ts';
 import { SECRET, storeKey, type SecretStore } from './secrets.ts';
-import { SettledLog } from './settled-log.ts';
-import { CONDUCT_FAILURES, runStep, type StepName, type StepResult, type ToolResult, type ToolUse, type WatchVerdict } from './step-runner.ts';
-import { extractorStep, readerStep, rulerStep, writeMcpConfigs, type StepPlan } from './steps.ts';
-import { itemKey, Store, type StoredItem } from './store.ts';
+import { prepareSettled, SettledLog } from './settled-log.ts';
+import { CONDUCT_FAILURES, runStep, type StepFailure, type StepName, type StepResult, type ToolResult, type ToolUse, type WatchVerdict } from './step-runner.ts';
+import { drafterStep, extractorStep, readerStep, rulerStep, summarizerStep, writeMcpConfigs, type StepPlan } from './steps.ts';
+import { DRAFT_WAIT_SWEEPS, itemKey, sameLocalDay, Store, THREAD_BACKOFF_MS, THREAD_MAX_ATTEMPTS, type RulingRecord, type StoredItem, type StoredThread, type UpsertStatus } from './store.ts';
+import { parseSummary, summarizerPrompt, summaryInput } from './thread-summary.ts';
+import { EDGE_GUARD_NO_ANSWER, newItemNonce, openWitness, retiredDataFolder, unkeyedWritesNotice, WITNESS_OFF_NOTICE, WITNESS_REQUIRED, WITNESS_REQUIRED_LINE, WITNESS_RETIRED_LINE, type WitnessBlock, type WitnessSession } from './witness.ts';
 
 /**
  * One sweep (design, "The sweep at the edge"; roadmap P3). The orchestrator is plain code:
@@ -51,6 +60,110 @@ import { itemKey, Store, type StoredItem } from './store.ts';
  *   9 post        items, holds, rulings, with retries; kept for the next sweep on failure.
  *  12 log         every body that left the machine, in the settled log.
  *
+ * Threads (T4 P2), between the row screen and the extractor, only with `reads.maxThreads`
+ * above 0:
+ *   which        the conversation of a DM row that is new or changed in this sweep and where
+ *                the other person spoke last, most recent first, up to the cap; the rest wait
+ *                for the next sweep (kept in the store) and the report counts them. A row the
+ *                screen already held is not opened. An unchanged row is never opened again.
+ *   how          by address (the messaging search for the row's sender; the pack's
+ *                thread-search page): one reader process, one navigate, the LIST pacing command
+ *                (a full page load). The wall check on such a page reads only the address
+ *                the tab ended on and the frame's title, and the title only when it IS a
+ *                known wall title (the sender's name is among the page's first lines, and may
+ *                be in its title). The pack checks the pane against the row: its sender, its
+ *                preview, who spoke (by profile link; the person's own profile from
+ *                `self.profileSlug`, which the config requires); a mismatch, a group or an
+ *                ambiguous pane yields nothing and is counted by code. A first bind of a
+ *                conversation to a row needs a preview long enough to tell it by.
+ *   failures     thread pages are read after every list page. A reader that fails on a THREAD
+ *                page, or is killed there for a call made AFTER its page loaded (READER_RULE,
+ *                TOOL_REFUSED: the page's text, which the other person wrote, could have
+ *                caused it), costs that thread's read and nothing else: the next due thread
+ *                is tried, and after `THREAD_PAGE_FAILURES_MAX` such failures in one sweep no
+ *                further thread is opened. The items already read are extracted and ruled as
+ *                usual. Everything else stops every agent step, as on a list page: a startup
+ *                refusal, a browser-pin break, a missing permission relay, and any kill
+ *                before the navigate's result arrived (no page text had been seen). A wall
+ *                still stops LinkedIn. A thread page that is not the messaging page at all
+ *                (no "Messaging" heading in its structure) is taken as a possible wall: no
+ *                stop file, no further thread this sweep, and the next list page decides.
+ *                A thread whose read failed twice is backed off: skipped for 24 hours from
+ *                its last failure, then one attempt per 24 hours. Only a stored read resets
+ *                the count; a changed row does not (`threadsBackedOff`).
+ *   store        merged into the local thread store, read once: only messages after the
+ *                newest one held are added, and at most 200 messages are kept per thread. A
+ *                read whose thread id or participant profile is not the one held for the item
+ *                is refused whole (`thread_other_conversation`). Sealed; never posted.
+ *   screen       the instruction screen on every message read, on the messages joined (all
+ *                of them, and each speaker's alone), and on the stored thread as the
+ *                summarizer would be given it; a hit holds the item as a hit on its row does
+ *                (the hold's span is from the ROW's body, never the thread's) and no summary
+ *                is made. The messages that hit are remembered (by keyed hash): a later read
+ *                raises a new hold only when a message that has not hit before now hits.
+ *   summary      after the rulings: one locked-down process with no tools per thread whose
+ *                messages were added to; counted in the budget; with the budget spent it
+ *                waits. Kept in the store only. Not run with `reads.maxThreads` 0.
+ * With drafting off (the default) nothing of a thread leaves the machine: no request carries
+ * a message or a summary.
+ *
+ * Drafts (T4 P3b), only with `draft.enabled`. A draft, its marks and the note are stored by
+ * the plane only from a ruling's FIRST post, and the plane cannot hide a draft that arrives
+ * before a hold on the same item. So, in one sweep:
+ *   holds first  every hold is posted BEFORE any ruling (`postHolds`, then the ruler).
+ *   which        a ruled `dm` or `comment` whose ruling is not `null` and whose would-be
+ *                action is `reply`. Never: a held item (posted or held on this machine only),
+ *                a thread the screen hit, a party on the skip list (checked before a ruling
+ *                is held back, before a draft is made and again before one is posted), a
+ *                spent budget.
+ *   dm           from the stored thread, and only when it was stored for the row as it is now
+ *                (`readFor` is the item's content hash), is bound to a profile and ends on the
+ *                other person's message. While its read is still waiting (over the cap, a
+ *                failed read, backed off) the RULING'S POST IS HELD BACK, for at most
+ *                `DRAFT_WAIT_SWEEPS` sweeps per item (only a stored read starts the count
+ *                over); then the ruling is posted without a draft (`givenUp`). With
+ *                `reads.maxThreads` 0 a dm is never delayed and never drafted.
+ *   comment      from the item's own body; no thread.
+ *   order        rule, then for each candidate: its thread's summary if messages were added,
+ *                the drafter (its own locked-down process, no tools), the fact check in code;
+ *                then the rulings are posted, each with its draft, marks and note.
+ *   what leaves  the draft (at most 2,000 characters), the note (600), and the marks' quoted
+ *                sources (280 each, `MARK_SOURCE_BUDGET` in all per ruling and per item per
+ *                24 hours) with whose words each is. Nothing else of a thread.
+ *   stale        a draft is tied to the newest message of the thread it was written from; one
+ *                kept for a later post is dropped if the stored thread has a newer message by
+ *                then (`draftsStale`), and the ruling goes without it.
+ *   refused      when the plane refuses a ruling's draft parts (one ruling, or the whole post
+ *                with a draft check code or a path inside `draft`, `draftMarks` or
+ *                `contextNote`), the parts are taken off the ruling(s), the code is recorded
+ *                (`draftsRefusedByPlane`) and the bare ruling is posted in the same sweep. A
+ *                ruling is never lost, and never blocks the others, for its draft.
+ *
+ * Outcomes (T4 P5), only with `outcomes.enabled` (see `outcome.ts`), for rulings the plane
+ * acknowledged in an EARLIER sweep, in two parts (changed 12/3 after review):
+ *   plan         after the list pages are stored, before any thread is opened: no page read. It
+ *                fixes the watch list for the sweep, records what the messaging list shows, and
+ *                says how many outcome thread reads are due; when any is, and `reads.maxThreads`
+ *                is 2 or more, reply-owed reads leave one thread slot for them.
+ *   step         AFTER extraction, ruling and drafting, just BEFORE the rulings post: the
+ *                connections page and the outcome thread reads (so they cannot take the budget or
+ *                the agent steps from new items), then `POST /v1/outcomes`: a name, a basis, a
+ *                whole-second time, and for a reply to a drafted ruling a class and a distance.
+ *                Then the holds an outcome read raised are posted, still before any ruling.
+ *                A reader killed on the connections page for a call made after it loaded costs
+ *                that read only, as on a thread page.
+ * No model step is in that path. With it off (the default) nothing of it runs: no plan, no
+ * step, no post, no extra read, nothing in the outcome tables.
+ *
+ * The baseline replay (T4 P5 piece I), only with `baseline.enabled` (see `baseline.ts`): the
+ * LAST thing a sweep does, after its rulings post and its thread summaries, at most once in 7
+ * days, and only when the sweep's own work did not run short, the budget holds a whole run
+ * and the ledger's preflight says it will take one. It reads no page; it extracts and rules
+ * stored, already-resolved `dm` turns twice and posts counts. Its steps run through this
+ * sweep's own step runner in its code-only mode (a failure is recorded by its code, never its
+ * detail) and its ruler's rules server is frozen at empty. With it off (the default) nothing
+ * of it runs: no step, no post, no state file.
+ *
  * Any startup refusal stops every agent step for the rest of the sweep: a process that
  * starts with more than its allowlist means the machine is not as expected.
  */
@@ -66,9 +179,44 @@ export interface SweepDeps {
    * Per run only: never from the config, never by default. See `captures.ts`.
    */
   readonly capture?: boolean;
-  /** How the captures folder is excluded from backups (default: `tmutil addexclusion` on macOS). Tests pass a fake. */
+  /** How the captures folder and the settled folder are excluded from backups (default: `tmutil addexclusion` on macOS). Tests pass a fake. */
   readonly backupExclude?: BackupExcluder;
+  /** A monotonic clock in milliseconds, for the baseline replay's wall-clock cap (default: `performance.now`). Tests pass a fake. */
+  readonly monotonicMs?: () => number;
+  /**
+   * What makes the drafter's answer safe to post (default: `draftFromAnswer`). Tests pass a fake, to show that the wire's
+   * own schema has the last word on whatever this returns (D11f).
+   */
+  readonly draftFromAnswer?: typeof draftFromAnswer;
 }
+
+/** Where a sweep's run record is written: `runs/` in the data folder, 0700, one file a sweep, 0600 (D9f). */
+export const RUNS_DIR_MODE = 0o700;
+export const RUNS_FILE_MODE = 0o600;
+/**
+ * The steps whose model has read text other people wrote, or text made from it, from its first turn: the extractor (an
+ * item's body), the summarizer (a conversation), the drafter (a conversation or a comment) and the ruler (the extractor's
+ * fields and spans, and what its tools return). A failure of one is recorded by its CODE only (second look 12/4, D9f;
+ * review of F1, finding 8): its detail can hold text the model chose (the name of a tool it tried to call).
+ *
+ * The reader is not here: before its page loads it has read only the edge's own prompt, and its detail then says what the
+ * edge refused (a wrong address, a wrong tab), which the person needs. Once its page HAS loaded it has read the page, and
+ * from then on its failure is recorded by code only too (`stepDetailKept`).
+ */
+export const MODEL_TEXT_STEPS: ReadonlySet<StepName> = new Set<StepName>(['extractor', 'summarizer', 'drafter', 'ruler']);
+/** The fixed words a refusal of one of those steps carries in place of the failure's detail. */
+export const MODEL_STEP_DETAIL = 'a step that read other people\'s text: the detail is not kept';
+/**
+ * Whether a failed step's detail may be written down: never for a step in `MODEL_TEXT_STEPS`; for the reader only while
+ * its page has not loaded, and never for `TOOL_REFUSED` (its detail is the name of the tool the model tried to call,
+ * which is text the model chose, whenever it chose it).
+ */
+export function stepDetailKept(step: StepName, pageLoaded: boolean, code?: string): boolean {
+  return !MODEL_TEXT_STEPS.has(step) && !(step === 'reader' && (pageLoaded || code === 'TOOL_REFUSED'));
+}
+
+/** The fixed words a refusal of a baseline replay's step carries in place of the failure's detail. */
+export const REPLAY_STEP_DETAIL = 'a step of the baseline replay: the detail is not kept';
 
 export interface StepRefusal { readonly step: StepName; readonly page?: string; readonly code: string; readonly detail: string }
 
@@ -76,13 +224,104 @@ export interface SweepReport {
   readonly sweepId: string;
   readonly startedAt: string;
   finishedAt: string;
-  status: 'ok' | 'refused' | 'stopped';
+  /** `locked` (E6): another sweep held the data folder's lock; this one read nothing. Its own status and exit code, apart from `refused` (a preflight refusal: the stop file, no pinned browser, not signed in). */
+  /** `lock-lost` (third round, C): this sweep's lock was removed or taken while it ran; it stopped at once (no further page read, no further post). */
+  status: 'ok' | 'refused' | 'stopped' | 'locked' | 'lock-lost';
+  /** E6 (second look of 12/4): set with status `locked`. The holder's pid, when it took the lock and when it last read a page, when its lock could be read. */
+  locked?: { code: 'SWEEP_LOCKED'; pid?: number; since?: string; lastPageAt?: string };
   mode: 'online' | 'offline';
   offlineReason?: string;
   readonly stops: string[];
   readonly refusals: StepRefusal[];
   readonly pagesRead: string[];
+  /**
+   * Pages a reader had LOADED when this sweep found its lock gone (left from the review of #11604): the read was discarded (it is
+   * not in `pagesRead`, nothing of it was parsed, stored or posted), but the page was loaded in the browser, so LinkedIn may have
+   * marked it read. By page id (never a name). The person is told in the run record and the summary.
+   */
+  readonly pagesLoadedThenDropped: string[];
+  /** Every conversation this sweep opened, by page id (never a name). Each is also a `local` line in the settled log. */
   readonly threadsOpened: string[];
+  /** T4 P2: conversations due a read that were not opened this sweep (over the cap, or reading stopped). They wait in the store. */
+  threadsWaiting: number;
+  /** Thread reads that passed every check and were merged into the local store. */
+  threadsRead: number;
+  /** Messages those reads added to the store (a later read adds only what is new). */
+  threadMessagesAdded: number;
+  /**
+   * Thread reads that yielded nothing, by code: the pack's (`thread_mismatch`, `thread_group`,
+   * `thread_row_mismatch`, `thread_ambiguous`, ...) and the store's `thread_other_conversation`
+   * (the read's thread id or participant profile is not the one held for the item).
+   */
+  readonly threadRefused: Partial<Record<ThreadRefusedCode, number>>;
+  /**
+   * Threads backed off (second review of #11362, N1): their read failed twice or more, so they
+   * are skipped for 24 hours from the last failure and then get one attempt per 24 hours. Only a
+   * read that is stored resets the count; a row that changes does not.
+   */
+  threadsBackedOff: number;
+  /** Thread pages whose reader failed or was killed this sweep (each is in `refusals`). At `THREAD_PAGE_FAILURES_MAX` thread reading ends. */
+  threadPageFailures: number;
+  /** Thread pages that were not the messaging page (no "Messaging" heading): a possible wall. No stop file; thread reading ended for the sweep (N6). */
+  threadPossibleWall: number;
+  /** Items held because the instruction screen hit a message of their thread (also counted in `screened`). */
+  threadScreened: number;
+  /** Summaries made (local only). */
+  threadSummaries: number;
+  /** Summaries not made because the budget was spent or agent steps had stopped: they wait, not failed. */
+  threadSummariesSkipped: number;
+  /** Summary answers that were not usable (twice): the thread has no summary until its messages change. */
+  threadSummaryInvalid: number;
+  /** T4 P3b: `draft.enabled` was on for this sweep. With it off every count below stays 0 and no drafter runs. */
+  draftsOn: boolean;
+  /** Drafts made this sweep (each rides in its ruling's first post). */
+  drafts: number;
+  /** Rulings this sweep posted with a draft. */
+  draftsPosted: number;
+  /** Context notes made (one may go without a draft: its draft was over the cap or empty). */
+  contextNotes: number;
+  /** T4 second look (D4f): notes that lost a sentence, or were dropped whole, because the sentence held a link, an address or a number no shown message has. A count, never text. */
+  contextNotesCut: number;
+  /** Marks on this sweep's drafts, and how many of them have no source. Counts only. */
+  draftMarks: number;
+  draftUnsourcedMarks: number;
+  /** DM rulings whose post was held back this sweep so that a draft can ride with it (the thread's read is still waiting). */
+  draftsHeldBack: number;
+  /** Rulings that asked for a reply and got no draft, by reason. Each was posted without one. */
+  readonly draftsSkipped: Record<DraftSkip, number>;
+  /** Marks whose source was not sent because the quote budget (per ruling, and per item per 24 hours) was used up: each stays, as a mark with no source. */
+  draftMarksOverBudget: number;
+  /** Times two neighbouring marks were made one to keep a draft to 40 marks (none is left out). */
+  draftMarksMerged: number;
+  /** Drafts kept from an earlier sweep and NOT posted, because their thread has a newer message than the one they answer (L1). Each ruling was posted without one. */
+  draftsStale: number;
+  /** Rulings whose draft parts the plane refused, by the plane's code (M2). The parts were taken off and the ruling posted again without them, in the same sweep. Codes only. */
+  readonly draftsRefusedByPlane: Record<string, number>;
+  /** Settled logs older than `retentionDays` deleted at the start of this sweep (M5). */
+  settledPurged: number;
+  /** Whether the settled folder was excluded from backups (macOS Time Machine); `failed` is a warning, not a stop. */
+  settledBackup?: 'excluded' | 'not-macos' | 'failed';
+  settledBackupError?: string;
+  /** `draft.skipFile` is set and could not be used: no draft was made this sweep (fail closed). Never the file's content. */
+  draftSkipListUnreadable: boolean;
+  /** T4 P5: `outcomes.enabled` was on for this sweep. With it off `outcomes` stays all zero and no outcome step runs. */
+  outcomesOn: boolean;
+  /** The outcome step's counts and codes (never a name, a text or a length). */
+  readonly outcomes: OutcomeReport;
+  /**
+   * A7, D4 (12/5). With `outcomes.enabled`: items of a kind that adapts (an invitation, a
+   * follower) posted this sweep WITHOUT a fact its pattern is made from. `invitesWithoutMutuals`:
+   * the page did not give the mutual-connections line, so the invitation has no pattern key
+   * and is in no window (it was not counted anywhere before). `withoutSender`: no sender key
+   * could be sent (the item was held, or its party key is not one). Counts only.
+   */
+  readonly patternFacts: { invitesWithoutMutuals: number; withoutSender: number };
+  /** T4 P5, piece I: what the baseline replay did this sweep. Present only with `baseline.enabled`. Counts and codes. */
+  baseline?: BaselineReport;
+  /** Notes on the config (e.g. drafting on with threads off). */
+  readonly notices: string[];
+  /** The drafter's prompt hash, when drafting was on. */
+  drafterPromptHash?: string;
   readonly items: { new: number; changed: number; unchanged: number; dropped: number };
   /** Page sections dropped because their shape was ambiguous (F4): no item came from them. */
   readonly parseAmbiguous: Array<{ page: string; section: string; code: 'parse_ambiguous'; reason: string }>;
@@ -115,6 +354,18 @@ export interface SweepReport {
   screened: number;
   extracted: number;
   holds: number;
+  /**
+   * Held items that stay held on this machine only (review of #11362, L7; second review, N7):
+   * the plane answered `stale` for the item (it holds newer content: no hold is posted against
+   * that) or refused the hold with a code other than `UNKNOWN_ITEM`. Never extracted further,
+   * never ruled, no summary; each is in `rejections`.
+   */
+  holdsLocal: number;
+  /**
+   * Holds the plane refused as `UNKNOWN_ITEM` (N7): the item id is forgotten and the item's
+   * digest is posted again by the next sweep, then its hold. Until then the item is held here.
+   */
+  holdsRequeued: number;
   rulings: number;
   /** Ruler answers that were not valid, by code (what failed, never the answer's text). */
   readonly rulerInvalid: Partial<Record<RulerInvalidCode, number>>;
@@ -140,11 +391,115 @@ export interface SweepReport {
   settledLog?: string;
   /** D7: one line a day for holds until the queue exists (T3). */
   holdSummary: string;
+  /**
+   * The edge as witness (F7 piece 3). Present only when the sweep witnessed: `witness.enabled` on and a ledger that
+   * issues receipts. The hello's receipt, how many requests were journaled and receipts held, items the ledger knew
+   * under another id, and what was put back after a restored ledger. Hashes, ids of this edge's own and counts.
+   */
+  witness?: WitnessBlock;
 }
 
-export const EXIT = { ok: 0, refused: 3, stopped: 2 } as const;
+/**
+ * Why a ruling that asked for a reply got no draft (T4 P3b):
+ *   - `held`: the item is held on this machine;
+ *   - `inputScreened`: the instruction screen hit what the drafter would have been given (its thread carries a
+ *     screen hit, or the input itself did). Nothing is held by this: the ruling is posted, without a draft;
+ *   - `list`: the party is on the skip list (also found so just before a kept draft's post), or the skip list could not be read (then every candidate);
+ *   - `budget`: the model budget is spent, or `draft.maxPerSweep` drafter runs were made;
+ *   - `noThread`: a `dm` with no usable thread and none waiting (threads off, a refused read, the row changed since the read, no summary for a long thread);
+ *   - `givenUp`: a `dm` whose thread was still waiting after `DRAFT_WAIT_SWEEPS` sweeps;
+ *   - `screened`: the instruction screen hit the draft or the note (both dropped);
+ *   - `overCap`: the draft was over 2,000 characters (dropped, never cut);
+ *   - `overMarks`: the draft had more than 40 marks that could not be merged (dropped: a mark is never left out);
+ *   - `failed`: the drafter failed or answered unusably twice, agent steps had stopped, or nothing was left of the draft.
+ */
+export type DraftSkip = 'held' | 'inputScreened' | 'list' | 'budget' | 'noThread' | 'givenUp' | 'screened' | 'overCap' | 'overMarks' | 'failed';
 
-function newSweepId(now: Date) {
+/** The draft parts of a ruling. */
+interface DraftParts { draft?: string; draftMarks?: DraftMark[]; contextNote?: ContextNote }
+
+/**
+ * Whether a stored ruling's draft, marks and note may be posted (the last check before the
+ * post, whatever the draft stage decided earlier): drafting is on, the ruling still asks for
+ * a reply, the item is `ruled` and carries no hold, and its thread carries no screen hit.
+ * Otherwise the ruling is posted without them.
+ */
+export function draftPartsAllowed(
+  draftsOn: boolean, it: Pick<StoredItem, 'kind' | 'state' | 'body' | 'extract' | 'ruling'>, thread: Pick<StoredThread, 'screenHit'> | null,
+): boolean {
+  return draftsOn && it.ruling !== null && it.state === 'ruled' && rulingWantsDraft(it.kind, it.ruling.ruling)
+    && holdOf(it.body, it.extract) === null && !(thread && thread.screenHit !== null);
+}
+
+/** The plane's codes that say a ruling was refused for its draft parts: core's own draft check codes, and the door's refusal for a held item. */
+export const DRAFT_REFUSAL_CODES: ReadonlySet<string> = new Set<string>([...DRAFT_CHECK_CODES, 'DRAFT_ON_HELD_ITEM']);
+
+/** Whether a ruling as posted carries any of the drafter's parts. */
+const hasDraftParts = (r: { draft?: unknown; draftMarks?: unknown; contextNote?: unknown }) => r.draft !== undefined || r.draftMarks !== undefined || r.contextNote !== undefined;
+
+/**
+ * Whether a refused rulings post was refused for draft parts (review of the edge drafter, M2),
+ * and for which rulings of the post (by index). Only a 400 counts: the plane's validator
+ * refuses a whole post that way, naming the first failure. It is taken as a draft refusal when
+ * its code is one of core's draft check codes, or its message names a path inside a ruling's
+ * `draft`, `draftMarks` or `contextNote`. The indexes are the rulings so named that do carry
+ * draft parts; when none is named, every ruling of the post that carries them. Null: not a
+ * draft refusal (or no ruling of the post has draft parts), and the post is handled as any
+ * other failed post. Reads a code and indexes from the answer, never text.
+ */
+export function draftRefusalOf(reply: { readonly status: number | null; readonly body: unknown }, rulings: ReadonlyArray<{ draft?: unknown; draftMarks?: unknown; contextNote?: unknown }>): { code: string; indexes: number[] } | null {
+  if (reply.status !== 400 || typeof reply.body !== 'object' || reply.body === null) return null;
+  const b = reply.body as { code?: unknown; message?: unknown };
+  const code = typeof b.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(b.code) ? b.code : '';
+  const message = typeof b.message === 'string' ? b.message.slice(0, 2000) : '';
+  const named = [...message.matchAll(/\brulings\.(\d{1,3})\.(?:draft|draftMarks|contextNote)(?![A-Za-z])/g)].map((m) => Number(m[1]));
+  if (!(DRAFT_CHECK_CODES as readonly string[]).includes(code) && named.length === 0) return null;
+  const withParts = rulings.map((r, i) => (hasDraftParts(r) ? i : -1)).filter((i) => i >= 0);
+  const hit = [...new Set(named)].filter((i) => withParts.includes(i));
+  const indexes = hit.length ? hit : withParts;
+  return indexes.length ? { code: code || 'BAD_REQUEST', indexes } : null;
+}
+
+/** A well-formed item id that names no item: for checking a ruling against the wire's schema before it is stored. */
+const NO_ITEM = '00000000-0000-4000-8000-000000000000';
+
+/** Why a thread read yielded nothing: the pack's codes, the store's, and (E1 of 12/4) `thread_day_changed`: the read ran across local midnight, so its day labels name no one day. */
+export type ThreadRefusedCode = ThreadRefusalCode | 'thread_other_conversation' | 'thread_day_changed';
+
+/**
+ * The CLI's exit codes for a sweep, by status. `locked` is 75 (sysexits' "temporary failure, try again": another sweep
+ * holds the data folder), apart from `refused` (3: this machine is not in a state to sweep and stays so until a person
+ * acts) so a runner can tell an overlap from a checkpoint stop.
+ */
+export const EXIT = { ok: 0, refused: 3, stopped: 2, locked: 75, 'lock-lost': 76 } as const;
+
+/** Thrown where a sweep finds its lock is no longer its own; caught by the sweep, which ends as `lock-lost`. Never leaves `sweep()`. */
+class LockLost extends Error { constructor() { super('SWEEP_LOCK_LOST'); } }
+
+/**
+ * Thrown where the ledger's answer means no further request may be sent (F7 piece 3): it requires witness fields this
+ * edge does not send, it does not hold the receipt this edge named, or it refused an item's nonce. Caught by the sweep,
+ * which ends as `refused` with the line. Nothing is sent again and nothing is worked around. Never leaves `sweep()`.
+ */
+class WitnessStop extends Error { readonly code: string | undefined; constructor(message: string, code?: string) { super(message); this.code = code; } }
+
+/** After this many failed thread pages in one sweep no further thread is opened (N1). */
+export const THREAD_PAGE_FAILURES_MAX = 2;
+
+/**
+ * Whether a reader failure on a THREAD page costs only that thread's read (second review of
+ * #11362, N9), or stops every agent step as on a list page. Only a kill for a call the reader
+ * made after its page had loaded can have been caused by the page's text (which the other
+ * person wrote): `READER_RULE` or `TOOL_REFUSED`, raised after the navigate's result arrived.
+ * A startup refusal, `BROWSER_PIN`, `PERMIT_MISSING` (the preventive check is not in force) and
+ * any kill before the navigate's result say the machine or the process is not as expected,
+ * whatever page was asked for.
+ */
+export function threadFailureIsContained(failure: StepFailure, navigated: boolean): boolean {
+  return !failure.startup && navigated && (failure.code === 'READER_RULE' || failure.code === 'TOOL_REFUSED');
+}
+
+export function newSweepId(now: Date) {
   return `${now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-${randomBytes(3).toString('hex')}`;
 }
 
@@ -240,6 +595,8 @@ export function readerWatch(page: PageSpec, roles: ReaderToolRoles, pin?: { pin:
       }
       return null;
     },
+    /** Whether the navigate's result has arrived without error: from then on the reader has seen the page. */
+    navigated: () => navDone,
   };
 }
 
@@ -300,27 +657,83 @@ Then answer "done". Never navigate twice, never open another page or tab, and ca
 `;
 }
 
+/**
+ * One sweep. It holds the data folder's lock from before its first write there to its end
+ * (second look of 12/4, E6; `lock.ts`): the CLI's `sweep`, `sweep --capture` and the baseline
+ * replay all run in here. A second sweep over the same folder reads nothing, posts nothing and
+ * changes nothing but its own run record: status `locked` (exit 75), `locked` with `SWEEP_LOCKED`.
+ * The holder says it is making progress at each page read (`lock.refresh`).
+ */
 export async function sweep(deps: SweepDeps): Promise<SweepReport> {
+  const lock = acquireSweepLock(deps.config.dataDir, (deps.now ?? (() => new Date()))());
+  try { return await sweepUnder(deps, lock); } finally { if (lock.ok) lock.release(); }
+}
+
+async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport> {
   const { config: cfg, pack } = deps;
   const now = deps.now ?? (() => new Date());
   const t0 = now();
   const sweepId = newSweepId(t0);
   const report: SweepReport = {
     sweepId, startedAt: t0.toISOString(), finishedAt: '', status: 'ok', mode: 'online', stops: [], refusals: [],
-    pagesRead: [], threadsOpened: [], items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], itemSkipped: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0,
-    rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0 }, budgetHit: false, claudeCodeVersions: [], newBuiltins: [], unknownVersions: [], allowedPlugins: [],
+    pagesRead: [], pagesLoadedThenDropped: [], threadsOpened: [], threadsWaiting: 0, threadsRead: 0, threadMessagesAdded: 0, threadRefused: {}, threadsBackedOff: 0, threadPageFailures: 0, threadPossibleWall: 0, threadScreened: 0, threadSummaries: 0, threadSummariesSkipped: 0, threadSummaryInvalid: 0,
+    draftsOn: cfg.draft.enabled, drafts: 0, draftsPosted: 0, contextNotes: 0, contextNotesCut: 0, draftMarks: 0, draftUnsourcedMarks: 0, draftsHeldBack: 0,
+    draftsSkipped: { held: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0 },
+    draftMarksOverBudget: 0, draftMarksMerged: 0, draftsStale: 0, draftsRefusedByPlane: {}, settledPurged: 0, draftSkipListUnreadable: false, outcomesOn: cfg.outcomes.enabled, outcomes: emptyOutcomeReport(), patternFacts: { invitesWithoutMutuals: 0, withoutSender: 0 }, notices: [],
+    items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], itemSkipped: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0, holdsLocal: 0, holdsRequeued: 0,
+    rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 }, budgetHit: false, claudeCodeVersions: [], newBuiltins: [], unknownVersions: [], allowedPlugins: [],
     purged: 0, rejections: [], holdSummary: '', mayMarkRead: [],
     ...(cfg.chromeDeviceId ? { chromeDeviceId: cfg.chromeDeviceId } : {}),
   };
-  mkdirSync(join(cfg.dataDir, 'runs'), { recursive: true });
+  // D9f: the run records are this machine's own notes on what failed. The folder is 0700 and each file 0600; a loose
+  // folder and loose files from before are tightened here. A file that cannot be tightened is left.
+  const runsDir = join(cfg.dataDir, 'runs');
+  mkdirPrivate(runsDir);
+  // E6: before anything else in the data folder. Another sweep is running over it: this one only writes its own run record.
+  if (!lock.ok) {
+    report.status = 'locked';
+    report.locked = { code: lock.code, ...(lock.holder ? { pid: lock.holder.pid, since: lock.holder.startedAt, lastPageAt: lock.holder.refreshedAt } : {}) };
+    report.stops.push(lockedMessage(lock, t0));
+    report.finishedAt = now().toISOString();
+    writeFileSync(join(runsDir, `${sweepId}.json`), `${JSON.stringify(report, null, 2)}\n`, { mode: RUNS_FILE_MODE });
+    return report;
+  }
+  const sweepLock = lock;
+  /**
+   * Third round, C: is the lock still this sweep's? Asked before each page read, each model step, each post and each
+   * store-writing stage, and again right after each reader or model step returns (it also writes the holder's beat). When it is not (`bantuo-edge unlock --force`, or another
+   * sweep took it), the sweep stops there: nothing further is read, posted or stored. What it had read and not yet
+   * stored or posted is left; the store's own states carry the next sweep on, as after a killed sweep.
+   */
+  const assertLock = () => { if (!sweepLock.refresh(now())) throw new LockLost(); };
+  if (lock.tookOver) report.notices.push(`a stale sweep lock was taken over (${lock.tookOver}): the sweep that made it did not end cleanly`);
+  for (const name of readdirSync(runsDir)) {
+    try { chmodSync(join(runsDir, name), RUNS_FILE_MODE); } catch { /* left as it is */ }
+  }
   // Diagnostic captures older than 48 hours go first, whatever happens next in this sweep.
   report.capturesDeleted.push(...deleteExpiredCaptures(cfg.dataDir, t0));
+  // M5: the settled logs hold what was posted in the clear (with drafting on: drafts, notes, quoted thread text). Before
+  // anything else: the folder is 0700 and its files 0600, logs older than the retention are deleted, and the folder is
+  // excluded from backups. A failed exclusion is a warning.
+  const prepared = prepareSettled(cfg.dataDir, new Date(t0.getTime() - cfg.retentionDays * 86400e3), deps.backupExclude);
+  report.settledPurged = prepared.purged;
+  report.settledBackup = prepared.backup.status;
+  if (prepared.backup.status === 'failed') report.settledBackupError = prepared.backup.detail;
   const capture = deps.capture === true ? new Capture(cfg.dataDir, sweepId, t0, deps.backupExclude) : null;
   if (capture) report.capture = { dir: capture.dir, pages: 0 };
+  /** F7 piece 3: this sweep's use of the journal; null unless `witness.enabled` is on and the ledger issues receipts. */
+  let witness: WitnessSession | null = null;
   const finish = (status?: SweepReport['status']) => {
     if (status) report.status = status;
+    if (witness) {
+      report.witness = witness.block();
+      // The copy guard's notices raised after the preflight (a 404 mid-run), once each.
+      for (const n of witness.notices) if (!report.notices.includes(n)) report.notices.push(n);
+    }
     report.finishedAt = now().toISOString();
-    writeFileSync(join(cfg.dataDir, 'runs', `${sweepId}.json`), `${JSON.stringify(report, null, 2)}\n`);
+    const file = join(runsDir, `${sweepId}.json`);
+    writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`, { mode: RUNS_FILE_MODE });
+    chmodSync(file, RUNS_FILE_MODE); // the umask may have changed what the write made
     return report;
   };
 
@@ -340,7 +753,11 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
   }
 
   const sKey = await storeKey(deps.secrets);
-  const store = new Store(join(cfg.dataDir, 'store.sqlite'), sKey);
+  const store = new Store(join(cfg.dataDir, 'store.sqlite'), sKey, t0);
+  // The keyed content hash: a build from before it was run on this store since this build keyed it (the README says
+  // never to). Each hash that build wrote into a keyed row put the row back to unkeyed (the store's own trigger).
+  const unkeyedWrites = store.takeUnkeyedWrites();
+  if (unkeyedWrites > 0) report.notices.push(unkeyedWritesNotice(unkeyedWrites));
   // Refs built from names are HMACs under a key derived from the store key (F6).
   const ref = keyedRef(refKey(sKey));
   const work = mkdtempSync(join(tmpdir(), 'bantuo-sweep-'));
@@ -352,6 +769,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
     const mHash = manifestHash(pack.manifest);
 
     let client: PlaneClient | null = null;
+    let planBody: unknown = null;
     const offline = (why: string) => { report.mode = 'offline'; report.offlineReason = why; return null; };
     const token = await deps.secrets.get(SECRET.seatToken);
     if (!token) client = offline('no seat token in the keychain');
@@ -364,6 +782,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         const code = plan.body && typeof plan.body === 'object' && 'code' in plan.body ? String((plan.body as { code: unknown }).code) : '';
         client = offline(plan.status === 401 || plan.status === 403 ? `seat refused (${code || plan.status})` : `plane unreachable (${plan.error})`);
       } else {
+        planBody = plan.body;
         writeFileSync(join(cfg.dataDir, 'plan.json'), JSON.stringify(plan.body));
         const reg = await c.post('/v1/packs', { manifest: pack.manifest });
         const got = reg.ok && reg.body && typeof reg.body === 'object' ? (reg.body as { manifestHash?: unknown }).manifestHash : undefined;
@@ -371,6 +790,35 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         else if (got !== mHash) client = offline('the plane registered the manifest under another hash');
         else client = c;
       }
+    }
+
+    // The keyed content hash (12/7): whether this ledger TAKES the word that a hash is keyed (`capabilities.contentKeyed`
+    // in its sweep plan). Request bodies are strict, so the word is sent only then: a ledger built before it would refuse
+    // the whole post for the unknown key. The hash itself is keyed either way: that is the only way this build hashes.
+    const takesKeyed = planTakesKeyed(planBody);
+
+    // ── The edge as witness (F7 piece 3): still preflight. Nothing is read and no model runs before this is settled. ──
+    // Only with `witness.enabled`; off, nothing here runs and `witness` stays null for the whole sweep.
+    // ONE THING is asked whatever the switch says: a data folder whose journal ends with the person's word that the install
+    // is retired does not sweep, witnessing or not (a retired install sends nothing more). A folder with no journal is
+    // asked only whether the file exists, and the sweep is the sweep it was.
+    if (retiredDataFolder(cfg.dataDir)) { report.stops.push(WITNESS_RETIRED_LINE); return finish('refused'); }
+    if (client && !cfg.witness.enabled) {
+      // Off, against a ledger that says it issues receipts: one line now, in place of finding out at the first post
+      // after the pages were read and the models ran. Nothing is sent for it and no request differs.
+      const caps = typeof planBody === 'object' && planBody !== null ? (planBody as { capabilities?: unknown }).capabilities : undefined;
+      if (typeof caps === 'object' && caps !== null && (caps as { witness?: unknown }).witness === true) report.notices.push(WITNESS_OFF_NOTICE);
+    }
+    if (client && cfg.witness.enabled) {
+      // The lock, before the first request of the preflight is journaled or sent.
+      assertLock();
+      const w = await openWitness({ enabled: true, dataDir: cfg.dataDir, plan: planBody, client, store, token: token!, now, startWithUnkeyedOwed: cfg.witness.startWithUnkeyedOwed, ...(cfg.witness.copyGuard ? { copyGuard: true } : {}) });
+      // The copy guard's notices (the plan does not offer it; a 404 at the opening check): in the run record.
+      if ((w.kind === 'on' || w.kind === 'offline' || w.kind === 'refused') && w.session) report.notices.push(...w.session.notices);
+      if (w.kind === 'inactive') report.notices.push(w.notice);
+      else if (w.kind === 'refused') { witness = w.session ?? null; report.stops.push(w.line); return finish('refused'); }
+      else if (w.kind === 'offline') { witness = w.session; client = offline(w.why); }
+      else if (w.kind === 'on') witness = w.session;
     }
 
     // ── Agent steps, under the budget ─────────────────────────────────────────────────
@@ -382,8 +830,17 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
     };
     const step = async (
       name: StepName, plan: StepPlan, prompt: string,
-      watch?: { use: (u: ToolUse) => WatchVerdict; result?: (id: string, r: ToolResult) => WatchVerdict }, page?: string,
+      watch?: { use: (u: ToolUse) => WatchVerdict; result?: (id: string, r: ToolResult) => WatchVerdict; navigated?: () => boolean }, page?: string,
+      /** The step reads a THREAD page (or, T4 P5, the connections page): says whether its page had loaded (see `threadFailureIsContained`). */
+      thread?: { navigated: () => boolean; what?: 'thread' | 'connections' },
+      /**
+       * The baseline replay's steps (T4 P5 piece I, review of 12/3, L4): a failure is recorded by its CODE only. A
+       * failure's detail can hold text the model chose (the name of a tool it tried to call), and a replay's prompt
+       * holds a stored message, so the detail never reaches the run record, the summary or a stop line.
+       */
+      codeOnly = false,
     ) => {
+      assertLock();
       report.modelCalls++;
       report.callsByStep[name]++;
       const r = await runStep({ bin: cfg.claudeBin, env: cfg.claudeEnv, passEnv: cfg.passEnv, allowPlugins: cfg.allowPlugins }, {
@@ -391,6 +848,15 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         ...(watch ? { watch: watch.use, ...(watch.result ? { watchResult: watch.result } : {}) } : {}),
         ...(plan.permit ? { permitSocket: mcp.permitSocket } : {}),
       });
+      // The lock again as soon as the step returns (follow-up to the reviews of #11524): a reader or model step can run
+      // for minutes, and a lock forced away meanwhile was noticed only at the NEXT check, after this step's result had
+      // been stored. Lost: the result is discarded here, before anything is recorded, stored or posted from it.
+      // One thing IS recorded: a reader whose page had loaded. The page was opened in the browser, so it may now be marked read
+      // on LinkedIn, and a run record that left it out would tell the person nothing was touched.
+      if (!sweepLock.refresh(now())) {
+        if (name === 'reader' && page !== undefined && watch?.navigated?.() === true) report.pagesLoadedThenDropped.push(page);
+        throw new LockLost();
+      }
       const v = r.claudeCodeVersion;
       if (v && !report.claudeCodeVersions.includes(v)) report.claudeCodeVersions.push(v);
       if (r.ok) {
@@ -402,12 +868,31 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
           if (!report.allowedPlugins.some((b) => b.name === a.name && b.source === a.source)) report.allowedPlugins.push({ name: a.name, source: a.source });
         }
       }
-      if (!r.ok) {
-        report.refusals.push({ step: name, code: r.failure.code, detail: r.failure.detail, ...(page ? { page } : {}) });
+      if (!r.ok && codeOnly) {
+        report.refusals.push({ step: name, code: r.failure.code, detail: REPLAY_STEP_DETAIL });
         if (r.failure.startup || CONDUCT_FAILURES.has(r.failure.code)) {
           agentsStopped = true;
+          report.stops.push(`${name} refused in the baseline replay (${r.failure.code}): no further agent step this sweep`);
+        }
+      } else if (!r.ok) {
+        // D9f: a step that read other people's text is recorded by its code only, here and in every stop line below.
+        const bare = !stepDetailKept(name, watch?.navigated?.() === true, r.failure.code);
+        const said = bare ? r.failure.code : `${r.failure.code}: ${r.failure.detail}`;
+        report.refusals.push({ step: name, code: r.failure.code, detail: bare ? MODEL_STEP_DETAIL : r.failure.detail, ...(page ? { page } : {}) });
+        if (thread && CONDUCT_FAILURES.has(r.failure.code) && threadFailureIsContained(r.failure, thread.navigated())) {
+          // N9: a reader killed on a thread page for a call it made AFTER the page loaded (the page's text is the other
+          // person's, and could have caused it) must not stop the sweep's own work. The call was refused before it ran;
+          // the output is discarded; that thread is not read; extraction and ruling of what was read go on. Any other
+          // conduct failure there (the browser pin, a missing relay, a kill before the page loaded) falls through.
+          report.stops.push(thread.what === 'connections'
+            ? `${name} killed on the connections page after its page loaded (${said}); its output discarded; the page is not read this sweep; no other agent step is stopped`
+            : `${name} killed on a thread page after its page loaded (${said}); its output discarded; that thread is not read this sweep; the items already read are extracted and ruled as usual`);
+        } else if (r.failure.startup || CONDUCT_FAILURES.has(r.failure.code)) {
+          agentsStopped = true;
           report.stops.push(r.failure.code === 'BROWSER_PIN' || r.failure.code === 'READER_RULE'
-            ? `${name} killed (${r.failure.code}: ${r.failure.detail}); its output discarded; LinkedIn reading and every further agent step stopped this sweep`
+            ? `${name} killed (${said}); its output discarded; LinkedIn reading and every further agent step stopped this sweep`
+            : bare
+            ? `${name} refused (${r.failure.code})${r.failure.code === 'VERSION_TOO_OLD' ? '. Update Claude Code (for example `claude update`), then run the sweep again' : ''}: no further agent step this sweep`
             : r.failure.code === 'VERSION_TOO_OLD'
               ? `${name} refused (VERSION_TOO_OLD: ${r.failure.detail}). Update Claude Code (for example \`claude update\`), then run the sweep again; no further agent step this sweep`
               : `${name} refused (${r.failure.code}): no further agent step this sweep`);
@@ -422,38 +907,74 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
       report.stops.push(`offline (${report.offlineReason}): read nothing and made no model call; the next sweep catches up`);
       return finish('ok');
     }
-    const plane: PlaneClient = client;
+    // Every post of the sweep's own work goes through the lock check first (C).
+    const live = client;
+    // F7 piece 3: an answer that means no further request may be sent ends the sweep (`WitnessStop`). With witnessing off
+    // that is one answer only: a ledger whose log has receipts refusing a write that carries no witness fields.
+    /** A route whose earlier request still has no answer (it was sent again by this sweep, in vain): nothing new goes to it this sweep. */
+    const waits = (path: string): Reply | null => (witness?.waiting.has(path)
+      ? { ok: false, status: null, body: null, error: 'an earlier request to this route still has no answer; it waits, and so does this' } : null);
+    const witnessStop = (r: Reply): Reply => {
+      if (witness?.fatal) throw new WitnessStop(witness.fatal.line, witness.fatal.code);
+      if (!witness && !r.ok && r.status === 409 && replyCode(r.body) === WITNESS_REQUIRED) throw new WitnessStop(WITNESS_REQUIRED_LINE);
+      return r;
+    };
+    const plane = { get: (...a: Parameters<PlaneClient['get']>) => live.get(...a), post: async (...a: Parameters<PlaneClient['post']>) => { assertLock(); return waits(a[0]) ?? witnessStop(await live.post(...a)); } } as unknown as PlaneClient;
 
     // ── 2. Read ───────────────────────────────────────────────────────────────────────
     const raws: RawItem[] = [];
     const queue: PageSpec[] = pack.startPages().slice(0, cfg.reads.maxPages);
     let threads = 0;
     // F3: any reader failure other than a startup refusal stops LinkedIn reading for the sweep.
-    const stopReading = (pageId: string, code: string, detail: string) => {
-      report.stops.push(`reader failed on ${pageId} (${code}: ${detail.slice(0, 200)}); LinkedIn reading stopped for this sweep, with no wall check on that page`);
+    const stopReading = (pageId: string, code: string, detail: string, isThread = false) => {
+      report.stops.push(isThread
+        ? `reader failed on ${pageId} (${code}: ${detail.slice(0, 200)}); that thread is not read this sweep, with no wall check on that page`
+        : `reader failed on ${pageId} (${code}: ${detail.slice(0, 200)}); LinkedIn reading stopped for this sweep, with no wall check on that page`);
     };
-    while (queue.length) {
-      const page = queue.shift()!;
-      if (agentsStopped || !budgetLeft()) break;
-      if (existsSync(cfg.checkpointStopFile)) { report.stops.push('checkpoint stop file appeared during the sweep: reading stopped'); break; }
-      if (page.pace === 'thread') {
-        if (threads >= cfg.reads.maxThreads) continue;
-        threads++;
-      }
+    // T4 P2: the thread-search page each DM row offered, by item key, in the list's order (most recent first).
+    const threadPages = new Map<string, PageSpec>();
+    let readingStopped = false;
+    /** Whether another page may be read at all (agent steps running, budget left, no stop file). */
+    const mayRead = () => {
+      if (agentsStopped || !budgetLeft()) return false;
+      if (existsSync(cfg.checkpointStopFile)) { report.stops.push('checkpoint stop file appeared during the sweep: reading stopped'); return false; }
+      return true;
+    };
+    /**
+     * One page: its pacing slot, one reader process, the wall check, the parse. A `stop` means
+     * no further page of that sort is read this sweep (and why is already in the report):
+     * `pacing` (no slot), `agents` (the reader process was refused at startup, or killed in a
+     * way that stops every agent step), `reader` (it failed, gave no page text, or, on a thread
+     * page, was killed after its page loaded), `wall` (a checkpoint or login wall).
+     */
+    type ReadStop = 'pacing' | 'agents' | 'reader' | 'wall';
+    const readOne = async (page: PageSpec, opts?: { readonly contained?: boolean }): Promise<{ parsed: ParseResult; readAt: Date; dayChanged: boolean } | { stop: ReadStop }> => {
+      const isThread = page.pace === 'thread' || page.thread !== undefined;
+      // M3 (review of 12/3): the outcome step's connections page is read after the sweep's own work; a reader killed there
+      // for a call it made after the page loaded is contained like one on a thread page.
+      const contained = isThread || opts?.contained === true;
+      // C: before the pacing slot is asked for. A sweep without its lock reads no page.
+      assertLock();
+      // A conversation opened by address is a full page load: `pace` is `list` on its page, so it takes the list command.
       const slot = await pace(page.pace === 'thread' ? cfg.pacing.threadCommand : cfg.pacing.command, cfg.pacing.maxTries);
-      if (!slot.ready) { report.stops.push(`pacing: ${slot.why}; LinkedIn stopped for this sweep`); break; }
+      if (!slot.ready) { report.stops.push(`pacing: ${slot.why}; LinkedIn stopped for this sweep`); return { stop: 'pacing' }; }
       const watch = readerWatch(page, pack.readerRoles, pack.readerBrowser ? { pin: pack.readerBrowser, deviceId: cfg.chromeDeviceId! } : undefined);
-      const r = await step('reader', readerStep(cfg.models.reader, pack, mcp.permit), readerPrompt(page, pack.readerBrowser ? cfg.chromeDeviceId : undefined), watch, page.id);
+      // E1 (second look of 12/4): ONE time for this read, taken before its reader starts. Every relative day of the page
+      // (`TODAY`, a weekday, `3h`) is turned into a date with it, here and by whoever stores or compares the read.
+      const readAt = now();
+      const r = await step('reader', readerStep(cfg.models.reader, pack, mcp.permit), readerPrompt(page, pack.readerBrowser ? cfg.chromeDeviceId : undefined), watch, page.id, contained ? { navigated: watch.navigated, what: isThread ? 'thread' : 'connections' } : undefined);
       if (!r.ok) {
-        // A refusal or a killed call already stopped every agent step (and said so).
-        if (!agentsStopped) stopReading(page.id, r.failure.code, r.failure.detail);
-        break;
+        // A startup refusal or a killed call is already in the report (`step` said what it stopped).
+        if (r.failure.startup || agentsStopped) return { stop: 'agents' };
+        // A reader that failed after its page loaded had read the page: its detail is not written down (review of F1, finding 8).
+        if (!CONDUCT_FAILURES.has(r.failure.code)) stopReading(page.id, r.failure.code, stepDetailKept('reader', watch.navigated(), r.failure.code) ? r.failure.detail : MODEL_STEP_DETAIL, isThread);
+        return { stop: 'reader' };
       }
       const read = pageFromStream(r, pack.readerRoles);
       if (!read) {
         report.refusals.push({ step: 'reader', page: page.id, code: 'NO_PAGE_TEXT', detail: 'no page text from a read on the navigated tab after its navigate' });
-        stopReading(page.id, 'NO_PAGE_TEXT', 'no page text');
-        break;
+        stopReading(page.id, 'NO_PAGE_TEXT', 'no page text', isThread);
+        return { stop: 'reader' };
       }
       report.pagesRead.push(page.id);
       if (capture) {
@@ -461,8 +982,12 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         const b = capture.backup;
         report.capture = { dir: capture.dir, pages: capture.pages, ...(b ? { backup: b.status } : {}), ...(b?.status === 'failed' ? { backupError: b.detail } : {}) };
       }
-      if (page.pace === 'thread') report.threadsOpened.push(page.id);
-      const wall = pack.detectWall(read);
+      if (isThread) {
+        report.threadsOpened.push(page.id);
+        settled.local('thread-opened', { page: page.id });
+      }
+      // M3, N6: on a thread-search page the pack reads a wall from the address, and from the frame title only when it IS a known wall title.
+      const wall = pack.detectWall(read, page);
       if (wall) {
         const where = (() => { try { return new URL(/https?:\/\/\S+/.exec(read.navigateResult ?? '')?.[0] ?? page.url).pathname; } catch { return new URL(page.url).pathname; } })();
         mkdirSync(dirname(cfg.checkpointStopFile), { recursive: true });
@@ -470,16 +995,12 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         const rep = await runCommand([...cfg.checkpointReportCommand, '--page', where]);
         report.stops.push(`LinkedIn showed a ${wall} on ${where}: stop file written, report command exit ${rep.code}; LinkedIn stopped for this sweep`);
         report.status = 'stopped';
-        break;
+        return { stop: 'wall' };
       }
-      const parsed = pack.parse(page, read, now(), ref);
-      // Items of this read that share a ref are all dropped (F13): never "the last one wins".
-      const keyOf = (it: RawItem) => itemKey(pack.manifest.channel, it.externalRef);
-      const refCount = new Map<string, number>();
-      for (const it of parsed.items) refCount.set(keyOf(it), (refCount.get(keyOf(it)) ?? 0) + 1);
-      const unique = parsed.items.filter((it) => refCount.get(keyOf(it)) === 1);
-      if (unique.length < parsed.items.length) report.duplicateRef.push({ page: page.id, code: 'duplicate_ref', count: parsed.items.length - unique.length });
-      raws.push(...unique);
+      const parsed = pack.parse(page, read, readAt, ref);
+      // E1: a thread read that began on one calendar day and is parsed on the next cannot say which day its labels mean.
+      // The caller refuses it (`thread_day_changed`): nothing is stored from it and no outcome is taken from it.
+      const dayChanged = isThread && !sameLocalDay(readAt, now());
       for (const a of parsed.ambiguous ?? []) report.parseAmbiguous.push({ page: page.id, ...a });
       for (const s of parsed.skipped ?? []) report.parseSkipped.push({ page: page.id, ...s });
       for (const u of parsed.undetermined ?? []) report.undetermined.push({ page: page.id, ...u });
@@ -487,20 +1008,73 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
       if (parsed.layout) report.layouts.push({ page: page.id, layout: parsed.layout });
       if (parsed.layoutDrift) report.layoutDrift.push(parsed.layoutDrift);
       report.mayMarkRead.push(...(parsed.mayMarkRead ?? []));
-      // Thread pages are queued only under the cap, so with 0 none is ever paced or opened.
-      queue.push(...parsed.follow.filter((p) => p.pace !== 'thread' || cfg.reads.maxThreads > 0));
+      return { parsed, readAt, dayChanged };
+    };
+    const keyOf = (it: RawItem) => itemKey(pack.manifest.channel, it.externalRef);
+    // T4 P5: what the list pages show for the outcome step. Collected only with `outcomes.enabled`; all local.
+    const outcomesOn = cfg.outcomes.enabled;
+    const listOutcomeRows: OutcomeRow[] = [];
+    const confirmPages: Record<string, PageSpec> = {};
+    let invitationList: InvitationListRead | undefined;
+    const itemMeta = new Map<string, ItemMeta>();
+    /** Items this sweep's messaging list shows a reply for (M2: a ruling acknowledged for one of them is late). */
+    const repliedRows = new Set<string>();
+    // T4 P5 (piece F): an item's pattern facts (an invite's `mutuals`), as THIS sweep's pages gave them, cut to the
+    // allowlist of key and value. Collected only with `outcomes.enabled`; sent as the digest's `patternFields`, never
+    // as a `field` (the plane prints fields as evidence) and never to the ruler. Not stored: an item posted in a
+    // later sweep than it was read in goes without them unless the page still shows it.
+    const patternFacts = new Map<string, Record<string, string>>();
+    while (queue.length) {
+      const page = queue.shift()!;
+      if (!mayRead()) { readingStopped = true; break; }
+      // E5 (second look of 12/4): a page paced as a thread (the page at a thread address) is never read, whatever the cap
+      // and whoever offered it (a start page, a followed one). Its one parser read the page text first and guessed; a
+      // conversation is opened only by its thread search, below, under the cap.
+      if (page.pace === 'thread') continue;
+      const res = await readOne(page);
+      if ('stop' in res) { readingStopped = true; break; }
+      const parsed = res.parsed;
+      // Items of this read that share a ref are all dropped (F13): never "the last one wins".
+      const refCount = new Map<string, number>();
+      for (const it of parsed.items) refCount.set(keyOf(it), (refCount.get(keyOf(it)) ?? 0) + 1);
+      const unique = parsed.items.filter((it) => refCount.get(keyOf(it)) === 1);
+      if (unique.length < parsed.items.length) report.duplicateRef.push({ page: page.id, code: 'duplicate_ref', count: parsed.items.length - unique.length });
+      raws.push(...unique);
+      if (outcomesOn) {
+        listOutcomeRows.push(...(parsed.outcomeRows ?? []));
+        for (const row of parsed.outcomeRows ?? []) if (row.kind === 'dm' && row.outcome === 'replied') repliedRows.add(itemKey(pack.manifest.channel, row.itemRef));
+        Object.assign(confirmPages, parsed.confirmPages ?? {});
+        if (parsed.invitationList) invitationList = parsed.invitationList;
+        for (const it of unique) {
+          const facts = patternFieldsAllowed(it);
+          if (Object.keys(facts).length > 0) patternFacts.set(keyOf(it), facts);
+          itemMeta.set(keyOf(it), { ...(it.partyRef !== undefined ? { partyRef: it.partyRef } : {}), ...(it.textKeyed === true ? { textKeyed: true } : {}), ...(parsed.layout !== undefined ? { layout: parsed.layout } : {}) });
+        }
+      }
+      for (const next of parsed.follow) {
+        // A thread-search page is never queued here: which rows get one is decided after the store says what is new (T4 P2.2).
+        if (next.thread) threadPages.set(itemKey(pack.manifest.channel, next.thread.itemRef), next);
+        // A followed page paced as a thread (the page at a row's own thread address) is dropped where the queue is read (E5).
+        else queue.push(next);
+      }
     }
 
     // ── 3, 4. Normalize and code checks ───────────────────────────────────────────────
+    assertLock(); // C: before the store is written with what was read
     const byKey = new Map<string, RawItem>();
     // Across reads (a list row and its thread page), the last read wins; within one read, refs are unique (F13).
     for (const raw of raws) byKey.set(itemKey(pack.manifest.channel, raw.externalRef), raw);
+    const statusOf = new Map<string, UpsertStatus>();
     for (const raw of byKey.values()) {
       const okShape = raw.body.length > 0 && raw.externalRef.length <= 512 && pack.manifest.kinds.some((k) => k.kind === raw.kind)
         && (() => { try { return !!new URL(raw.deepLink); } catch { return false; } })();
       if (!okShape) { report.items.dropped++; continue; }
       const st = store.upsert(pack.manifest.channel, mHash, raw, (partyKey, key) => codeChecks(raw, cfg.doNotEngage, store.seenBefore(partyKey, raw.kind, key)), now());
       report.items[st]++;
+      statusOf.set(itemKey(pack.manifest.channel, raw.externalRef), st);
+      // F7 piece 3: changed content is a new observation, sent after a receipt of its own. The item's nonce stays.
+      // Whether or not THIS sweep witnesses (a store that never did has nothing to reset, and nothing is added to it).
+      if (st === 'changed') store.witnessNewObservation(itemKey(pack.manifest.channel, raw.externalRef));
     }
 
 
@@ -510,11 +1084,167 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
     // the ruler. It needs no model call, so it runs even when agent steps have stopped.
     for (const key of store.keysInState('new')) {
       const it = store.get(key)!;
-      const hit = screenBody(it.body);
+      // D5f: as written and as it reads (zero-width characters out, full-width letters made plain).
+      const hit = screenIncoming(it.body);
       if (!hit) continue;
       store.setExtract(key, { ok: false, reason: `held by the instruction screen (${hit.pattern})`, screened: hit });
       report.screened++;
     }
+    // ── 5t. Threads (T4 P2): which, read, store, screen ───────────────────────────────
+    // Only under the cap: with `reads.maxThreads` 0 nothing is marked, nothing waits, nothing is opened.
+    const self = cfg.self.profileSlug;
+    // Thread pages come after every list page. Shared with the outcome step's thread reads (T4 P5), which come after these.
+    let threadReading = !readingStopped;
+    /** Reply-owed threads due this sweep, and the items whose thread a read stored (for the outcome step). */
+    let replyOwedDue = 0;
+    const threadsStored = new Map<string, Date>();
+    // ── T4 P5. The outcome plan: code only, no page read. Fixes the watch list for this sweep (I4) ──
+    // What the messaging list shows is recorded now; the reads (and the post) come after extraction, ruling and drafting.
+    let octx: OutcomeCtx | null = null;
+    let plan: OutcomePlan | null = null;
+    if (outcomesOn) {
+      report.notices.push(...outcomeNotes(cfg));
+      octx = {
+        cfg, store, pack, mHash, sweepId, now, ref, plane, report, outcomeRows: listOutcomeRows, confirmPages, threadPages, invitationList, statusOf, threadsStored,
+        replyOwedDue: () => replyOwedDue, threadsUsed: () => threads, takeThread: () => { threads++; }, threadReading: () => threadReading,
+        listReadingStopped: readingStopped, mayRead, readOne,
+        rowHeld: (it: StoredItem) => it.state === 'held' || holdOf(it.body, it.extract) !== null, threadPageFailuresMax: THREAD_PAGE_FAILURES_MAX,
+      };
+      plan = outcomePlan(octx);
+    } else if (cfg.reads.connections === true) report.notices.push(...outcomeNotes(cfg));
+    // M5: when an outcome thread read is due (and not backed off), reply-owed reads leave it one slot of a cap of 2 or more.
+    const owedCap = replyOwedCap(cfg.reads.maxThreads, plan ? plan.reads.filter((x) => !outcomeReadBackedOff(x.w, now())).length : 0);
+    if (cfg.reads.maxThreads > 0 && self === undefined) {
+      // The config check refuses this (N5); a config built another way reads no thread.
+      report.stops.push('reads.maxThreads is above 0 but self.profileSlug is not set: no thread is read');
+    } else if (cfg.reads.maxThreads > 0 && self !== undefined) {
+      const rowHeld = (it: StoredItem) => it.state === 'held' || holdOf(it.body, it.extract) !== null;
+      // A row that is new or changed in this sweep is due a read (the pack offered its page: the other person spoke last).
+      // Its failed attempts are NOT started over (N1): the sender changes the row at will.
+      for (const key of threadPages.keys()) {
+        const st = statusOf.get(key);
+        if (st === 'new' || st === 'changed') store.markThreadWaiting(key, now());
+      }
+      // Due: marked now or in an earlier sweep (it waited), still offered, and not held on its row. In the list's order.
+      // Not one that is backed off (N1): two or more failed reads, the last less than 24 hours ago. It is counted.
+      const backedOff = (key: string) => {
+        const w = store.threadWait(key);
+        return !!w && w.attempts >= THREAD_MAX_ATTEMPTS && w.lastFailed !== null && now().getTime() - Date.parse(w.lastFailed) < THREAD_BACKOFF_MS;
+      };
+      const due: Array<[string, PageSpec]> = [];
+      for (const [key, page] of threadPages) {
+        if (!store.threadWaiting(key)) continue;
+        const it = store.get(key);
+        if (!it || rowHeld(it)) { store.clearThreadWaiting(key); continue; }
+        if (backedOff(key)) { report.threadsBackedOff++; continue; }
+        due.push([key, page]);
+      }
+      replyOwedDue = due.length;
+      const failed: string[] = [];
+      for (const [key, offered] of due) {
+        if (!threadReading || threads >= owedCap) break;
+        if (!mayRead()) { threadReading = false; break; }
+        threads++;
+        // M2: the person's own profile goes to the pack with the page. N4: and whether a conversation is already bound to the row.
+        const page: PageSpec = { ...offered, thread: { ...offered.thread!, selfProfile: self, bound: store.hasThread(key) } };
+        const res = await readOne(page);
+        if ('stop' in res) {
+          // The page was not read: the thread stays due. A failed or killed reader counts against it (twice, and it is
+          // backed off), and the NEXT due thread is tried (N1): one failing thread does not end thread reading. After
+          // `THREAD_PAGE_FAILURES_MAX` failures in one sweep it does end. Any other stop (no pacing slot, a wall, agent
+          // steps stopped) ends it at once and is not counted against the thread.
+          if (res.stop !== 'reader') { threadReading = false; break; }
+          store.noteThreadAttempt(key, now());
+          failed.push(key);
+          report.threadPageFailures++;
+          if (report.threadPageFailures >= THREAD_PAGE_FAILURES_MAX) {
+            threadReading = false;
+            report.stops.push(`${report.threadPageFailures} thread pages failed this sweep: no further thread is opened; the rest wait for the next sweep`);
+            break;
+          }
+          continue;
+        }
+        // E1: the read ran across local midnight. Nothing of it is stored (its `TODAY` would be dated by guess, and a
+        // ruling's anchor with it). The thread stays due and nothing is counted against it; the next sweep reads it.
+        // A page that is not the messaging page at all (a possible wall) is handled as that, below, whatever the day:
+        // the wall rule ends thread reading for the sweep and must not be skipped by this refusal (review of #11524, 5).
+        const notMessaging = !res.parsed.thread && res.parsed.threadRefused?.code === 'thread_unreadable' && res.parsed.threadRefused.notMessaging === true;
+        if (res.dayChanged && !notMessaging) { report.threadRefused.thread_day_changed = (report.threadRefused.thread_day_changed ?? 0) + 1; continue; }
+        const parsed = res.parsed;
+        const th = parsed.thread;
+        // The pack checked the pane against the row; a read for another row's ref or another name is never stored.
+        if (!th || th.itemRef !== page.thread!.itemRef || th.participant !== page.thread!.sender) {
+          const code: ThreadRefusalCode = th ? 'thread_mismatch' : parsed.threadRefused?.code ?? 'thread_unreadable';
+          report.threadRefused[code] = (report.threadRefused[code] ?? 0) + 1;
+          if (!th && code === 'thread_unreadable' && parsed.threadRefused?.notMessaging === true) {
+            // N6: not the messaging page at all. It may be a wall whose address and title are not known here. No stop
+            // file is written on this evidence; no further thread is opened; the next list page's wall check decides.
+            // The thread stays due, and the read counts against it like a failed one.
+            store.noteThreadAttempt(key, now());
+            failed.push(key);
+            report.threadPossibleWall++;
+            threadReading = false;
+            report.stops.push(`${page.id} did not show the messaging page (no "Messaging" heading in its structure): a possible wall; no stop file written; no further thread is opened this sweep; the next list page's wall check decides`);
+            break;
+          }
+          // P3b (review of #11373): a read a check refused is a failed read for the back-off (N1). Without this a sender
+          // whose pane is refused every time took a thread slot on every sweep in which their row changed. Two, and the
+          // thread is skipped for 24 hours. No read is due again until the row changes; the count stays.
+          store.noteThreadAttempt(key, now());
+          failed.push(key);
+          store.clearThreadWaiting(key);
+          continue;
+        }
+        // M1: the store refuses a read of another conversation (thread id, participant profile) than the one held for this item.
+        const merged = store.mergeThread(key, th, res.readAt);
+        if (merged.refused) {
+          store.noteThreadAttempt(key, now());
+          failed.push(key);
+          store.clearThreadWaiting(key);
+          report.threadRefused[merged.refused] = (report.threadRefused[merged.refused] ?? 0) + 1;
+          continue;
+        }
+        // A stored read: nothing is due, and the thread's failed attempts are forgotten (the only reset: N1).
+        store.threadReadDone(key);
+        // P3b: the thread now holds the conversation as this row shows it; a draft may be made from it for this content only.
+        store.threadStoredFor(key, store.get(key)!.contentHash);
+        threadsStored.set(key, res.readAt);
+        report.threadsRead++;
+        report.threadMessagesAdded += merged.added;
+        // P2.6: the instruction screen on EVERY message read, not only the newest or the new ones; and (L5, N8) on the
+        // messages joined (all, and each speaker's alone), over this read and over the stored thread as the summarizer
+        // would be given it (what was held before, then this read), so an instruction split across messages is caught.
+        // N3: a hit raises a hold only when it holds a message that has not hit before (by keyed hash), so one poisoned
+        // message does not hold the item again on every later message.
+        const hitBefore = store.threadScreenHits(key);
+        const readHashes = th.messages.map((m) => store.threadMessageHash(m, res.readAt));
+        const storedThread = store.getThread(key)!;
+        const given = summaryInput(storedThread).messages;
+        const givenHashes = storedThread.messages.slice(storedThread.messages.length - given.length).map((m) => m.hash);
+        const newHits = [
+          ...screenMessageHits(th.messages).map((h) => ({ pattern: h.pattern, hashes: h.messages.map((i) => readHashes[i]!) })),
+          ...screenMessageHits(given).map((h) => ({ pattern: h.pattern, hashes: h.messages.map((i) => givenHashes[i]!) })),
+        ].filter((h) => h.hashes.some((x) => !hitBefore.has(x)));
+        if (newHits.length) {
+          const pattern = newHits[0]!.pattern;
+          store.addThreadScreenHits(key, newHits.flatMap((h) => h.hashes));
+          store.setThreadScreenHit(key, pattern);
+          const it = store.get(key)!;
+          if (!rowHeld(it)) {
+            // Held as a hit on the row is. The hold's span is cut from the ROW's body: no thread text leaves the machine.
+            const text = it.body.slice(0, CAPS.span);
+            store.holdByScreen(key, { ok: false, reason: `held by the instruction screen on a thread message (${pattern})`, screened: { pattern: `thread:${pattern}`, span: { text, start: 0, end: text.length } } });
+            report.screened++;
+            report.threadScreened++;
+          }
+        }
+      }
+      // Still due after this sweep and not backed off: over the cap, reading stopped, or a first failed read.
+      report.threadsWaiting = due.filter(([key]) => store.threadWaiting(key) && !backedOff(key)).length;
+      // Backed off by this sweep's failures: counted with the ones skipped above.
+      report.threadsBackedOff += failed.filter((key) => backedOff(key)).length;
+    }
+
     for (const key of store.keysInState('new')) {
       if (agentsStopped || !budgetLeft()) break;
       const it = store.get(key)!;
@@ -538,6 +1268,22 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
     // ── 9a. Post items ────────────────────────────────────────────────────────────────
     // The party line (12/3): name, handle, and a profile URL only on the pack's declared hosts. Held items keep it.
     const linkHosts = deepLinkHostsOf(pack.manifest);
+    /**
+     * F7 piece 3: an item's nonce and the receipt its observation is sent after, fixed ON THE ITEM ROW before the request
+     * is journaled, so every later send of the same observation carries the same two.
+     *   nonce  32 bytes from the system's random source, made once per item and kept: one nonce, one item.
+     *   after  the newest receipt held when the observation is FIRST sent. Fixed again only when the seat has changed
+     *          since (the ledger writes `after` only when it names a receipt it gave the same seat; the new seat's hello
+     *          gave one). An item the ledger LOST and is sent again says NULL outright: its ruling was already made, so
+     *          it must not look as if it had been sent blind (the request's own receipt is never used in its place).
+     */
+    const witnessFields = (it: StoredItem, session: WitnessSession): { nonce: string; after: string | null } => {
+      const w = store.witnessOf(it.key);
+      const nonce = w.nonce ?? newItemNonce();
+      const after = w.resend ? null : w.after !== null && w.afterSeat === session.seatId ? w.after : session.newestReceipt();
+      store.witnessFix(it.key, nonce, after, after === null ? null : session.seatId);
+      return { nonce, after };
+    };
     const digest = (it: StoredItem): ItemDigest => {
       const ex = it.extract;
       const held = holdOf(it.body, ex) !== null;
@@ -552,6 +1298,19 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
       }
       // T3 P4.1: the blind card's excerpt, cut by code. Never for a held item: it stays a bare digest.
       const excerpt = held ? undefined : cutExcerpt(it.body);
+      // Piece F: the pattern facts ride beside the fields, never among them. Never for a held item: it stays a bare digest.
+      // D4 (12/5; A-3 after the review of F6): with them, for the kinds that adapt, the item's SENDER BUCKET: one byte of a keyed hash
+      // of the other party's key (its handle, else its name), under its own label (`Store.senderBucketOf`). Never the name, the
+      // handle, or the store's own keyed hash of them (that is a per-person id, and party keys are content). One case per bucket.
+      // Sent only with `outcomes.enabled`, like every pattern fact.
+      const adapts = outcomesOn && ADAPT_KINDS.includes(it.kind);
+      const sender = adapts && !held ? store.senderBucketOf(it.partyKey) ?? undefined : undefined;
+      const seen = held ? undefined : patternFacts.get(it.key);
+      const facts = seen === undefined && sender === undefined ? undefined : { ...seen, ...(sender !== undefined ? { sender } : {}) };
+      // A7 (12/5): an invitation posted without the mutual-connections fact has no pattern key and is in no window; counted here.
+      // (A held item is not counted: it is a bare digest by rule, and a held item is in no window anyway.)
+      if (adapts && !held && it.kind === 'invite' && seen?.['mutuals'] === undefined) report.patternFacts.invitesWithoutMutuals++;
+      if (adapts && !held && sender === undefined) report.patternFacts.withoutSender++;
       return ItemDigest.parse({
         channel: it.channel, kind: it.kind, manifestHash: it.manifestHash, externalRef: it.externalRef, deepLink: it.deepLink,
         contentHash: it.contentHash, party: partyDigest(it.party, linkHosts),
@@ -559,29 +1318,64 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
         firstOfKind: it.flags.firstOfKind, personWritten: it.flags.personWritten,
         ...(Object.keys(fields).length ? { fields } : {}), spans,
         ...(excerpt !== undefined ? { excerpt } : {}),
+        ...(facts !== undefined ? { patternFields: facts } : {}),
+        // The keyed content hash (12/7): the word that this hash is keyed. Only for a row whose hash IS keyed (scheme 2),
+        // only to a ledger that takes the word, and only ever `true`: for a row first read before the keyed build the
+        // key is left out, never sent as `false`.
+        ...(takesKeyed && it.hashScheme === 2 ? { contentKeyed: true as const } : {}),
+        ...(witness ? witnessFields(it, witness) : {}),
       });
     };
     let posting = true;
     const toPost = store.keysInState('extracted');
+    // The keyed content hash (12/7): NO ROW FIRST READ BEFORE THE KEYED BUILD IS SENT AS AN OBSERVATION UNDER WITNESSING.
+    // A witnessing ledger that takes the word refuses, whole, a request with an observation that does not carry it, on
+    // every sweep. This is the one place an item is sent from, whatever put it in line (a first post, a ledger that
+    // did not know its id, a restore's "send again", a request that never got an answer, a new seat), so here each such
+    // row is re-keyed first (`Store.rekey`: its hash, its stored ruling, its thread read and its watches move together)
+    // and then goes out as every other row does, with the word. Without witnessing nothing is re-keyed: the ledger
+    // takes an unmarked observation, and the row keeps the hash the ledger may hold.
+    if (witness && takesKeyed) for (const k of toPost) store.rekey(k, byKey.get(k));
     for (let i = 0; i < toPost.length && posting; i += CAPS.itemsPerPost) {
       const keys = toPost.slice(i, i + CAPS.itemsPerPost);
       const items = keys.map((k) => store.get(k)!);
       const res = await plane.post('/v1/items', { items: items.map(digest) });
       if (!res.ok) { posting = false; report.stops.push(`posting items failed (${res.error}); kept for the next sweep`); break; }
-      const out = (res.body as { items: Array<{ externalRef: string; itemId: string; status: string }> }).items;
+      const out = (res.body as { items: Array<{ externalRef: string; itemId: string; status: string; observation?: unknown }> }).items;
       for (const it of items) {
         const o = out.find((x) => x.externalRef === it.externalRef);
         if (!o) continue;
-        if (o.status === 'stale' || o.status === 'duplicate') { store.setState(it.key, 'done'); report.rejections.push({ path: '/v1/items', code: o.status }); continue; }
-        store.setPosted(it.key, o.itemId);
+        // F7 piece 3: which observation of the item the ledger now holds (its ruling's id is made from it).
+        if (witness && Number.isInteger(o.observation) && (o.observation as number) >= 1) store.witnessSetObservation(it.key, o.observation as number);
+        if (o.status === 'stale' || o.status === 'duplicate') {
+          report.rejections.push({ path: '/v1/items', code: o.status });
+          // The plane will not rule this observation. For a held item (L7; second review, N7):
+          //   `duplicate`: the plane holds the SAME content (another seat posted it first). A hold is on the item and the
+          //     plane's hold route takes one for any item it knows, so it goes on to the hold stage with the plane's id.
+          //   `stale`: the plane holds NEWER content than this seat read. No hold is posted against content this seat
+          //     did not screen: the item stays held on this machine, is reported, and the next sweep's fresh read decides.
+          const held = holdOf(it.body, it.extract) !== null;
+          if (held && o.status === 'duplicate') store.setPosted(it.key, o.itemId);
+          else if (held) { store.setState(it.key, 'held'); report.holdsLocal++; }
+          else store.setState(it.key, 'done');
+          continue;
+        }
+        // F7 piece 3: an item the ledger had lost and has now taken again keeps the ruling it has: straight to `ruled`,
+        // NEVER through the ruler a second time. (A held one goes on as any posted item: its hold is raised again.)
+        if (witness && it.ruling !== null && holdOf(it.body, it.extract) === null && store.witnessOf(it.key).resend) store.setRuledAgain(it.key, o.itemId);
+        else store.setPosted(it.key, o.itemId);
       }
     }
 
     // ── 5b, 9b. Holds: a screened or instruction-flagged item stops here ──────────────
+    // P3b: every hold of this sweep is posted here, BEFORE any ruling is made or posted. The plane hides a draft only
+    // for an item whose hold it already has: a ruling with a draft that arrived before its item's hold would be shown.
     const posted = store.keysInState('posted').map((k) => store.get(k)!);
-    const flagged = posted.filter((it) => holdOf(it.body, it.extract) !== null);
-    if (posting && flagged.length) {
-      const holds: Hold[] = flagged.map((it) => ({ itemId: it.itemId!, ...holdOf(it.body, it.extract)! }));
+    const flagged: StoredItem[] = [];
+    const postHolds = async (items: StoredItem[]) => {
+      flagged.push(...items);
+      if (!(posting && items.length)) return;
+      const holds: Hold[] = items.map((it) => ({ itemId: it.itemId!, ...holdOf(it.body, it.extract)! }));
       for (let i = 0; i < holds.length && posting; i += CAPS.holdsPerPost) {
         const batch = holds.slice(i, i + CAPS.holdsPerPost);
         const res = await plane.post('/v1/holds', { holds: batch });
@@ -590,10 +1384,24 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
           const it = flagged.find((x) => x.itemId === o.itemId);
           if (!it) continue;
           if (o.status === 'raised' || o.status === 'replayed') { store.setState(it.key, 'held'); report.holds++; }
-          else report.rejections.push({ path: '/v1/holds', code: o.code ?? o.status });
+          else if (o.code === 'UNKNOWN_ITEM') {
+            // N7: the plane does not know the item id this seat holds for it, so no card exists there. The id is
+            // forgotten and the item goes back to the state its digest is posted from: the next sweep posts the (bare)
+            // digest again, gets the plane's id, and the hold lands. It is never extracted or ruled on the way: its
+            // extract record is the hold, and the ruling loop skips every item with one.
+            store.forgetPosted(it.key, byKey.get(it.key));
+            report.holdsRequeued++;
+            report.rejections.push({ path: '/v1/holds', code: 'UNKNOWN_ITEM' });
+          } else {
+            // L7: the plane refused the hold for another reason. The item stays held on this machine (never ruled, no summary) and is reported.
+            store.setState(it.key, 'held');
+            report.holdsLocal++;
+            report.rejections.push({ path: '/v1/holds', code: o.code ?? o.status });
+          }
         }
       }
-    }
+    };
+    await postHolds(posted.filter((it) => holdOf(it.body, it.extract) !== null));
 
     // ── 6, 7. Rule and validate (never a held item, never a body) ─────────────────────
     // A `settle` is posted as the ruler gave it (after edge validation): in T2 the plane
@@ -627,26 +1435,308 @@ export async function sweep(deps: SweepDeps): Promise<SweepReport> {
       store.setRuling(it.key, { ruling: validateRuling(ruling, it.body, it.flags.triggerHits), claudeCodeVersion: version });
     }
 
-    // ── 9c. Post rulings ──────────────────────────────────────────────────────────────
-    const ruled = store.keysInState('ruled').map((k) => store.get(k)!);
-    for (let i = 0; i < ruled.length && posting; i += CAPS.rulingsPerPost) {
-      const batch = ruled.slice(i, i + CAPS.rulingsPerPost);
-      const rulings: Ruling[] = batch.map((it) => ({ itemId: it.itemId!, ...it.ruling!.ruling }));
-      const note = { harness: 'claude-code', claudeCodeVersion: Object.fromEntries(batch.map((it) => [it.itemId!, it.ruling!.claudeCodeVersion])) };
-      const res = await plane.post('/v1/rulings', { rulings }, note);
-      if (!res.ok) { posting = false; report.stops.push(`posting rulings failed (${res.error}); kept for the next sweep`); break; }
-      for (const o of (res.body as { rulings: Array<{ itemId: string; status: string; code?: string }> }).rulings) {
-        const it = batch.find((x) => x.itemId === o.itemId);
-        if (!it) continue;
-        store.setState(it.key, 'done');
-        if (o.status === 'rejected') report.rejections.push({ path: '/v1/rulings', code: o.code ?? 'rejected' });
-        else report.rulings++;
+    // ── T4 P2.5. One thread's summary ─────────────────────────────────────────────────
+    // For a thread whose messages were added to since its last summary attempt (in this sweep or
+    // an earlier one that ran out of budget). Never for a thread the screen hit (the store
+    // leaves those out) or an item that is held. The summary stays in the local store.
+    const summarizeThread = async (key: string) => {
+      const it = store.get(key);
+      const th = store.getThread(key);
+      if (!it || !th || th.screenHit !== null || !th.summaryStale || it.state === 'held' || holdOf(it.body, it.extract) !== null) return;
+      if (agentsStopped || !budgetLeft()) { report.threadSummariesSkipped++; return; }
+      let summary: string | null = null;
+      let cut = false;
+      for (let attempt = 1; attempt <= 2 && summary === null; attempt++) {
+        if (agentsStopped || !budgetLeft()) { cut = true; break; }
+        const r = await step('summarizer', summarizerStep(cfg.models.summarizer), summarizerPrompt(th));
+        if (!r.ok) { if (agentsStopped) { cut = true; break; } continue; }
+        summary = parseSummary(r.resultText);
+      }
+      if (summary !== null) { store.setThreadSummary(key, summary, now()); report.threadSummaries++; }
+      else if (cut) report.threadSummariesSkipped++;
+      else { store.setThreadSummary(key, null, now()); report.threadSummaryInvalid++; }
+    };
+
+    // ── 8. Draft (T4 P3b): after the ruling, before its post ──────────────────────────
+    // Only with `draft.enabled`. For every ruling not yet decided: no draft, a draft, or (a dm
+    // whose thread is still waiting for its read) its post held back for this sweep.
+    const heldBack = new Set<string>();
+    // The skip list: read once. Set and unusable: nobody is drafted for (fail closed). Its content is never reported.
+    let skip: SkipList | null = null;
+    let skipBroken = false;
+    /**
+     * Whether no draft may be made or posted for this item's party: the skip list names them, by the item's own party
+     * line or (a dm) by the name or profile of its stored conversation; or the list could not be read (then everyone).
+     * Asked before a ruling is held back, before a drafter runs, and again before a kept draft is posted (L2).
+     */
+    const listed = (it: StoredItem, th: Pick<StoredThread, 'participant' | 'participantHref'> | null): boolean =>
+      skipBroken || (skip !== null && onSkipList(skip, { names: [it.party.name, th?.participant], profiles: [it.party.profileUrl, th?.participantHref] }));
+    if (cfg.draft.enabled) {
+      report.drafterPromptHash = DRAFTER_PROMPT_HASH;
+      report.notices.push(...configNotes(cfg));
+      if (cfg.draft.skipFile !== undefined) {
+        skip = loadSkipList(cfg.draft.skipFile);
+        if (!skip) {
+          skipBroken = true;
+          report.draftSkipListUnreadable = true;
+          report.stops.push('draft.skipFile is set, but the file is missing, unreadable or not of the shape { "profiles": [...], "names": [...] }: no draft is made this sweep');
+        }
+      }
+      let runs = 0;
+      for (const key of store.keysInState('ruled')) {
+        const it = store.get(key)!;
+        const rec = it.ruling;
+        if (!rec || rec.drafted) continue;
+        /** The decision is kept with the ruling, so it is made once: a draft rides only in the first post. */
+        const decide = (parts: DraftParts, drafterVersion?: string, draftFor?: { hash: string; time: string } | null) => store.setRuling(key, {
+          ruling: { ...rec.ruling, ...parts }, claudeCodeVersion: rec.claudeCodeVersion, drafted: true, ...(drafterVersion !== undefined ? { drafterVersion } : {}),
+          ...(draftFor ? { draftFor } : {}),
+        });
+        const skipFor = (why: DraftSkip) => { report.draftsSkipped[why]++; decide({}); };
+        // Not a reply to a message or a comment (or no ruling at all): no draft, and nothing to count.
+        if (!rulingWantsDraft(it.kind, rec.ruling)) { decide({}); continue; }
+        // P3.4: never for an item this machine holds. (A held item is not `ruled`; this is the second check.)
+        if (it.state !== 'ruled' || holdOf(it.body, it.extract) !== null) { skipFor('held'); continue; }
+        // L2: the skip list comes before everything that could delay the ruling. A dm is matched by its stored
+        // conversation too (the row has no profile link), whether or not that conversation is usable for a draft now.
+        if (listed(it, it.kind === 'dm' ? store.getThread(key) : null)) { skipFor('list'); continue; }
+        const extract = it.extract?.ok ? it.extract.out : null;
+        let prep: { input: DrafterInput; corpus: FactCorpus };
+        let draftFor: { hash: string; time: string } | null = null;
+        if (it.kind === 'dm') {
+          // With thread reading off a dm is never delayed and never drafted.
+          if (cfg.reads.maxThreads === 0) { skipFor('noThread'); continue; }
+          let th = store.getThread(key);
+          // A thread the screen hit: no summary exists for it and there must be no draft, whatever came later.
+          if (th && th.screenHit !== null) { skipFor('inputScreened'); continue; }
+          // Usable: bound to a profile, stored for the row AS IT IS NOW, and ending on the other person's message.
+          const usable = (t: StoredThread | null): t is StoredThread => !!t && t.participantHref !== null && t.readFor === it.contentHash
+            && t.messages.length > 0 && t.messages[t.messages.length - 1]!.speaker === 'other';
+          if (!usable(th)) {
+            if (!store.threadWaiting(key)) { skipFor('noThread'); continue; }
+            // Its read is still to come (over the cap, a failed read, backed off): hold the ruling's post back, at most
+            // DRAFT_WAIT_SWEEPS sweeps for this item. The count is the item's, not the ruling's: a changed row does not reset it.
+            if (store.draftWaitSweeps(key) >= DRAFT_WAIT_SWEEPS) { skipFor('givenUp'); continue; }
+            store.noteDraftWait(key);
+            heldBack.add(key);
+            report.draftsHeldBack++;
+            continue;
+          }
+          if (runs >= cfg.draft.maxPerSweep) { skipFor('budget'); continue; }
+          // Summarize first when messages were added (the step this used to run after the post).
+          if (th.summaryStale) {
+            await summarizeThread(key);
+            th = store.getThread(key);
+            if (!usable(th) || th.screenHit !== null) { skipFor('inputScreened'); continue; }
+          }
+          // A thread too long to give whole needs its summary, up to date.
+          if (!threadFitsWhole(th, cfg.draft.recentChars) && (th.summary === null || th.summaryStale)) {
+            skipFor(!th.summaryStale ? 'noThread' : agentsStopped ? 'failed' : 'budget');
+            continue;
+          }
+          prep = threadDraftInput(it, extract, th, cfg.draft.recentChars);
+          // L1: the draft answers this thread as it ends now. Kept with the ruling, never sent.
+          draftFor = newestOf(th);
+        } else {
+          if (runs >= cfg.draft.maxPerSweep) { skipFor('budget'); continue; }
+          prep = commentDraftInput(it, extract, cfg.draft.recentChars);
+        }
+        // A floor under the screens that already ran on the row, the messages and the summary.
+        // A hit holds nothing (L4): the ruling is posted, without a draft.
+        if (screenDraftInput(prep.input) !== null) { skipFor('inputScreened'); continue; }
+        if (agentsStopped) { skipFor('failed'); continue; }
+        runs++;
+        let out: DrafterOut | null = null;
+        let version: string | undefined;
+        let cut = false;
+        for (let attempt = 1; attempt <= 2 && !out; attempt++) {
+          // The budget check before every drafter run, the first one too: with the budget spent no drafter starts.
+          if (agentsStopped || !budgetLeft()) { cut = true; break; }
+          const r = await step('drafter', drafterStep(cfg.models.drafter), drafterPrompt(prep.input));
+          if (!r.ok) { if (agentsStopped) { cut = true; break; } continue; }
+          out = parseDrafterAnswer(r.resultText);
+          version = r.claudeCodeVersion;
+        }
+        if (!out) { skipFor(cut && !agentsStopped ? 'budget' : 'failed'); continue; }
+        // Never the model's text as it came: cleaned, capped, screened, and every claim checked in code.
+        // Quoted thread text is bounded per item over 24 hours too: a row that changes is drafted for again, and each
+        // draft could otherwise quote another `MARK_SOURCE_BUDGET` characters. Beyond what is left, marks are `none`.
+        const since = new Date(now().getTime() - MARK_SOURCE_WINDOW_MS);
+        const res = (deps.draftFromAnswer ?? draftFromAnswer)(out, prep.corpus, Math.max(0, MARK_SOURCE_BUDGET - store.markSourceCharsSince(key, since)));
+        if (res.dropped === 'screened') { skipFor('screened'); continue; }
+        if (res.noteSentencesRemoved) report.contextNotesCut++;
+        const parts: DraftParts = {
+          ...(res.draft !== undefined ? { draft: res.draft, draftMarks: res.draftMarks ?? [] } : {}),
+          ...(res.contextNote ? { contextNote: res.contextNote } : {}),
+        };
+        // The wire's own schema is the last word: one ruling the plane refuses would refuse its whole post.
+        if (!Ruling.safeParse({ itemId: NO_ITEM, ...rec.ruling, ...parts }).success) { skipFor('failed'); continue; }
+        if (res.dropped === 'overCap') report.draftsSkipped.overCap++;
+        else if (res.dropped === 'overMarks') report.draftsSkipped.overMarks++;
+        else if (res.dropped === 'empty') report.draftsSkipped.failed++;
+        else {
+          report.drafts++;
+          report.draftMarks += res.check?.marks.length ?? 0;
+          report.draftUnsourcedMarks += res.check?.unsourced ?? 0;
+          report.draftMarksOverBudget += res.check?.overBudget ?? 0;
+          report.draftMarksMerged += res.check?.merged ?? 0;
+          store.noteMarkSourceChars(key, res.check?.sourceChars ?? 0, now(), since);
+        }
+        if (parts.contextNote) report.contextNotes++;
+        decide(parts, version, hasDraftParts(parts) ? draftFor : null);
       }
     }
 
-    report.holdSummary = report.holds ? `holds today: ${report.holds} (${[...new Set(flagged.filter((f) => store.get(f.key)!.state === 'held').map((f) => f.kind))].join(', ')})` : 'holds today: 0';
+    // ── T4 P5. The outcome step: its page reads and its post, after this sweep's own work, before its rulings post ──
+    // M3 (review of 12/3): here, so that the connections page and the outcome thread reads cannot take the model budget
+    // or the agent steps from new items. I4 by construction: the watches were fixed by the plan, and a watch is made
+    // only where a rulings post is answered, below this point.
+    if (octx && plan) {
+      await outcomeStep(octx, plan);
+      await postOutcomes(octx);
+      // L6: an outcome read whose messages the instruction screen hit put its item back to `posted` with the hold as its
+      // record. That hold goes out now: in this sweep, and before any ruling (as every hold does).
+      const before = new Set(flagged.map((f) => f.key));
+      await postHolds(store.keysInState('posted').map((k) => store.get(k)!).filter((it) => holdOf(it.body, it.extract) !== null && !before.has(it.key)));
+    }
+
+    // ── 9c. Post rulings ──────────────────────────────────────────────────────────────
+    // After every hold of this sweep (`postHolds`). A ruling held back for its draft waits.
+    // A ruling's draft, marks and note go only when `draftPartsAllowed` says so at this point.
+    const forPost = (it: StoredItem): Omit<Ruling, 'itemId'> => {
+      const { draft, draftMarks, contextNote, ...bare } = it.ruling!.ruling;
+      if (draft === undefined && draftMarks === undefined && contextNote === undefined) return bare;
+      return draftPartsAllowed(cfg.draft.enabled, it, it.kind === 'dm' ? store.getThread(it.key) : null) ? it.ruling!.ruling : bare;
+    };
+    /** Take the draft parts off a kept ruling for good, and say why (a code, never text). The item stays `ruled`: its ruling is still to be posted. */
+    const strip = (it: StoredItem, why: string): StoredItem => {
+      const rec: RulingRecord = it.ruling!;
+      const ruling = { ...rec.ruling };
+      delete ruling.draft;
+      delete ruling.draftMarks;
+      delete ruling.contextNote;
+      store.setRuling(it.key, {
+        ruling, claudeCodeVersion: rec.claudeCodeVersion, drafted: true, draftRefused: why,
+        ...(rec.drafterVersion !== undefined ? { drafterVersion: rec.drafterVersion } : {}),
+      });
+      return store.get(it.key)!;
+    };
+    /**
+     * The checks on a KEPT draft just before its post (made in this sweep or an earlier one whose post failed):
+     *   L2  the skip list, again: a person listed since the draft was made gets none (and with an unreadable list, nobody);
+     *   L1  a dm's draft answers the newest message its thread had when it was written. If the stored thread ends on
+     *       another message now, the draft answers an older one: it is dropped and the ruling goes bare.
+     */
+    const beforePost = (it: StoredItem): StoredItem => {
+      if (!cfg.draft.enabled || !hasDraftParts(it.ruling!.ruling)) return it;
+      const th = it.kind === 'dm' ? store.getThread(it.key) : null;
+      if (listed(it, th)) { report.draftsSkipped.list++; return strip(it, 'list'); }
+      if (it.kind === 'dm') {
+        const forMsg = it.ruling!.draftFor;
+        const newest = newestOf(th);
+        if (!forMsg || !newest || newest.hash !== forMsg.hash || newest.time !== forMsg.time) { report.draftsStale++; return strip(it, 'stale'); }
+      }
+      return it;
+    };
+    /** M2: the plane refused this ruling's draft parts. They are taken off, the code is recorded, and the ruling waits (bare) for the second post of this sweep. */
+    const refusedByPlane = (it: StoredItem, code: string) => {
+      strip(it, code);
+      report.draftsRefusedByPlane[code] = (report.draftsRefusedByPlane[code] ?? 0) + 1;
+      report.rejections.push({ path: '/v1/rulings', code });
+    };
+    const ruledKeys = store.keysInState('ruled').filter((k) => !heldBack.has(k));
+    for (let i = 0; i < ruledKeys.length && posting; i += CAPS.rulingsPerPost) {
+      let batch = ruledKeys.slice(i, i + CAPS.rulingsPerPost).map((k) => beforePost(store.get(k)!));
+      // Round 1: the rulings as kept. Round 2, only when the plane refused draft parts in round 1: those rulings, bare.
+      for (let round = 1; round <= 2 && posting && batch.length; round++) {
+        const rulings: Ruling[] = batch.map((it) => ({ itemId: it.itemId!, ...forPost(it) }));
+        // What of a draft left with each ruling, as counts (the texts are in this post's body, on the `sent` line).
+        const withDraft = rulings.filter((r) => r.draft !== undefined || r.contextNote !== undefined);
+        const drafts = Object.fromEntries(withDraft.map((r) => [r.itemId, {
+          draftChars: r.draft?.length ?? 0,
+          noteChars: r.contextNote ? r.contextNote.stands.length + r.contextNote.wants.length : 0,
+          marks: r.draftMarks?.length ?? 0,
+          unsourcedMarks: r.draftMarks?.filter((m) => m.source.kind === 'none').length ?? 0,
+          markSourceChars: r.draftMarks?.reduce((n, m) => n + (m.source.kind === 'span' ? m.source.text.length : 0), 0) ?? 0,
+        }]));
+        const refusedBefore = Object.fromEntries(batch.filter((it) => it.ruling!.draftRefused !== undefined).map((it) => [it.itemId!, it.ruling!.draftRefused]));
+        const note = {
+          harness: 'claude-code', claudeCodeVersion: Object.fromEntries(batch.map((it) => [it.itemId!, it.ruling!.claudeCodeVersion])),
+          ...(withDraft.length ? {
+            drafts,
+            drafter: { model: cfg.models.drafter, promptHash: DRAFTER_PROMPT_HASH, claudeCodeVersion: Object.fromEntries(batch.filter((it) => it.ruling!.drafterVersion !== undefined).map((it) => [it.itemId!, it.ruling!.drafterVersion])) },
+          } : {}),
+          // Why a ruling that had a draft goes without it: the plane's code, `stale` or `list`. Never text.
+          ...(Object.keys(refusedBefore).length ? { draftsTakenOff: refusedBefore } : {}),
+        };
+        const res = await plane.post('/v1/rulings', { rulings }, note);
+        if (!res.ok) {
+          // M2 (b): the validator refused the whole post for a draft part. Strip the ruling(s) it names (all with draft
+          // parts when it names none) and post again, once. Any other failure, and a second refusal, is kept for the next sweep.
+          const refusal = round === 1 ? draftRefusalOf(res, rulings) : null;
+          if (!refusal) { posting = false; report.stops.push(`posting rulings failed (${res.error}); kept for the next sweep`); break; }
+          for (const idx of refusal.indexes) refusedByPlane(batch[idx]!, refusal.code);
+          batch = batch.map((it) => store.get(it.key)!);
+          continue;
+        }
+        const again: StoredItem[] = [];
+        for (const o of (res.body as { rulings: Array<{ itemId: string; status: string; code?: string; rulingId?: unknown }> }).rulings) {
+          const it = batch.find((x) => x.itemId === o.itemId);
+          if (!it) continue;
+          const sent = rulings.find((r) => r.itemId === o.itemId);
+          // M2 (a): this one ruling was refused for its draft parts (e.g. `DRAFT_ON_HELD_ITEM`). It is not done: it goes again, bare.
+          if (o.status === 'rejected' && round === 1 && sent && hasDraftParts(sent) && DRAFT_REFUSAL_CODES.has(o.code ?? '')) {
+            refusedByPlane(it, o.code!);
+            again.push(store.get(it.key)!);
+            continue;
+          }
+          store.setState(it.key, 'done');
+          if (o.status === 'rejected') report.rejections.push({ path: '/v1/rulings', code: o.code ?? 'rejected' });
+          else {
+            report.rulings++;
+            if (sent?.draft !== undefined) report.draftsPosted++;
+            // F7 piece 3: a ruling the ledger had lost is back. Under another id when the item came back as an earlier
+            // observation: what was watched and observed for the lost one moves to the one the ledger now holds.
+            if (witness && typeof o.rulingId === 'string') store.witnessRulingBack(it.key, it.contentHash, o.rulingId, sweepId);
+            // T4 P5: the plane's id for the ruling is kept, with the draft as posted. Watched from the NEXT sweep on.
+            // Nothing of the verdict is read: a silent ruling and a shown one are the same here.
+            if (outcomesOn) watchAcknowledged({ store, pack, mHash, sweepId, now, ref, report: report.outcomes, repliedRows }, it, o.rulingId, sent?.draft, itemMeta.get(it.key));
+          }
+        }
+        batch = again;
+      }
+    }
+
+    // ── T4 P2.5. The other thread summaries: last, so the budget goes to extracting, ruling and drafting first ──
+    // Not with `reads.maxThreads` 0: thread work is off, and a backlog from when it was on waits.
+    for (const key of cfg.reads.maxThreads > 0 ? store.threadsNeedingSummary() : []) await summarizeThread(key);
+
+    // ── T4 P5 piece I. The baseline replay: last, so it can take nothing from the sweep's own work ──
+    if (cfg.baseline.enabled) {
+      report.baseline = await baselineStep({
+        // The replay's ruler gets the rules server frozen at empty, and every one of its steps is recorded by code only.
+        cfg, store, manifest: pack.manifest, mHash, now, plane, rulesMcp: mcp.rulesReplay,
+        step: (name, plan, prompt) => step(name, plan, prompt, undefined, undefined, undefined, true),
+        clockMs: deps.monotonicMs ?? (() => performance.now()),
+        callsLeft: () => cfg.budget.maxModelCalls - report.modelCalls,
+        agentsStopped: () => agentsStopped,
+        sweepShort: () => report.budgetHit || !posting,
+      });
+    }
+
+    report.holdSummary = `${report.holds ? `holds today: ${report.holds} (${[...new Set(flagged.filter((f) => store.get(f.key)!.state === 'held').map((f) => f.kind))].join(', ')})` : 'holds today: 0'}${report.holdsLocal ? `; held on this machine only, the plane did not take the hold: ${report.holdsLocal}` : ''}${report.holdsRequeued ? `; hold refused because the plane did not know the item, posted again by the next sweep: ${report.holdsRequeued}` : ''}`;
     return finish(report.status === 'stopped' ? 'stopped' : 'ok');
+  } catch (e) {
+    // The copy guard got no answer mid-run (CG-b fix round 1, Q3): the ledger is away, not a copy. Failed closed (the row
+    // stays open, the next run sends it again), and the run ends OFFLINE, as an unanswered preflight does: a scheduled
+    // job tells the ledger being away from a refusal by the status and the exit code.
+    if (e instanceof WitnessStop && e.code === EDGE_GUARD_NO_ANSWER) { report.mode = 'offline'; report.offlineReason = e.message; report.stops.push(`offline (${e.message})`); return finish('ok'); }
+    if (e instanceof WitnessStop) { report.stops.push(e.message); return finish('refused'); }
+    if (!(e instanceof LockLost)) throw e;
+    report.stops.push(LOCK_LOST_MESSAGE);
+    return finish('lock-lost');
   } finally {
+    (witness as WitnessSession | null)?.journal.close();
     store.close();
     rmSync(work, { recursive: true, force: true });
   }
