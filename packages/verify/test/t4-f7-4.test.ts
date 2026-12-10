@@ -164,12 +164,22 @@ describe('--receipts: the file is read strictly, and a file that cannot be used 
 });
 
 describe('check 7 without a file, and with a file that has nothing to say', () => {
-  it('a log with no receipt, no restore marker and no nonce-made item: check 7 is the line it always was', () => {
+  it('GUARD: a log with no receipt, no restore marker and no nonce-made item: the JSON is what it always was; the line says the log holds no receipt, never "not in this version"', () => {
     const s = new Story().warm().open(SEED_1);
     s.rule(s.pick(true), DM_REPLY);
     const r = verify(s.events());
     expect(c7(r)).toEqual({ id: 7, name: 'receipts and events match', status: 'not-in-this-version' });
-    expect(formatReport(r)).toContain(`check 7  ${'receipts and events match'.padEnd(48)}  not in this version\n`);
+    // 12/10: check 7 has been built since 0.12.0, so its line says what is true of THIS log (as piece 7 did for checks 1 and 3).
+    const text = formatReport(r);
+    expect(text).toContain(`check 7  ${'receipts and events match'.padEnd(48)}  nothing to check  (this log holds no receipt, so there is nothing to match: `
+      + 'check 7 needs a log whose ledger gives your edge receipts, and your edge\'s receipts file)\n');
+    expect(text).not.toMatch(/check 7 [^\n]*not in this version/);
+    // Checks 4, 5 and 6 really are not built: their lines are unchanged.
+    for (const [id, name] of [[4, 'every settle was allowed'], [5, 'nothing under the person\'s name settled'], [6, 'misses led to stretches, returns and resets']] as const) {
+      const line = text.split('\n').find((l) => l.startsWith(`check ${id}  `));
+      expect(line, name).toMatch(/ {2}not in this version$/);
+    }
+    expect({ ok: r.ok, exit: exitCode(r, false) }).toEqual({ ok: true, exit: 0 });
   });
 
   it('GUARD: a log with receipts and no file is PARTIAL RECEIPTS_NOT_CHECKED (exit 3), and the line says how to export the file', () => {
@@ -189,6 +199,8 @@ describe('check 7 without a file, and with a file that has nothing to say', () =
     const r = verify(s.events(), empty);
     expect(c7(r)).toEqual({ id: 7, name: 'receipts and events match', status: 'not-in-this-version', detail: 'a receipts file was given: it holds no receipt and this log holds none, so there is nothing to check it against' });
     expect(r.ok).toBe(true);
+    // Its line keeps its own sentence, under the same status word as the no-file line.
+    expect(formatReport(r)).toContain(`check 7  ${'receipts and events match'.padEnd(48)}  nothing to check  (a receipts file was given: it holds no receipt and this log holds none, so there is nothing to check it against)\n`);
   });
 
   it('GUARD: a file with no receipt on a log that DOES hold receipts is PARTIAL RECEIPTS_FILE_HOLDS_NONE, never a pass', () => {

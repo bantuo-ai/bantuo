@@ -132,7 +132,8 @@ describe('the command line', () => {
     const r = run(exportFile());
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(/check 1 {2}hash chain\s+pass/);
-    expect(r.stdout).toMatch(/check 7 .*not in this version/);
+    expect(r.stdout).toMatch(/check 7 .*nothing to check {2}\(this log holds no receipt/);
+    expect(r.stdout).toMatch(/check 6 .*not in this version/);
   });
 
   it('exits 1 and names the seq on a tampered export', () => {

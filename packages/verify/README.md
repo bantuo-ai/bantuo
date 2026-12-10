@@ -89,7 +89,8 @@ manifest scored a check, what time "now" is). It still has limits, and it states
   without your receipts file gets PARTIAL; with it, they are trusting your file, which is
   unsigned. Nothing here touches a replay: only the edge can re-run one.
 
-**PARTIAL.** A check can come out `pass`, `FAIL`, `PARTIAL` or `not in this version`.
+**PARTIAL.** A check can come out `pass`, `FAIL`, `PARTIAL` or `not in this version`
+(check 7 on a log with no receipt prints `nothing to check`; see "Check 7").
 PARTIAL means no rule of the log is broken and the check still cannot stand behind
 everything it looked at. It is not a pass: the report's last line is then
 `result: PARTIAL: ...` and never `every implemented check passes`. What is partial in this
@@ -150,14 +151,14 @@ opened (check 3, `EPOCH_OVERDUE`).
 | 4 | Every settle was allowed: the type was settling, the rule was accepted, the checks pass again | Not yet |
 | 5 | Nothing was settled or executed under the person's name, and nothing on hold was settled | Not yet |
 | 6 | Misses led to stretches, returns and resets at the right `seq` | Not yet |
-| 7 | Receipts and events match both ways: the log against the record the person's own edge keeps (`--receipts`) | For a log that holds receipts. Steps 7a to 7g: see "Check 7". A log with no receipt: `not in this version`, as before |
+| 7 | Receipts and events match both ways: the log against the record the person's own edge keeps (`--receipts`) | For a log that holds receipts. Steps 7a to 7g: see "Check 7". A log with no receipt: `nothing to check`, and the line says the log holds no receipt |
 | 8 | Every observed outcome follows its ruling, by sequence and by time, and is one the pack manifest declares, with the manifest's actions | Yes. PARTIAL when a check was scored under a manifest that is not on the verifier's own list |
 | 9 | A silently ruled item is on no card before its outcome | Yes |
 | 10 | Every recommendation shaped by the person's past choices recomputes from the log as it stood at that verdict | Yes |
 | 11 | Every baseline replay report (`replay.run`) adds up and is anchored to the log. Adds up: no count above its turns, at most 40 turns, one tuple hash, the two runs no further apart on the person than the turns they disagreed on, a time not after its own event and not more than 30 days before it. Anchored: its manifest is among the file's manifests (or `--manifests`) and declares `dm` on its channel; a ruling of that channel and kind was recorded under its tuple hash earlier in the log, at most 30 days before it; no report of the same channel, kind and tuple stands inside 6 days before it | Yes. It checks that the numbers are possible and that the report is not free-floating. It cannot check that they are true: the conversations never leave the person's machine, so nobody else can re-run a replay. Nor can it check, from a file, that the tuple's extractor version is the manifest's (the log holds the tuple's hash only) or how many items the ledger knew: the ledger's door checks those |
 
-A check that isn't in this version is reported as `not in this version`, never as
-passing.
+A check that isn't in this version (checks 4, 5 and 6) is reported as `not in this version`,
+never as passing.
 
 A failure of checks 3, 8, 9 or 10 names the check, the `seq` of the event, and a code
 (`DRAW_MISSING at seq 30`), then what the code means in fixed words. When a failure involves
@@ -716,8 +717,8 @@ writes nothing to that journal afterwards and will not witness from that data fo
 
 | The log | The file | Check 7 |
 | --- | --- | --- |
-| No receipt, no restore marker, no nonce-made item | None | `not in this version`, as it always was |
-| The same | Holds no receipt | The same status, and a sentence: there is nothing to check it against |
+| No receipt, no restore marker, no nonce-made item | None | `nothing to check  (this log holds no receipt, so there is nothing to match: check 7 needs a log whose ledger gives your edge receipts, and your edge's receipts file)`. Before 12/10 the line said `not in this version`; the JSON still says `"status": "not-in-this-version"`, with no `detail` |
+| The same | Holds no receipt | `nothing to check`, and a sentence: there is nothing to check it against |
 | The same | Holds receipts | FAIL `RECEIPT_NOT_IN_LOG`: the edge was given receipts this log does not hold (a log made again without them) |
 | Witnessed | None | PARTIAL `RECEIPTS_NOT_CHECKED` (exit 3) |
 | Witnessed | Damaged | PARTIAL `RECEIPTS_FILE_DAMAGED` |
@@ -1985,10 +1986,19 @@ changes a result.
      longer tells a person with one install to "report it": the rulings that hold the cut
      may be their own, from the stretch the record does not hold (see the table under "How
      old a cut may be");
-  4. `--help`: the `--json` line is aligned with the others, after a blank line.
+  4. `--help`: the `--json` line is aligned with the others, after a blank line;
+  5. (12/10, after the founder's first run on his own log) check 7's line for a log with NO
+     receipt, no restore marker and no nonce-made item no longer says `not in this version`
+     (false since 0.12.0). It says `nothing to check  (this log holds no receipt, so there is
+     nothing to match: check 7 needs a log whose ledger gives your edge receipts, and your
+     edge's receipts file)`. With a receipts file that holds none either, the status word is
+     the same and its own sentence is kept. Text only: the JSON keeps
+     `"status": "not-in-this-version"` and gains no `detail` (a machine reader's code, and
+     the ledger's own tests read it). Checks 4, 5 and 6 are not built and still say `not in
+     this version`.
   So the 0.17.0 entry's "every other input reads as 0.16.0 read it, but for the version
   line" no longer holds word for word: a log with no receipt now differs from 0.16.0 on
-  check 1's and check 3's text too, never on a status. Why no new number: a version number
+  check 1's, check 3's and check 7's text too, never on a status. Why no new number: a version number
   tells a reader which published text to expect, and 0.17.0 has not been published. Every
   copy of 0.17.0 that will ever exist outside this repo will carry these words.
 

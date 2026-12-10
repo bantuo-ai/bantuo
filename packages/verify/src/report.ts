@@ -6,6 +6,7 @@ import { parseExport, parseManifests } from './export-file.ts';
 import { parseReceipts } from './receipts-file.ts';
 import { contentHashLines, contentHashReport, type ContentHashReport } from './keyed.ts';
 import { answersLines, answersReport, type AnswersReport } from './answers.ts';
+import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
 
 /**
  * The verifier's own version, printed on every report. Patch: wording only. Minor: it reads
@@ -447,7 +448,7 @@ export function resultLine(r: Pick<Report, 'ok' | 'partial' | 'checks'> & { read
   return 'result: FAILED';
 }
 
-/** One line per check: `check 1  hash chain  pass  (…)`, `FAIL at seq 30 (…)`, `PARTIAL at seq 30 (…)`, or `not in this version`. */
+/** One line per check: `check 1  hash chain  pass  (…)`, `FAIL at seq 30 (…)`, `PARTIAL at seq 30 (…)`, `not in this version` (checks 4 to 6), or, for check 7 on a log with no receipt, `nothing to check  (this log holds no receipt…)`. */
 export function formatReport(r: Report): string {
   const lines = [`bantuo-verify ${r.verifier}${r.personId ? `  person ${r.personId}` : ''}`];
   if (r.problem) lines.push(`cannot verify: ${r.problem}`);
@@ -457,10 +458,13 @@ export function formatReport(r: Report): string {
     const status = c.status === 'fail'
       ? `FAIL${c.seq !== undefined ? ` at seq ${c.seq}` : ''}`
       : c.status === 'partial' ? `PARTIAL${c.seq !== undefined ? ` at seq ${c.seq}` : ''}`
-        : c.status === 'pass' ? 'pass' : 'not in this version';
+        : c.status === 'pass' ? 'pass'
+          // Check 7 is built (0.12.0): its "not-in-this-version" means the log holds no receipt, and the line says so (12/10).
+          : c.id === 7 ? WITNESS_NOTHING_TO_CHECK : 'not in this version';
+    const detail = c.id === 7 && c.status === 'not-in-this-version' ? (c.detail ?? WITNESS_NO_RECEIPT) : c.detail;
     // A detail of several lines (check 7 with a receipts file) is printed under the check's own line, one short line each.
-    if (c.detail !== undefined && c.detail.includes('\n')) lines.push(`check ${c.id}  ${c.name.padEnd(48)}  ${status}`, ...c.detail.split('\n').map((l) => `    - ${l}`));
-    else lines.push(`check ${c.id}  ${c.name.padEnd(48)}  ${status}${c.detail ? `  (${c.detail})` : ''}`);
+    if (detail !== undefined && detail.includes('\n')) lines.push(`check ${c.id}  ${c.name.padEnd(48)}  ${status}`, ...detail.split('\n').map((l) => `    - ${l}`));
+    else lines.push(`check ${c.id}  ${c.name.padEnd(48)}  ${status}${detail ? `  (${detail})` : ''}`);
   }
   if (r.manifests) lines.push(...manifestLines(r.manifests));
   const used = r.cut?.age?.files.some((f) => f.state === 'used') === true;
