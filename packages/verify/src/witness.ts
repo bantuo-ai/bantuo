@@ -119,6 +119,15 @@ import { afterCutWait, CUT_CLOCKS_ALLOWANCE_DAYS, CUT_FRESH_DAYS, CUT_LIMITS, DA
  */
 export const WITNESS_CHECK_NAME = 'receipts and events match';
 
+/**
+ * Check 7's printed status and sentence for a log that holds NO receipt, no restore marker and no nonce-made item (fix of
+ * 12/10, still 0.17.0). Check 7 has been built since 0.12.0, so the report no longer prints "not in this version" for it:
+ * the true word is that this log holds nothing for check 7 to match. The ending is the one piece 7 gave check 1 and
+ * check 3 (`CHAIN_LIMITS`, `DRAW_LIMITS`). Text only: the JSON keeps `status: 'not-in-this-version'` and gains no field.
+ */
+export const WITNESS_NOTHING_TO_CHECK = 'nothing to check';
+export const WITNESS_NO_RECEIPT = 'this log holds no receipt, so there is nothing to match: check 7 needs a log whose ledger gives your edge receipts, and your edge\'s receipts file';
+
 export const WITNESS_FAIL_CODES = ['RECEIPT_NOT_IN_LOG', 'RECEIPT_AFTER_HEAD', 'RECEIPT_ORDER', 'RESTORE_FLAG_FALSE', 'SENT_NOT_IN_LOG', 'SENT_DIFFERS', 'SEAT_EVENT_NOT_SENT',
   'SEAT_NOT_IN_ANY_FILE', 'ITEM_ADOPTED_NOT_OLDER', 'ANCHOR_DIFFERS', 'SEAT_EVENT_AFTER_RETIREMENT',
   // Piece 6 (0.15.0), a cut export only: a receipt the edge was given is still missing from the export after longer than any rule of the ledger allows.
