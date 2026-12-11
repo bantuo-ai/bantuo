@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { linkedin } from '@bantuo/packs';
 import { blindIndex, open, seal } from '../src/crypto.ts';
@@ -264,6 +265,14 @@ describe('the ruler\'s rules server', () => {
     expect(JSON.parse(call.result.content[0]!.text)).toEqual({ rules: [] });
     expect(handle({ id: 3, method: 'tools/call', params: { name: 'send_message' } })).toMatchObject({ error: { code: -32602 } });
     expect(handle({ method: 'notifications/initialized' })).toBeNull();
+  });
+
+  it('GAP-194: stays read-only by construction: imports only stdio plumbing, never fs, net, http or child_process', () => {
+    const src = readFileSync(fileURLToPath(new URL('../src/rules-mcp.ts', import.meta.url)), 'utf8');
+    const imports = [...src.matchAll(/^import\s.*?from\s+'([^']+)'/gm)].map((m) => m[1]).sort();
+    expect(imports).toEqual(['node:readline', 'node:url']);
+    expect(src).not.toMatch(/\b(require|import)\s*\(/);
+    expect(src).not.toMatch(/\bfetch\s*\(|process\.env|writeFile|appendFile|spawn|exec(File)?\s*\(/);
   });
 
   it('runs as a stdio process', async () => {

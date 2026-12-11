@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { foldAll, genesisHash, link, type ChainedEvent, type Hex256 } from '@bantuo/core';
 import { verifyText } from '../src/report.ts';
 import { exportFile, format2Folds, PERSON, records } from './fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /** Tests for the findings of the 12/2 security review of this package. */
 
@@ -61,7 +62,7 @@ describe('large exports fold in linear time (finding 4)', () => {
     let prev = genesisHash(PERSON);
     const events: ChainedEvent[] = [...base, ...many].map((r, i) => { const e = link(prev, r, i + 1); prev = e.hash; return e; });
     const t0 = performance.now();
-    const r = verifyText(JSON.stringify({ ...exportFile(), events, folds: format2Folds(events) }));
+    const r = verifyText(JSON.stringify({ ...exportFile(), events, folds: format2Folds(events) }), neverGotReceipt());
     expect(r.ok).toBe(true);
     expect(performance.now() - t0).toBeLessThan(10_000);
   });

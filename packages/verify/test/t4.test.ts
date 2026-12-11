@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { canonicalize } from '@bantuo/core';
 import { formatReport, VERIFIER_VERSION, verifyText } from '../src/report.ts';
 import { chained, exportFile, exportFileV1, records, recordsT3, recordsWithHold } from './fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * T4 P3.1: `ruling.recorded` may carry `hasContextNote` and `unsourcedMarks`. Both are
@@ -9,7 +10,7 @@ import { chained, exportFile, exportFileV1, records, recordsT3, recordsWithHold 
  * T4 verifies as it did, and one whose rulings carry the fields verifies too.
  */
 
-const verify = (x: unknown) => verifyText(JSON.stringify(x));
+const verify = (x: unknown) => verifyText(JSON.stringify(x), neverGotReceipt());
 /** The same story, with the T4 fields on every ruling (as a plane writes them for a draft with a note and marks). */
 const withT4 = (recs = recordsT3()) => recs.map((r) => (r.type === 'ruling.recorded'
   ? { ...r, payload: { ...r.payload, hasDraft: true, hasContextNote: true, unsourcedMarks: 2 } } : r));
@@ -75,7 +76,7 @@ describe('a payload key this verifier does not know (review of 12/3, L5)', () =>
     const r = verify(x);
     expect(r.ok).toBe(false);
     expect(r.verifier).toBe(VERIFIER_VERSION);
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
     const c2 = r.checks.find((c) => c.id === 2)!;
     expect(c2).toMatchObject({ status: 'fail', seq });
     expect(c2.detail).toContain('BAD_PAYLOAD: ruling.recorded');

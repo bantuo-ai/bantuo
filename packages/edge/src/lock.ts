@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeSync, type Stats } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -253,12 +253,28 @@ function tidy(dataDir: string, file: string, token: string): void {
   }
 }
 
+/** The data folder's mode (GAP-195): only its owner may enter it. */
+export const DATA_DIR_MODE = 0o700;
+
+/**
+ * Take every group and other bit off a folder; the owner's bits are left as they are (a folder its owner made read-only
+ * stays read-only: this tightens, it never widens). Never throws: a folder it cannot change is left.
+ */
+export function tightenDir(dir: string): void {
+  try {
+    const m = statSync(dir).mode & 0o777;
+    if ((m & 0o077) !== 0) chmodSync(dir, m & 0o700);
+  } catch { /* left as it is */ }
+}
+
 /**
  * Take the sweep lock of a data folder, or say who holds it. Never throws for a held lock;
  * throws only when the folder cannot be written at all (as the sweep's own first write would).
  */
 export function acquireSweepLock(dataDir: string, now: Date, deps: LockDeps = {}): SweepLock {
-  mkdirSync(dataDir, { recursive: true });
+  // GAP-195: the data folder (the store, the settled logs, the run records) is its owner's only: 0700, an existing one tightened.
+  mkdirSync(dataDir, { recursive: true, mode: DATA_DIR_MODE });
+  tightenDir(dataDir);
   const file = join(dataDir, LOCK_FILE);
   const pid = deps.pid ?? process.pid;
   const mine: LockHolder = { pid, procStart: (deps.procStart ?? processStart)(pid), startedAt: now.toISOString(), token: randomBytes(16).toString('hex') };

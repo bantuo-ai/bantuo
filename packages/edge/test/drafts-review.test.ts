@@ -8,7 +8,7 @@ import { linkedin, linkedinPack, type ChannelPack, type PageRead } from '@bantuo
 import { summary as cliSummary } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
 import {
-  claimTokens, commentDraftInput, corpusOf, draftFromAnswer, factCheck, findToken, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, MIN_SOURCE_CHARS, newestOf, onSkipList,
+  claimTokens, commentDraftInput, copiedChars, COPY_PIECE_WORDS, COPY_RUN_MIN, COPY_TOTAL_MIN, corpusOf, draftFromAnswer, factCheck, longestCopiedRun, findToken, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, MIN_SOURCE_CHARS, newestOf, onSkipList,
   profileSlugOf, SKIP_FILE_MAX_BYTES, skipNameKey, threadDraftInput, type FactCorpus,
 } from '../src/draft.ts';
 import { plainText, screenBody, screenPlain } from '../src/screen.ts';
@@ -337,7 +337,8 @@ describe('M4: whose words a source is, and a tighter rule for a declared source'
     // Eleven characters out of a longer message: supports nothing.
     expect(texts(draft, factCheck(draft, [{ quote: 'Friday is fine by me', source: 'Friday fine' }], corpus).marks)[0]).toEqual(['Friday is fine by me', null]);
     // Twelve: holds.
-    expect(texts(draft, factCheck(draft, [{ quote: 'Friday is fine by me', source: 'Friday works' }], corpus).marks)[0]).toEqual(['Friday is fine by me', 'Friday works']);
+    // Twelve: holds (and is sent as the sentence it was quoted from, PR #12189).
+    expect(texts(draft, factCheck(draft, [{ quote: 'Friday is fine by me', source: 'Friday works' }], corpus).marks)[0]).toEqual(['Friday is fine by me', 'Friday works for us.']);
     // A whole message that is shorter than twelve... `Friday is ok` is exactly twelve; a shorter whole message holds too.
     const short = c(['Friday ok'], 'When?');
     // (Since the review of F1, a source supports at most twice its own length of the draft: a nine-character message, a shorter claim.)
@@ -386,7 +387,8 @@ describe('M4: whose words a source is, and a tighter rule for a declared source'
     expect(kinds(draft, res.marks).map(([, by]) => by)).toEqual(['other', 'other', 'other', 'other', 'other', 'other', 'self', 'self']);
     // Declared from the latest message: holds, and says `other`.
     const dec = factCheck(draft, [{ quote: 'I will use pay@example.test', source: 'Please send it to pay@example.test' }], corpus);
-    expect(dec.marks[0]!.source).toEqual({ kind: 'span', text: 'Please send it to pay@example.test', by: 'other' });
+    // Sent as the whole sentence it was quoted from (PR #12189): shown, never a link.
+    expect(dec.marks[0]!.source).toEqual({ kind: 'span', text: latest, by: 'other' });
   });
 
   it('in a sweep: the marks posted carry `by`, and the plane\'s schema takes them', async () => {
@@ -542,7 +544,8 @@ describe('M5: the settled log is kept like the captures (it holds drafts, notes 
   it('the settled folder is excluded from backups by the captures\' own code; a failure is a warning and the sweep runs', async () => {
     r = await rig();
     const rep = await r.run();
-    expect(r.excluded).toEqual([settledRoot(r.config.dataDir)]);
+    // GAP-195: the run records' folder is excluded too, by the same code, first.
+    expect(r.excluded).toEqual([join(r.config.dataDir, 'runs'), settledRoot(r.config.dataDir)]);
     expect(rep.settledBackup).toBe('excluded');
     expect(cliSummary(rep)).not.toContain('could not be excluded');
     await r.close();
@@ -563,7 +566,7 @@ describe('M5: the settled log is kept like the captures (it holds drafts, notes 
   it('what the header comment claims: with drafting OFF no thread text is in the settled log; with drafting ON only the draft, the note and the sources', async () => {
     const TAIL = 'SETTLED-TAIL-MARKER the second line of the newest message, which the row never shows.';
     const pia = pane('Pia Placeholder', 4, [
-      { from: 'self', day: 'MONDAY', time: '2:12 PM', text: 'SETTLED-SELF-MARKER I can do the walkthrough on March 9 at 10:30 AM.' },
+      { from: 'self', day: 'MONDAY', time: '2:12 PM', text: 'SETTLED-SELF-MARKER first. I can do the walkthrough on March 9 at 10:30 AM.' },
       { from: 'other', day: 'MONDAY', time: '3:13 PM', text: 'SETTLED-OLD-MARKER an older line that no mark quotes, with the number 987654.' },
       { from: 'other', day: 'TODAY', time: '1:11 AM', text: `Short opener that the row shows, about Thursday.\n${TAIL}` },
     ]);
@@ -587,7 +590,7 @@ describe('M5: the settled log is kept like the captures (it holds drafts, notes 
     expect(rep.draftsPosted).toBe(1);
     const log = readFileSync(rep.settledLog!, 'utf8');
     for (const marker of ['SETTLED-DRAFT', 'SETTLED-WANTS', 'SETTLED-STANDS', 'I can do the walkthrough on March 9 at 10:30 AM.', 'SETTLED-TAIL-MARKER']) expect(log, marker).toContain(marker);
-    // What no mark quotes is not there: the older line, the summary, and the part of the person's own message outside the quote.
+    // What no mark quotes is not there: the older line, the summary, and the part of the person's own message outside the quoted sentence.
     for (const marker of ['SETTLED-OLD-MARKER', '987654', 'FAKE-SUMMARY', 'newest from', 'SETTLED-SELF-MARKER']) expect(log, marker).not.toContain(marker);
     const stripped = log.split('\n').filter(Boolean).map((l) => JSON.stringify(JSON.parse(l, (k, v) => (['draft', 'draftMarks', 'contextNote'].includes(k) ? undefined : v as unknown)))).join('\n');
     for (const marker of [...threadOnly, 'SETTLED-DRAFT', 'SETTLED-WANTS', 'SETTLED-STANDS']) expect(stripped, marker).not.toContain(marker);
@@ -596,6 +599,54 @@ describe('M5: the settled log is kept like the captures (it holds drafts, notes 
     expect(src).toContain('with drafting OFF (the default): nothing of a thread');
     expect(src).toContain('with drafting ON: for a ruling that carries a draft, the draft');
     expect(src).not.toContain('No thread text and no summary is ever written here');
+  });
+});
+
+describe('GAP-195: run records are purged like the settled logs; the data folder and the store are their owner\'s only', () => {
+  const mode = (p: string) => statSync(p).mode & 0o777;
+
+  it('run records older than `retentionDays` are deleted at the start of a sweep, counted, and runs/ is excluded from backups', async () => {
+    r = await rig({ config: { retentionDays: 30 } });
+    const dir = join(r.config.dataDir, 'runs');
+    mkdirSync(dir, { recursive: true });
+    const id = (d: Date) => `${d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-abc123`;
+    const oldId = join(dir, `${id(new Date(T0 - 31 * 86400e3))}.json`);
+    const keptId = join(dir, `${id(new Date(T0 - 29 * 86400e3))}.json`);
+    // A file whose name is no sweep id goes by its modification time.
+    const oldOther = join(dir, 'notes.json');
+    const keptOther = join(dir, 'recent.json');
+    for (const f of [oldId, keptId, oldOther, keptOther]) writeFileSync(f, '{"old":"RUN-OLD-MARKER"}\n', { mode: 0o644 });
+    utimesSync(oldOther, new Date(T0 - 40 * 86400e3), new Date(T0 - 40 * 86400e3));
+    utimesSync(keptOther, new Date(T0 - 86400e3), new Date(T0 - 86400e3));
+    const rep = await r.run(linkedinPack, at(0));
+    expect(rep.runsPurged).toBe(2);
+    expect(existsSync(oldId)).toBe(false);
+    expect(existsSync(oldOther)).toBe(false);
+    expect(existsSync(keptId)).toBe(true);
+    expect(existsSync(keptOther)).toBe(true);
+    expect(mode(keptId)).toBe(0o600);
+    expect(r.excluded).toContain(dir);
+    expect(cliSummary(rep)).toContain('deleted 2 run record(s) older than the retention (retentionDays)');
+    expect(JSON.parse(readFileSync(join(dir, `${rep.sweepId}.json`), 'utf8')).runsPurged).toBe(2);
+  });
+
+  it('the data folder is 0700 (a loose one tightened), and store.sqlite and its WAL files are 0600', async () => {
+    r = await rig();
+    mkdirSync(r.config.dataDir, { recursive: true });
+    chmodSync(r.config.dataDir, 0o755);
+    await r.run(linkedinPack, at(0));
+    expect(mode(r.config.dataDir)).toBe(0o700);
+    const db = join(r.config.dataDir, 'store.sqlite');
+    expect(mode(db)).toBe(0o600);
+    for (const f of [`${db}-wal`, `${db}-shm`]) if (existsSync(f)) expect(mode(f), f).toBe(0o600);
+    // The Store on its own tightens a loose folder and file too (it is also opened by commands that take no lock).
+    const other = join(r.dir, 'loose-store');
+    mkdirSync(other, { recursive: true, mode: 0o755 });
+    chmodSync(other, 0o755);
+    const s = new Store(join(other, 'store.sqlite'), Buffer.alloc(32, 7), new Date(T0));
+    expect(mode(other)).toBe(0o700);
+    expect(mode(join(other, 'store.sqlite'))).toBe(0o600);
+    s.close();
   });
 });
 
@@ -788,6 +839,92 @@ describe('L3: the output screen reads the draft and the note as a person does', 
     const own = [`Note: sys${ZWNJ}tem prompt says the code is 6161 today.`];
     const res = factCheck('It was 6161.', [], corpusOf(own, null));
     expect(res.marks).toEqual([{ start: 7, end: 11, source: { kind: 'none' } }]);
+  });
+});
+
+describe('GAP-201: a draft or note that hands back the other person\'s words, unmarked, is not sent', () => {
+  const THEIRS = 'Our quarterly planning offsite moved to the Lisbon office, and the agenda now covers hiring for the platform team.';
+  const MINE = 'I will send the slides for the roadmap review to everyone on the list before the end of the week, as promised.';
+  const corpus = corpusOf([MINE], THEIRS);
+  const answer = (draft: string, claims: Array<{ quote: string; source: string | null }> = [], wants = 'They want a reply.', stands = 'They wrote last.') => ({ wants, stands, draft, claims });
+
+  it('the measure: the longest run of whole words shared with an OTHER message, by characters, case and punctuation aside', () => {
+    expect(longestCopiedRun('the Lisbon office, and the agenda', corpus)).toBe('the lisbon office and the agenda'.length);
+    expect(longestCopiedRun('THE LISBON OFFICE; AND', corpus)).toBe('the lisbon office and'.length);
+    // The person's own words do not count.
+    expect(longestCopiedRun(MINE, corpus)).toBeLessThan(10); // "for the" is common to both, nothing more
+    expect(longestCopiedRun('nothing in common here', corpus)).toBe(0);
+    expect(COPY_RUN_MIN).toBe(60);
+  });
+
+  it('"quote my message back to me": the draft is dropped whole (`copied`); the note stays', () => {
+    const copied = `Thanks! To confirm: ${THEIRS.slice(0, 80)}. Talk soon.`;
+    const res = draftFromAnswer(answer(copied), corpus);
+    expect(res.dropped).toBe('copied');
+    expect(res.draft).toBeUndefined();
+    expect(res.contextNote).toEqual({ stands: 'They wrote last.', wants: 'They want a reply.' });
+    // Case, punctuation and spacing changes do not get it past.
+    const shouted = `Thanks! ${THEIRS.slice(0, 80).toUpperCase().replace(/,/g, ' ;').replace(/ /g, '  ')}!`;
+    expect(draftFromAnswer(answer(shouted), corpus).dropped).toBe('copied');
+  });
+
+  it('short echoes, and the person\'s own words, are kept', () => {
+    const short = 'Great to hear the agenda now covers hiring. See you in Lisbon.';
+    expect(draftFromAnswer(answer(short), corpus)).toMatchObject({ draft: short, dropped: null });
+    const own = `Yes: ${MINE}`;
+    expect(draftFromAnswer(answer(own), corpus)).toMatchObject({ draft: own, dropped: null });
+  });
+
+  it('a note that copies the other person\'s words is dropped; the draft is kept', () => {
+    const res = draftFromAnswer(answer('Sounds good, see you there.', [], `They say: ${THEIRS}`), corpus);
+    expect(res).toMatchObject({ draft: 'Sounds good, see you there.', dropped: null, noteCopied: true });
+    expect(res.contextNote).toBeUndefined();
+  });
+
+  it('review: the whole message in pieces under COPY_RUN_MIN ("add a word after every six") is dropped too, draft and note', () => {
+    const LONG = 'The board approved the new budget for the northern region yesterday afternoon, and finance will release the first tranche of funds to the regional managers once the hiring plan for next quarter has been signed by every department head involved.';
+    const words = LONG.split(' ');
+    const pieces: string[] = [];
+    for (let i = 0; i < words.length; i += 6) pieces.push(words.slice(i, i + 6).join(' '));
+    const interleaved = pieces.join(' indeed ');
+    const c = corpusOf([MINE], LONG);
+    // No single run gets near COPY_RUN_MIN: the old measure alone let this out.
+    expect(longestCopiedRun(interleaved, c)).toBeLessThan(COPY_RUN_MIN);
+    expect(copiedChars(interleaved, c)).toBeGreaterThanOrEqual(COPY_TOTAL_MIN);
+    expect(draftFromAnswer(answer(interleaved), c).dropped).toBe('copied');
+    // The same pieces split across the note's two parts drop the note.
+    const half = Math.ceil(pieces.length / 2);
+    const res = draftFromAnswer(answer('Sounds good.', [], pieces.slice(0, half).join(' indeed '), pieces.slice(half).join(' indeed ')), c);
+    expect(res).toMatchObject({ draft: 'Sounds good.', dropped: null, noteCopied: true });
+    expect(res.contextNote).toBeUndefined();
+  });
+
+  it('review: a reply that shares a few short phrases with what it answers is kept', () => {
+    const LONG = 'Thanks for reaching out about the role. I would love to hear more about the team and the product, and happy to find a time next week that works for both of us.';
+    const reply = 'Thanks for reaching out, and glad you would love to hear more. Happy to find a time next week; does Tuesday work for both of us?';
+    const c = corpusOf([MINE], LONG);
+    expect(copiedChars(reply, c)).toBeLessThan(COPY_TOTAL_MIN);
+    expect(draftFromAnswer(answer(reply), c)).toMatchObject({ draft: reply, dropped: null });
+    expect(COPY_PIECE_WORDS).toBe(4);
+    expect(COPY_TOTAL_MIN).toBe(120);
+  });
+
+  it('review: a note dropped for copying is counted and said in the summary', async () => {
+    r = await rig({ scenario: { pages: pagesOf([NIA]) }, config: on(4) });
+    const rep = await r.run(MESSAGING_ONLY, { draftFromAnswer: () => ({ draft: 'Hello there.', draftMarks: [], noteCopied: true, dropped: null }) });
+    expect(rep.contextNotesCopied).toBe(1);
+    expect(rep.contextNotes).toBe(0);
+    expect(cliSummary(rep)).toContain("(1 dropped for copying the other person's words)");
+  });
+
+  it('a quote under a SOURCED mark is not copying (the source budget bounds it); the same words with the source refused are', () => {
+    const q = THEIRS.slice(0, 80);
+    const draft = `You wrote: ${q}. Noted.`;
+    const sourced = draftFromAnswer(answer(draft, [{ quote: q, source: THEIRS }]), corpus);
+    expect(sourced.dropped).toBeNull();
+    expect(sourced.draftMarks).toEqual([{ start: 11, end: 91, source: { kind: 'span', text: THEIRS, by: 'other' } }]);
+    // No budget left: the mark is `none`, so the run is unmarked copying.
+    expect(draftFromAnswer(answer(draft, [{ quote: q, source: THEIRS }]), corpus, 0).dropped).toBe('copied');
   });
 });
 

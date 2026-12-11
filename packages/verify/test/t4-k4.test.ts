@@ -7,6 +7,7 @@ import { readLog, unkeyedUnderReceipt, WITNESS_PARTIAL_MEANING } from '../src/wi
 import { exportFile, exportFileV1 } from './fixture.ts';
 import { at, DAY, DM_REPLY, DM_SKIP, export3, goodStory, itemKeyOf, itemOf, PERSON, SEAT, SEED_1, Story } from './p5-fixture.ts';
 import { forgedAtWrite, nonceOf, SEAT_B, sentOf, UNKEYED, wItemOf, Witnessed } from './f7-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The keyed content hash, the verifier's part (0.13.0): the COUNT of keyed and unkeyed
@@ -19,7 +20,7 @@ import { forgedAtWrite, nonceOf, SEAT_B, sentOf, UNKEYED, wItemOf, Witnessed } f
 
 const h = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
 const verify = (events: ChainedEvent[], file?: ReceiptsFile | null, over: Record<string, unknown> = {}): Report =>
-  verifyText(JSON.stringify({ ...export3(events), ...over }), file == null ? {} : { receiptsText: JSON.stringify(file) });
+  verifyText(JSON.stringify({ ...export3(events), ...over }), file == null ? neverGotReceipt() : { receiptsText: JSON.stringify(file) });
 const c7 = (r: Report) => r.checks.find((c) => c.id === 7)!;
 const codes = (r: Report) => (c7(r).partials ?? []).map((p) => p.code);
 const lines = (r: Report) => formatReport(r).split('\n').filter((l) => l.startsWith('Content hashes'));
@@ -38,9 +39,9 @@ function boundary() {
 
 describe('the number on the first line (0.13.0 with this piece; 0.14.0 since the last part of piece 5 of the edge as witness)', () => {
   it('the version is on the first line of every report: one that verified, one that could not be read', () => {
-    expect(VERIFIER_VERSION).toBe('0.18.0');
-    expect(formatReport(verifyText(JSON.stringify(exportFile()))).split('\n')[0]).toBe(`bantuo-verify 0.18.0  person ${PERSON}`);
-    expect(formatReport(verifyText('{')).split('\n')[0]).toBe('bantuo-verify 0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
+    expect(formatReport(verifyText(JSON.stringify(exportFile()))).split('\n')[0]).toBe(`bantuo-verify 0.19.0  person ${PERSON}`);
+    expect(formatReport(verifyText('{')).split('\n')[0]).toBe('bantuo-verify 0.19.0');
   });
 });
 
@@ -48,7 +49,7 @@ describe('the count: how many observations are keyed by the edge, and how many a
   it('GUARD: a log with no marked observation and no receipt prints nothing new and its JSON has no new key (formats 1, 2 and 3)', () => {
     const { s } = goodStory();
     for (const file of [exportFileV1(), exportFile(), export3(s.events())]) {
-      const r = verifyText(JSON.stringify(file));
+      const r = verifyText(JSON.stringify(file), neverGotReceipt());
       expect(r.ok).toBe(true);
       expect(Object.hasOwn(r, 'contentHashes')).toBe(false);
       expect(formatReport(r)).not.toContain('Content hashes');

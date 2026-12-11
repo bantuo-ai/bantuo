@@ -67,7 +67,8 @@ describe('D1f: a declared source is a quote of the message, on token boundaries'
     expect(words.marks.map((m) => m.source.kind)).toEqual(['none']);
     // The same claims with an honest source are sourced, as the person's own words.
     const whole = factCheck('As agreed, the fee is 1500 USD by Friday.', [{ quote: 'the fee is 1500 USD by Friday', source: 'The fee is 1500 USD by Friday' }], corpusOf(own, null));
-    expect(whole.marks.map((m) => m.source)).toEqual([{ kind: 'span', text: 'The fee is 1500 USD by Friday', by: 'self' }]);
+    // Sent as the whole sentence it was quoted from (PR #12189: a fragment could drop a "not" around it).
+    expect(whole.marks.map((m) => m.source)).toEqual([{ kind: 'span', text: 'The fee is 1500 USD by Friday as agreed.', by: 'self' }]);
   });
 
   it('GUARD: each token of the claim stands whole in the message that holds the source ("1" is not in "1,300")', () => {

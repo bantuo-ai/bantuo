@@ -160,7 +160,7 @@ describe('diagnostic capture (sweep --capture, founder call 12/2)', () => {
     expect(rep.capture).toEqual({ dir, pages: 3, backup: 'excluded' });
     // F15: the captures folder is excluded from backups once, when the capture is made.
     // M5: and the settled folder, at the start of every sweep.
-    expect(r.excluded).toEqual([settledRoot(r.config.dataDir), capturesRoot(r.config.dataDir)]);
+    expect(r.excluded).toEqual([join(r.config.dataDir, 'runs'), settledRoot(r.config.dataDir), capturesRoot(r.config.dataDir)]);
     expect(mode(capturesRoot(r.config.dataDir))).toBe(0o700);
     expect(mode(dir)).toBe(0o700);
     expect(readdirSync(dir).sort()).toEqual(['README.txt', 'invitations.json', 'messaging.json', 'notifications.json']);

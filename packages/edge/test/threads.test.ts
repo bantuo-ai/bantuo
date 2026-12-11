@@ -498,6 +498,8 @@ describe('nothing of a thread leaves the machine (P2.3, P2.7)', () => {
     const runRecord = readFileSync(join(r.config.dataDir, 'runs', `${rep.sweepId}.json`), 'utf8');
     const cli = cliSummary(rep);
     expect(cli).toContain('threads: opened 5, read 4');
+    // GAP-206: the summary names the possible LinkedIn "Seen" receipt under the person's name, not just "marked read".
+    expect(cli).toContain('(threads opened: 5; each is now marked read on LinkedIn, and LinkedIn may have shown the other person a "Seen" receipt under your name)');
     const out = [...r.api.requests.map((q) => q.raw), settledFile, runRecord, cli];
     // The first line of each thread's newest message is its row's preview, which goes out today as the excerpt; every other message must not.
     let checked = 0;

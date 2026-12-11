@@ -336,6 +336,14 @@ describe('the act and its hash', () => {
     expect(actHash(Act.parse(rm))).not.toBe(actHash(Act.parse({ ...rm, ids: { credentialId: 'AbC_-2' } })));
   });
 
+  it('GAP-203: a passkey addition names no id, takes none, and hashes apart from a removal', () => {
+    const add = { type: 'passkey.add', ids: {}, person: PERSON, nonce: CONTENT_2, expiresAt: '2026-12-02T09:15:00Z' };
+    expect(Act.safeParse(add).success).toBe(true);
+    expect(Act.safeParse({ ...add, ids: { credentialId: 'AbC_-1' } }).success).toBe(false);
+    expect(Act.safeParse({ ...add, ids: { holdId: HOLD, itemId: ITEM } }).success).toBe(false);
+    expect(actHash(Act.parse(add))).not.toBe(actHash(Act.parse({ ...add, type: 'passkey.remove', ids: { credentialId: 'AbC_-1' } })));
+  });
+
   it('an act with extra fields or another type is refused', () => {
     expect(Act.safeParse({ ...ACT, note: 'x' }).success).toBe(false);
     expect(Act.safeParse({ ...ACT, type: 'rule.accept' }).success).toBe(false);

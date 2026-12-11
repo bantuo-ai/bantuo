@@ -7,6 +7,7 @@ import { SENT_WAITING_RETIRED, TAIL_CURE, TAIL_RETIRED, WITNESS_CURABLE, WITNESS
 import { FINDING_CODES } from '../src/walk.ts';
 import { at, cardOf, contentOf, DAY, DM_REPLY, DM_SKIP, export3, itemKeyOf, itemOf, MANIFEST, MANIFEST_HASH, PERSON, ridOf, SEAT, SEED_1, SEED_2, Story, TH } from './p5-fixture.ts';
 import { draftsOf, forgedLater, nonceOf, receiptsFile, SEAT_B, sentOf, wCardOf, wItemOf, Witnessed, wRidOf, type Draft } from './f7-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The edge as witness, piece 5e, the last part of piece 5 (verifier 0.14.0):
@@ -28,7 +29,7 @@ const h = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
 type Opts = { allInstalls?: boolean; exportedAt?: string; now?: string };
 const verify = (events: ChainedEvent[], files: readonly ReceiptsFile[], o: Opts = {}): Report =>
   verifyText(JSON.stringify(export3(events, o.exportedAt !== undefined ? { exportedAt: o.exportedAt } : {})),
-    { ...(files.length > 0 ? { receiptsTexts: files.map((f) => JSON.stringify(f)) } : {}), ...(o.allInstalls ? { allInstalls: true } : {}), ...(o.now !== undefined ? { now: o.now } : {}) });
+    neverGotReceipt({ ...(files.length > 0 ? { receiptsTexts: files.map((f) => JSON.stringify(f)) } : {}), ...(o.allInstalls ? { allInstalls: true } : {}), ...(o.now !== undefined ? { now: o.now } : {}) }));
 const check = (r: Report, id: number) => r.checks.find((c) => c.id === id)!;
 const c7 = (r: Report) => check(r, 7);
 const failed = (r: Report) => (c7(r).witness?.failures ?? []).map((f) => `${f.code}${f.why ? ` [${f.why}]` : ''}`);
@@ -762,7 +763,7 @@ describe('the rule on voids: a ruling is voided by a change of its item, at once
 
   it('the codes are in the closed list, and the version is 0.14.0', () => {
     expect(FINDING_CODES).toEqual(expect.arrayContaining(['VOID_NOT_AT_CHANGE', 'CHANGE_NOT_VOIDED']));
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
   });
 
   it('honest: a change voids every standing ruling at once (then the card is updated); a change of an item with no ruling voids nothing; a change that is the last thing in the log with its void: all pass', () => {

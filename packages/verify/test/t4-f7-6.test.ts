@@ -11,6 +11,7 @@ import { WITNESS_FAIL_CODES, WITNESS_FAIL_MEANING, WITNESS_FAIL_WHY_MEANING, WIT
 import { at, contentOf, DAY, DM_REPLY, DM_SKIP, export3, MANIFEST, PERSON, SEED_1, Story, TH } from './p5-fixture.ts';
 import { draftsOf, forgedLater, receiptsFile, SEAT_B, wItemOf, Witnessed, wRidOf, type Draft, type PostDraft } from './f7-fixture.ts';
 import { cutExport, writtenAt, type CutOptions } from './f7-6-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The edge as witness, piece 6, the verifier's part (0.15.0): THE CUT EXPORT (export format 5;
@@ -32,10 +33,10 @@ import { cutExport, writtenAt, type CutOptions } from './f7-6-fixture.ts';
 
 const h = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
 type Opts = { files?: readonly ReceiptsFile[]; now?: string; manifests?: PackManifest[]; allInstalls?: boolean };
-const verify = (x: object, o: Opts = {}): Report => verifyText(JSON.stringify(x), {
+const verify = (x: object, o: Opts = {}): Report => verifyText(JSON.stringify(x), neverGotReceipt({
   ...(o.files !== undefined && o.files.length > 0 ? { receiptsTexts: o.files.map((f) => JSON.stringify(f)) } : {}),
   ...(o.now !== undefined ? { now: o.now } : {}), ...(o.manifests !== undefined ? { manifestsText: JSON.stringify(o.manifests) } : {}), ...(o.allInstalls ? { allInstalls: true } : {}),
-});
+}));
 const check = (r: Report, id: number) => r.checks.find((c) => c.id === id)!;
 const c7 = (r: Report) => check(r, 7);
 const failed = (r: Report) => (c7(r).witness?.failures ?? []).map((f) => `${f.code}${f.why ? ` [${f.why}]` : ''}`);
@@ -85,7 +86,7 @@ const told = (s: ReturnType<typeof story>, days: number, o: Opts & CutOptions = 
 
 describe('format 5: format 4 plus `cut`, which names the file\'s last event', () => {
   it('the version is 0.17.0, format 5 is read, and the new codes are in the closed lists with fixed words', () => {
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
     expect([...SUPPORTED_FORMAT_VERSIONS]).toEqual([1, 2, 3, 4, 5]);
     expect(FINDING_CODES as readonly string[]).toContain('CUT_NOT_AT_WEEK_EDGE');
     expect(WITNESS_FAIL_CODES as readonly string[]).toContain('CUT_TOO_OLD');
@@ -151,7 +152,7 @@ describe('an honest cut file with the edge\'s receipts file', () => {
     expect(dm(r)).toMatchObject({ matches: 1, misses: 0, open: 0 });
     // The first lines, before check 1. No count of withheld events, and every date is the edge's own.
     const text = formatReport(r).split('\n');
-    expect(text[0]).toBe(`bantuo-verify 0.18.0  person ${PERSON}`);
+    expect(text[0]).toBe(`bantuo-verify 0.19.0  person ${PERSON}`);
     expect(text[1]).toBe(`cut  This export is CUT. It ends at seq ${s.cut}. The ledger withholds later events while a silent check or a spot-check card of a later week is hidden from you.`);
     expect(text[2]).toBe('cut  Your edge had the last receipt this file holds on 2026-12-14. Your receipts file was written on 2026-12-16: 2 days after that request was first sent. It holds 3 receipts after the cut. A later export must hold every one of them.');
     expect(text[3]).toBe('cut  Your edge\'s newest receipt from the ledger is from 2026-12-15.');

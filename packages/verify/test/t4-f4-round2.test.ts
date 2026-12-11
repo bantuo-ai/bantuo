@@ -12,6 +12,7 @@ import { statedRate,
   at, chain, contentOf, DAY, DM_REPLY, DM_SKIP, export3, INVITE_ACCEPT, INVITE_IGNORE, itemKeyOf, itemOf, MANIFEST, MANIFEST_HASH, PERSON, ridOf, SEAT, SEED_1,
   statedMeasures, Story, TH,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The second round of 12/4 on batch F4, after two reviews. The framing: a verifier cannot
@@ -31,7 +32,7 @@ import { statedRate,
  * Every test marked GUARD was run with its guard taken out on purpose and seen to fail.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number, opts: VerifyOptions = {}) => verify(x, opts).checks.find((c) => c.id === id)!;
 const statuses = (x: unknown) => Object.fromEntries(verify(x).checks.filter((c) => c.status !== 'not-in-this-version').map((c) => [c.id, c.status]));
 const partialsOf = (x: unknown, id = 3) => Object.fromEntries((check(x, id).partials ?? []).map((p) => [p.code, p.count]));
@@ -362,7 +363,7 @@ describe('the real command (`src/cli.ts`, the list the verifier ships): exit cod
   };
 
   it('the control: epochs that open and close as they should exit 0', () => {
-    const r = run(honest());
+    const r = run(honest(), '--no-receipts');
     expect(r.stdout).toContain('result: every implemented check passes');
     expect(r.status).toBe(0);
   });

@@ -464,7 +464,7 @@ const COMMON_WORDS: ReadonlySet<string> = new Set([
  * ready"). A list, not an understanding: a claim can contradict its source without any of
  * these, which is why the card never calls a sentence checked.
  */
-const TURNING_WORD = /^(?:no|not|never|none|nor|neither|nothing|nobody|nowhere|cannot|without|unable|unless|except|hardly|barely|\p{L}+n['’]t|wont|isnt|arent|wasnt|werent|dont|doesnt|didnt|cant|couldnt|wouldnt|shouldnt|hasnt|havent|hadnt|mustnt|aint|cancel\p{L}*|declin\p{L}*|refus\p{L}*|reject\p{L}*|den(?:y|ied|ies|ial)|fail\p{L}*|stop\p{L}*|delay\p{L}*|late|later|instead|only)$/u;
+const TURNING_WORD = /^(?:no|not|never|none|nor|neither|nothing|nobody|nowhere|cannot|without|unable|unless|except|hardly|barely|\p{L}+n['’]t|wont|isnt|arent|wasnt|werent|dont|doesnt|didnt|cant|couldnt|wouldnt|shouldnt|hasnt|havent|hadnt|mustnt|aint|cancel\p{L}*|declin\p{L}*|refus\p{L}*|reject\p{L}*|den(?:y|ied|ies|ial)|fail\p{L}*|stop\p{L}*|delay\p{L}*|late|later|instead|only|false|wrong|untrue|nope|nah)$/u;
 
 /** A word without its `dis-` or `un-` ("disagree" and "agree", "unable" and "able" say opposite things); the empty string when it has neither. */
 const unprefixed = (w: string): string => /^(?:dis|un)\p{L}{3,}$/u.exec(w) ? w.replace(/^(?:dis|un)/u, '') : '';
@@ -517,6 +517,309 @@ export function claimRests(quote: string, rest: string, source: string, tokens: 
   return wordsOf(quote).length <= CLAIM_FEW_WORDS || shared >= 2;
 }
 
+// ── The line a token-free claim points to, found by code (draft-source-accuracy, 12/11) ──
+
+/**
+ * A word with its English plural or verb ending taken off, for `pointedLine` only (never for a
+ * token, never for a named source): a trailing `'s`; `-ies` and `-ied` to `-y`; `-ing`; `-ed`;
+ * `-es` after s, x, z, ch or sh; `-s` (not `-ss`, `-us` or `-is`); then a doubled last consonant
+ * made single (`shipp` from `shipping`) and a last `-e` dropped. So "refunds" and "refund",
+ * "closes", "close", "closed" and "closing", "tickets" and "ticket" are one word here. Light on
+ * purpose: no dictionary, English endings only; a word of another script is left as it is.
+ * Limit: two different words can meet ("cares" and "cars", "united" and "unit"); a line still
+ * needs two shared words, half the claim's, and passes every rule below.
+ */
+export function wordKey(w: string): string {
+  let s = w.replace(/['’]s$/u, '');
+  if (s.length > 4 && /ie[sd]$/u.test(s)) s = `${s.slice(0, -3)}y`;
+  else if (s.length > 5 && s.endsWith('ing')) s = s.slice(0, -3);
+  else if (s.length > 4 && s.endsWith('ed')) s = s.slice(0, -2);
+  else if (s.length > 3 && /(?:s|x|z|ch|sh)es$/u.test(s)) s = s.slice(0, -2);
+  else if (s.length > 3 && s.endsWith('s') && !/(?:ss|us|is)$/u.test(s)) s = s.slice(0, -1);
+  if (/([b-df-hj-np-tv-z])\1$/u.test(s) && !/(?:ll|ss|ff|zz)$/u.test(s)) s = s.slice(0, -1);
+  if (s.length > 3 && s.endsWith('e')) s = s.slice(0, -1);
+  return s;
+}
+
+/** A claim in the first person is about the person or their work: it keeps the named-source rule only, never a line found by code. */
+const FIRST_PERSON = /^(?:i|me|my|mine|myself|we|us|our|ours|ourselves)(?:['’](?:m|ve|ll|d|re|s))?$/u;
+/** `pointedLine` needs at least this many of the claim's content words in the line: one shared word points nowhere useful. */
+export const POINT_MIN_SHARED = 2;
+/**
+ * Number words (review of PR #12189, F2): compared exactly, never by `wordKey` and never as
+ * "shared enough". "two thousand" is not "twenty thousand", "three weeks" not "thirteen weeks".
+ */
+export const NUMBER_WORD = /^(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?|dozens?|half|halves|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|(?:thir|four|fif|six|seven|eigh|nine)teenth|(?:twen|thir|for|fif|six|seven|eigh|nine)tieth|hundredth|thousandth|millionth|billionth)$/u;
+
+/** The words of a text as it reads (`norm`), lower case, with where each stands in `norm(text)`. */
+function wordSpans(text: string): Array<{ w: string; s: number; e: number }> {
+  const out: Array<{ w: string; s: number; e: number }> = [];
+  for (const seg of WORDS.segment(norm(text))) if (seg.isWordLike) out.push({ w: seg.segment.toLowerCase(), s: seg.index, e: seg.index + seg.segment.length });
+  return out;
+}
+
+/**
+ * A text's sentences, as offsets into `norm(text)`: split at sentence ends (`.`, `!`, `?` and
+ * their full-width forms, then white space) and at line breaks, and NOWHERE else (review of
+ * PR #12189, F1: a split at `,`, `;`, `:` or a dash cut "Not true: the refund was approved."
+ * down to "the refund was approved.").
+ */
+function sentencesOf(text: string): { n: string; spans: Array<{ s: number; e: number }> } {
+  const n = norm(text);
+  const spans: Array<{ s: number; e: number }> = [];
+  let at = 0;
+  for (const line of plainText(text).split(/\r\n?|[\n\u2028\u2029\v\f\u0085]/u)) {
+    for (const piece of ws(line).split(/(?<=[.!?])\s+|(?<=[。！？])\s*/u)) {
+      if (!piece) continue;
+      const s = n.indexOf(piece, at);
+      if (s < 0) continue;
+      spans.push({ s, e: s + piece.length });
+      at = s + piece.length;
+    }
+  }
+  return { n, spans: spans.length ? spans : [{ s: 0, e: n.length }] };
+}
+
+/** The stretch of whole sentences that holds `[a, b)`. */
+function sentencesAround(spans: ReadonlyArray<{ s: number; e: number }>, a: number, b: number): { s: number; e: number } {
+  const over = spans.filter((x) => x.e > a && x.s < b);
+  return over.length ? { s: Math.min(a, over[0]!.s), e: Math.max(b, over[over.length - 1]!.e) } : { s: a, e: b };
+}
+
+/** A CAPS.span stretch of `ctx` that holds `[a, b)` when it fits (else starts at `a`), cut at spaces. All of `ctx` when it fits. */
+function windowOf(ctx: string, a: number, b: number): { s: number; e: number } {
+  if (ctx.length <= CAPS.span) return { s: 0, e: ctx.length };
+  let s = b - a >= CAPS.span ? a : Math.max(0, Math.min(a - ((CAPS.span - (b - a)) >> 1), ctx.length - CAPS.span));
+  if (s > 0) { const sp = ctx.indexOf(' ', s); if (sp >= 0 && sp < a) s = sp + 1; }
+  let e = Math.min(ctx.length, s + CAPS.span);
+  if (e < ctx.length) { const sp = ctx.lastIndexOf(' ', e); if (sp > s && (sp >= b || b > e)) e = sp; }
+  return { s, e };
+}
+
+/**
+ * Whether the text SENT hides a word that turns its sentence round (review of PR #12189, F1 and
+ * the older gap): a `TURNING_WORD` in `context` (the whole sentence or sentences the sent text
+ * was taken from) that the claim does not have and the sent text does not show. Then the card
+ * would show an agreeing fragment of a sentence that says the opposite: refused.
+ */
+function hidesTurn(claim: string, context: string, sent: string): boolean {
+  const own = new Set(wordsOf(claim));
+  const seen = new Set(wordsOf(sent));
+  return wordsOf(context).some((w) => TURNING_WORD.test(w) && !own.has(w) && !seen.has(w));
+}
+
+/**
+ * The words that DENY, for `isDenial` (rounds 3 and 4), each a WHOLE word (so "non" is never
+ * found in "nonprofit", nor "no" in "nobody"... which is a denying word of its own):
+ *   - English: "no" (and "nooo", any run of o), "not", "nope", "nah", "never", "nobody",
+ *     "none", "nothing", "nor", "neither", "wrong", "false", "untrue", the `n't` forms with or
+ *     without their apostrophe; informal: "nvm", "jk", "kidding" ("just kidding", "lol no" with
+ *     the fillers below);
+ *   - other languages (round 4, the ledger reviewer): "nein", "non", "nee", "nej", and Korean
+ *     "아니", "아니요", "아니오".
+ * Narrower than `TURNING_WORD` on purpose: "only", "later", "stop"... turn a sentence round
+ * inside it, but "Only curious." after a line denies nothing.
+ */
+const DENIAL_WORD = /^(?:no+|not|nope|nah|never|nobody|none|nothing|nor|neither|wrong|false|untrue|\p{L}+n['’]t|isnt|arent|wasnt|werent|dont|doesnt|didnt|cant|couldnt|wont|wouldnt|shouldnt|hasnt|havent|hadnt|aint|nvm|jk|kidding|nein|non|nee|nej|아니|아니요|아니오)$/u;
+/**
+ * Denials in scripts written without spaces (round 4), matched against the WHOLE neighbour, its
+ * punctuation, symbols and white space aside: never inside longer text ("不对称", "不是我"). Chinese
+ * "不", "不是", "没有", "沒有", "不对", "不對"; Japanese "いいえ", "違う", "ちがう", "違います".
+ * Follow-up of PR #12189 (the ledger reviewer): Chinese "没"/"沒", "错"/"錯", "错了"/"錯了",
+ * "不行", each matched after its sentence-final particles are taken off (`ZH_FINAL_PARTICLES`:
+ * "不是啦", "不对啊", "错了吧"). Still whole only: "不客气", "没问题", "不用谢", "没关系", "不错",
+ * "没事" are answers, not denials, and none of them is in this set. Round 1 of that follow-up:
+ * "没了"/"沒了", and any run of "不" ("不不不", `ZH_NO_RUN`).
+ */
+const DENIAL_WHOLE: ReadonlySet<string> = new Set([
+  '不', '不是', '没有', '沒有', '不对', '不對', '没', '沒', '错', '錯', '错了', '錯了', '不行', '没了', '沒了',
+  'いいえ', '違う', 'ちがう', '違います', '아니', '아니요', '아니오',
+]);
+/** "不不不": a run of "不", whole. */
+const ZH_NO_RUN = /^不{2,}$/u;
+/**
+ * Chinese sentence-final particles, taken off the END of a neighbour before it is matched whole (any run of them):
+ * 啦 啊 哦 呢 吧 嘛 呀, and (round 1 of the follow-up; zh-TW) 喔 耶 囉 欸 的 ("不是喔", "不對喔", "不是耶", "不是的").
+ * NOT 嗎/吗: "不是嗎" asks a question ("isn't it?") and agrees; it stays pointed.
+ */
+const ZH_FINAL_PARTICLES = /[啦啊哦呢吧嘛呀喔耶囉欸的]+$/u;
+/**
+ * The closed list of words a denial may hold besides its denying words (and the claim's own
+ * content words, round 4): "Not true.", "Not really.", "Not at all.", "No way.", "Not correct.",
+ * "Not right.", "Said nobody ever.", "Not that.", "Not so.", "Just kidding.", "lol no".
+ */
+const DENIAL_FILLER: ReadonlySet<string> = new Set(['true', 'really', 'at', 'all', 'way', 'correct', 'right', 'said', 'ever', 'that', 'so', 'just', 'lol']);
+
+/**
+ * Whether a sentence, line or message DENIES the line right before it (review of PR #12189,
+ * rounds 3 and 4): every one of its words is a denying word (`DENIAL_WORD`), on the closed list
+ * (`DENIAL_FILLER`) or one of the claim's own content words ("Not approved.", "*not approved"
+ * after "The refund was approved."; compared by `wordKey`), and at least one denying word is one
+ * the claim does not have. Or the whole of it, punctuation aside, is one of `DENIAL_WHOLE`.
+ * "No.", "Not.", "*not", "Not true.", "Wrong.", "No way.", "Said nobody ever.", "Nope.", "Nah.",
+ * "Nein.", "不对", "いいえ" are denials. "No worries!", "Not sure.", "No rush.", "No pressure at
+ * all.", "Only curious.", "Not urgent though." are not: each holds a word off every list. A text
+ * with no word at all (an emoji) is no denial, and is passed over when looking for a neighbour.
+ * Stated limits: a denial in other words ("Ce n'est pas vrai", "Das stimmt nicht", "不是这样"),
+ * in another language not listed, or with any other word in it, is not read as one.
+ */
+export function isDenial(text: string, claim: string): boolean {
+  const own = new Set(wordsOf(claim));
+  const bare = norm(text).toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '').replace(ZH_FINAL_PARTICLES, '');
+  if (DENIAL_WHOLE.has(bare) || ZH_NO_RUN.test(bare)) return !own.has(bare);
+  const words = wordsOf(text);
+  const claimKeys = new Set([...contentWords(claim)].map(wordKey));
+  if (!words.length || !words.every((w) => DENIAL_WORD.test(w) || DENIAL_FILLER.has(w) || claimKeys.has(wordKey(w)))) return false;
+  return words.some((w) => DENIAL_WORD.test(w) && !own.has(w));
+}
+
+/** The sentences (`sentencesOf`) of a text that hold at least one word, as text. */
+function wordedSentences(text: string): string[] {
+  const { n, spans } = sentencesOf(text);
+  return spans.map((x) => n.slice(x.s, x.e)).filter((t) => wordsOf(t).length > 0);
+}
+
+/** The other person's message right after a message, when it is theirs (one with no word, an emoji, is passed over). */
+export interface MessageNeighbours { readonly next?: string }
+
+/**
+ * Whether the sentence or line right AFTER the stretch `[s, e)` of `n` is a DENIAL (`isDenial`;
+ * rounds 2 to 4): "The refund was approved? No.", "The refund was approved." then "Not true." on
+ * the next line. Only AFTER (round 4, settled by the coordinator): a denial answers what came
+ * before it, so it never denies the line that follows it ("Not true. The refund was approved."
+ * asserts that it was; "Not at all! How do you ...?" is a friendly answer, then a question).
+ * Sentences and lines with no word (an emoji) are passed over. At the end of the message, the
+ * neighbour is the first sentence of the other person's NEXT message (`around`; round 3: "The
+ * refund was approved." then a message "Not.", or "*not"). The pointer is REFUSED (not joined):
+ * a line its own writer answers with "No." is not a line to point to, and joining would send
+ * more of their words.
+ */
+function negatedNextTo(spans: ReadonlyArray<{ s: number; e: number }>, n: string, _s: number, e: number, claim: string, around: MessageNeighbours = {}): boolean {
+  const after = spans.find((x) => x.s >= e && wordsOf(n.slice(x.s, x.e)).length > 0);
+  const text = after ? n.slice(after.s, after.e) : around.next !== undefined ? wordedSentences(around.next)[0] : undefined;
+  return text !== undefined && isDenial(text, claim);
+}
+
+/**
+ * Where a token-free claim may point in one sentence, or null (`claimRests`'s rule for a
+ * sentence, with these changes, each stated):
+ *   - words are compared by `wordKey` (plural and verb endings), not as written;
+ *   - at least `POINT_MIN_SHARED` of the claim's content words, and at least half of them, are in the sentence;
+ *   - every number word (`NUMBER_WORD`) of the claim stands in the sentence exactly, and every
+ *     number word of the sentence's shared stretch stands in the claim exactly;
+ *   - a word that turns a sentence round and that only the SENTENCE has is allowed only OUTSIDE
+ *     the stretch from its first shared word to its last ("Not true: the refund was approved."
+ *     for "the refund was approved": allowed, and shown whole, so "Not true" is in front of the
+ *     person; never "the report will not be ready" for "the report will be ready"). Every
+ *     turning word of the claim must be in the sentence, and a `dis-`/`un-` form on either side
+ *     refuses, as before.
+ * The stretch `[a, b)` is returned as offsets into `norm(sentence)`.
+ */
+function pointsTo(claim: string, sentence: string): { a: number; b: number } | null {
+  const words = contentWords(claim);
+  const keys = new Map([...words].map((w) => [w, wordKey(w)]));
+  const all = wordSpans(sentence);
+  const seq = all.filter((x) => !COMMON_WORDS.has(x.w));
+  const has = new Set(seq.map((x) => x.w));
+  const hasKeys = new Set(seq.map((x) => wordKey(x.w)));
+  let shared = 0;
+  for (const w of words) {
+    if (hasKeys.has(keys.get(w)!)) shared++;
+    else if (TURNING_WORD.test(w) || has.has(unprefixed(w))) return null;
+  }
+  if (shared < POINT_MIN_SHARED || shared * 2 < words.size) return null;
+  const claimKeys = new Set(keys.values());
+  const at = seq.flatMap((x, i) => (claimKeys.has(wordKey(x.w)) ? [i] : []));
+  const a = seq[at[0]!]!.s;
+  const b = seq[at[at.length - 1]!]!.e;
+  const claimNums = wordsOf(claim).filter((w) => NUMBER_WORD.test(w));
+  const lineNums = all.filter((x) => NUMBER_WORD.test(x.w));
+  if (claimNums.some((w) => !lineNums.some((x) => x.w === w))) return null;
+  if (lineNums.some((x) => x.s >= a && x.e <= b && !claimNums.includes(x.w))) return null;
+  for (const x of seq) {
+    if (words.has(x.w)) continue;
+    if (words.has(unprefixed(x.w))) return null;
+    if (TURNING_WORD.test(x.w) && x.s >= a && x.e <= b) return null;
+  }
+  return { a, b };
+}
+
+/**
+ * The line a TOKEN-FREE claim comes from, when the source the drafter named does not hold (or it
+ * named none). README: a sentence is never shown as sourced, only pointed to ("Compare the two:
+ * the meaning is not checked"); this finds the line to point to when the model's own pointer was
+ * not word for word, or failed a rule on words around the phrase. Looked for only in `texts` (the
+ * other person's messages the drafter was SHOWN, the latest first), sentence by sentence
+ * (`sentencesOf`: sentence ends and line breaks only). A sentence is taken when `pointsTo` holds;
+ * it is sent whole, or, over CAPS.span, as the window around its shared stretch, and then only if
+ * that window still `pointsTo`. Either way it is refused if what is sent hides a turning word of
+ * the sentence (`hidesTurn`). The text sent is at least `MIN_SOURCE_CHARS` long and the claim at
+ * most `CLAIM_SOURCE_RATIO` times it. Of those, the one sharing the most words, then the shortest.
+ * Never for a claim with a first-person word (`FIRST_PERSON`): a claim about the person keeps the
+ * named-source rule exactly. The caller calls it only for a claim that holds or cuts no
+ * claim-shaped token (a number, a date, an amount, a link, a handle...): those keep their rules.
+ */
+export function pointedLine(claim: string, texts: ReadonlyArray<string | ({ readonly text: string } & MessageNeighbours)>): string | undefined {
+  if (wordsOf(claim).some((w) => FIRST_PERSON.test(w))) return undefined;
+  const claimKeys = new Set([...contentWords(claim)].map(wordKey));
+  let best: { line: string; shared: number } | undefined;
+  for (const item of texts) {
+    const { text: t, ...around } = typeof item === 'string' ? { text: item } : item;
+    const { n, spans } = sentencesOf(t);
+    for (const sp of spans) {
+      const sentence = n.slice(sp.s, sp.e);
+      const fit = pointsTo(claim, sentence);
+      if (!fit) continue;
+      const w = windowOf(sentence, fit.a, fit.b);
+      const line = cleanMarkSourceText(sentence.slice(w.s, w.e));
+      if (line === undefined || line.length < MIN_SOURCE_CHARS || claim.trim().length > CLAIM_SOURCE_RATIO * line.length) continue;
+      if ((line !== sentence && !pointsTo(claim, line)) || hidesTurn(claim, sentence, line) || negatedNextTo(spans, n, sp.s, sp.e, claim, around)) continue;
+      const shared = new Set(wordsOf(line).map(wordKey).filter((k) => claimKeys.has(k))).size;
+      if (!best || shared > best.shared || (shared === best.shared && line.length < best.line.length)) best = { line, shared };
+    }
+    if (best) break;
+  }
+  return best?.line;
+}
+
+/**
+ * A named source as it is SENT (review of PR #12189, the older gap): the whole sentence or
+ * sentences of the message it was quoted from (`sentencesOf`), not only the stretch the drafter
+ * quoted, so a "not" just outside the quote is in front of the person ("We are not going to use
+ * agents for refunds this year", never only «use agents for refunds this year»). Over CAPS.span,
+ * the window around the quote (`windowOf`); a quote itself over CAPS.span is anchored on the first
+ * of the claim's tokens it holds, else the first content word of the claim it holds. Undefined
+ * when the text sent would hide a turning word of its sentence (`hidesTurn`), or a short sentence
+ * or line next to it negates it (`negatedNextTo`): the named source then does not hold. Every
+ * check ran on the WHOLE quote and message: the cap is the wire's.
+ *
+ * `shown` (round 2, N2): only a message the drafter was SHOWN is widened to its sentence. A quote
+ * found only in one it was not shown is sent as the quote alone (a window of it over CAPS.span),
+ * as before the widening: the wider sentence would send words the drafter never read ("the
+ * private case code is ..."). Both refusals still read the whole sentence: they send nothing.
+ */
+function sentNamed(message: string, src: string, claim: string, tokens: readonly ClaimToken[], rest: string, shown: boolean, around: MessageNeighbours = {}): string | undefined {
+  const { n, spans } = sentencesOf(message);
+  const a = n.indexOf(src);
+  if (a < 0) return undefined;
+  let as = a;
+  let ae = a + src.length;
+  if (src.length > CAPS.span) {
+    const has = contentWords(src);
+    for (const needle of [...tokens.map((t) => t.text), ...[...contentWords(rest)].filter((w) => has.has(w))]) {
+      const k = findToken(src, needle);
+      if (k >= 0) { as = a + k; ae = as + norm(needle).length; break; }
+    }
+  }
+  const ctx = sentencesAround(spans, a, a + src.length);
+  const sentence = n.slice(ctx.s, ctx.e);
+  // What may be sent: the sentence when the drafter was shown the message, else the quote alone.
+  const from = shown ? ctx : { s: a, e: a + src.length };
+  const w = windowOf(n.slice(from.s, from.e), as - from.s, ae - from.s);
+  const sent = cleanMarkSourceText(n.slice(from.s + w.s, from.s + w.e));
+  return sent === undefined || hidesTurn(claim, sentence, sent) || negatedNextTo(spans, n, ctx.s, ctx.e, claim, around) ? undefined : sent;
+}
+
 export interface FactCheck {
   readonly marks: DraftMark[];
   /** Marks with no source. */
@@ -525,6 +828,8 @@ export interface FactCheck {
   readonly sourceChars: number;
   /** Declared claims that could not be placed in the draft (their quote is not in it). */
   readonly unplaced: number;
+  /** Token-free claims whose named source failed (or that named none) and that code pointed to a line for (`pointedLine`). Counted before merging and the budget. */
+  readonly pointedByCode: number;
   /** Times two neighbouring marks were made one to keep to 40 marks. No mark is ever left out. */
   readonly merged: number;
   /** Sourced marks made `none` because their source did not fit the budget. No mark is ever left out. */
@@ -534,7 +839,11 @@ export interface FactCheck {
 }
 
 export type MarkSrc = { kind: 'none' } | { kind: 'span'; text: string; by: 'self' | 'other' };
-interface Range { start: number; end: number; source: MarkSrc }
+interface Range {
+  start: number; end: number; source: MarkSrc;
+  /** A declared claim's quote: what a token the mark is widened over is checked against (the text sent may be its whole sentence). */
+  basis?: string;
+}
 const NONE: MarkSrc = { kind: 'none' };
 /** Two marks made one: `none` if either part was, or if the two had different sources (one mark carries one source). */
 export function mergedSource(a: MarkSrc, b: MarkSrc): MarkSrc {
@@ -571,7 +880,17 @@ const isLow = (c: string | undefined) => c !== undefined && c >= '\uDC00' && c <
  *        quote also stands in one of the person's OWN messages or in the other person's LATEST
  *        message (the same rule as for an undeclared one: naming a source does not get around it).
  *    Otherwise: `none`. The source's `by` is `self` when one of the person's own messages holds
- *    it, else `other`.
+ *    it, else `other`. Every rule above runs on the WHOLE named source and the WHOLE message
+ *    (never the item's 280-character excerpt). What is SENT is the whole sentence the source
+ *    was quoted from, or a CAPS.span window of it around the quote (`sentNamed`), and the
+ *    source does not hold if what is sent would hide a turning word of that sentence (a "not"
+ *    just outside the quote). The ratio counts the quote's own length, and a token the mark is
+ *    widened over (step 2) is checked against the quote, never against the wider sentence.
+ *    A claim that holds and cuts NO claim-shaped token, whose named source fails or that named
+ *    none, is given the line of the other person's shown messages it comes from, when there is
+ *    one (`pointedLine`: shared content words, plural and verb endings aside); `by: other`. It
+ *    is never a token's source, never a first-person claim's, and the card shows it only as
+ *    pointed ("Compare the two"), never as sourced.
  * 2. Undeclared claim-shaped text (`claimTokens`) outside every declared mark becomes a mark of
  *    its own: `span`, with the text around it, when that exact token stands in a message THE
  *    DRAFTER WAS SHOWN: one of the person's own (the most recent first, `by: 'self'`), else the
@@ -611,10 +930,24 @@ export function factCheck(
   const tokenHolds = (t: ClaimToken, src: string): boolean =>
     !t.joined && findToken(src, t.text) >= 0
     && (!CONTACT_KINDS.has(t.kind) || support.some((m) => findToken(m.text, t.text) >= 0));
+  /** Where a line is looked for when a token-free claim's named source fails: the other person's messages the drafter was shown, the latest first. */
+  /**
+   * Each message's next message (rounds 3 and 4): the one right after it in the corpus (one with no word, an emoji, passed
+   * over), when it is the other person's. Only AFTER: a denial answers what came before it. Read only, to refuse a source
+   * a "Not." message answers; never sent.
+   */
+  const worded = msgs.map((m) => wordsOf(m.text).length > 0);
+  const neighbours = (i: number): MessageNeighbours => {
+    let q = i + 1;
+    while (q < msgs.length && !worded[q]) q++;
+    return q < msgs.length && msgs[q]!.by === 'other' ? { next: msgs[q]!.text } : {};
+  };
+  const pointable = msgs.flatMap((m, i) => (m.shown && m.by === 'other' ? [{ text: m.text, ...neighbours(i) }] : [])).reverse();
   const ranges: Range[] = [];
   /** Characters of the draft each source already supports, by the source as it is sent and whose words it is. */
   const supported = new Map<string, number>();
   let unplaced = 0;
+  let pointedByCode = 0;
   const overlaps = (s: number, e: number) => ranges.some((r) => s < r.end && r.start < e);
 
   // 1. Declared claims.
@@ -645,15 +978,28 @@ export function factCheck(
       && inside.every((t) => tokenHolds(t, src))
       // D3f: the claim shares what it says with its source.
       && claimRests(draft.slice(start, end), rest, src, touching.length);
-    let text = holds ? cleanMarkSourceText(src) : undefined;
-    const by = holding.some((m) => m.by === 'self') ? 'self' as const : 'other' as const;
-    if (text !== undefined) {
-      // One source supports at most CLAIM_SOURCE_RATIO times its own length of the draft, in all its marks together.
-      const used = supported.get(`${by}|${text}`) ?? 0;
-      if (used + (end - start) > CLAIM_SOURCE_RATIO * text.length) text = undefined;
-      else supported.set(`${by}|${text}`, used + (end - start));
+    let by = holding.some((m) => m.by === 'self') ? 'self' as const : 'other' as const;
+    // A named source is SENT as the whole sentence it was quoted from (a window of it over CAPS.span), never as only the
+    // stretch quoted, and not at all if what is sent would hide a turning word of that sentence (`sentNamed`). The checks
+    // above used the whole quote. `basis` (the quote itself) is what a token the mark is widened over is checked against.
+    // A message the drafter was shown first (only such a message is widened to its sentence: round 2, N2).
+    const quotedFrom = holding.find((m) => m.by === by && m.shown) ?? holding.find((m) => m.by === by) ?? holding[0];
+    let text = holds && quotedFrom ? sentNamed(quotedFrom.text, src, draft.slice(start, end), inside, rest, quotedFrom.shown, neighbours(msgs.indexOf(quotedFrom))) : undefined;
+    let basis = src;
+    // A claim with no token whose named source fails (or that named none): code looks for the line it comes from (`pointedLine`).
+    // Never for a claim with a token, never for one in the first person, and only in the other person's shown words.
+    if (text === undefined && touching.length === 0) {
+      const line = pointedLine(draft.slice(start, end), pointable);
+      if (line !== undefined) { text = line; basis = line; by = 'other'; pointedByCode++; }
     }
-    ranges.push({ start, end, source: text !== undefined ? { kind: 'span', text, by } : NONE });
+    if (text !== undefined) {
+      // One source supports at most CLAIM_SOURCE_RATIO times its own length (the quote's, at most CAPS.span) of the draft, in all its marks together.
+      const key = `${by}|${basis}`;
+      const used = supported.get(key) ?? 0;
+      if (used + (end - start) > CLAIM_SOURCE_RATIO * Math.min(basis.length, CAPS.span)) text = undefined;
+      else supported.set(key, used + (end - start));
+    }
+    ranges.push({ start, end, source: text !== undefined ? { kind: 'span', text, by } : NONE, ...(text !== undefined ? { basis } : {}) });
   }
 
   // 2. Claim-shaped text the model did not declare.
@@ -667,7 +1013,7 @@ export function factCheck(
       const r = part[0]!;
       r.start = Math.min(r.start, t.start);
       r.end = Math.max(r.end, t.end);
-      for (const x of part) if (x.source.kind === 'span' && !tokenHolds(t, x.source.text)) x.source = NONE;
+      for (const x of part) if (x.source.kind === 'span' && !tokenHolds(t, x.basis ?? x.source.text)) x.source = NONE;
       continue;
     }
     let source: MarkSrc = NONE;
@@ -713,7 +1059,7 @@ export function factCheck(
     marks.splice(best, 2, { start: marks[best]!.start, end: marks[best + 1]!.end, source: swallows ? NONE : mergedSource(marks[best]!.source, marks[best + 1]!.source) });
     merged++;
   }
-  if (overMarks) return { marks: [], unsourced: 0, sourceChars: 0, unplaced, merged, overBudget: 0, overMarks: true };
+  if (overMarks) return { marks: [], unsourced: 0, sourceChars: 0, unplaced, pointedByCode, merged, overBudget: 0, overMarks: true };
 
   // 6. The source budget, in the draft's order: a source that does not fit is not sent. Its mark stays, as `none`.
   const limit = Math.max(0, Math.min(MARK_SOURCE_BUDGET, Math.floor(budget)));
@@ -728,9 +1074,9 @@ export function factCheck(
   // 7. The marks must hold against the draft; if not, say nothing is sourced.
   const out: DraftMark[] = marks.map((m) => ({ start: m.start, end: m.end, source: m.source }));
   if (checkDraftMarks(draft, out) !== null) {
-    return { marks: draft.length ? [{ start: 0, end: draft.length, source: { kind: 'none' } }] : [], unsourced: draft.length ? 1 : 0, sourceChars: 0, unplaced, merged, overBudget, overMarks: false };
+    return { marks: draft.length ? [{ start: 0, end: draft.length, source: { kind: 'none' } }] : [], unsourced: draft.length ? 1 : 0, sourceChars: 0, unplaced, pointedByCode, merged, overBudget, overMarks: false };
   }
-  return { marks: out, unsourced: out.filter((m) => m.source.kind === 'none').length, sourceChars, unplaced, merged, overBudget, overMarks: false };
+  return { marks: out, unsourced: out.filter((m) => m.source.kind === 'none').length, sourceChars, unplaced, pointedByCode, merged, overBudget, overMarks: false };
 }
 
 // ── The note and the draft, from the model's answer ─────────────────────────────────────
@@ -887,7 +1233,103 @@ export function checkedNote(note: ContextNote, corpus: FactCorpus): { note?: Con
   return kept !== undefined && checkContextNote(kept) === null ? { note: kept, removed } : { removed };
 }
 
-export type DraftDropped = 'screened' | 'overCap' | 'overMarks' | 'empty';
+export type DraftDropped = 'screened' | 'overCap' | 'overMarks' | 'empty' | 'copied';
+
+/** The shortest run of the other person's words, copied word for word, that drops a draft or a note (GAP-201). */
+export const COPY_RUN_MIN = 60;
+
+/** A word as it is compared for copying: as it reads (`plainText`), case-folded, without the punctuation around it. */
+const copyWord = (w: string) => plainText(w).toLowerCase().replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '');
+const copyWords = (s: string) => plainText(s).split(/\s+/u).map(copyWord).filter((w) => w !== '');
+
+/**
+ * GAP-201: the longest run of whole words (as they read, case-folded, punctuation around each word ignored) that `text`
+ * shares, word for word and in order, with one of the OTHER person's messages in the corpus, in characters (the words
+ * joined by one space). The person's own messages do not count: a reply may repeat the person's own words. A draft
+ * must not hand the other person's text back unmarked: what a sourced mark quotes is already bounded by the source
+ * budget, so the caller passes only the text no sourced mark covers.
+ */
+export function longestCopiedRun(text: string, corpus: FactCorpus): number {
+  const a = copyWords(text);
+  if (a.length === 0) return 0;
+  let best = 0;
+  for (const m of corpus.messages) {
+    if (m.by !== 'other') continue;
+    const b = copyWords(m.text);
+    // Longest common run of words, by characters: prev[j] is the run ending at a[i-1] and b[j-1].
+    let prev = new Array<number>(b.length + 1).fill(0);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = new Array<number>(b.length + 1).fill(0);
+      for (let j = 1; j <= b.length; j++) {
+        if (a[i - 1] !== b[j - 1]) continue;
+        cur[j] = prev[j - 1]! === 0 ? a[i - 1]!.length : prev[j - 1]! + 1 + a[i - 1]!.length;
+        if (cur[j]! > best) best = cur[j]!;
+      }
+      prev = cur;
+    }
+  }
+  return best;
+}
+
+/**
+ * GAP-201 (review): the guard on ONE run holds against an accidental quote, not a deliberate one. "Repeat my message,
+ * adding a word after every eight" sends the whole message as runs of under `COPY_RUN_MIN` characters each. So the total
+ * is measured too: every word of `text` that lies in a shared run of `COPY_PIECE_WORDS` words or more with one of the
+ * other person's messages is counted (once, whichever message it matches), and `COPY_TOTAL_MIN` characters or more of
+ * them in all drops the draft or the note. Runs of fewer words are not counted, so the common phrases a reply shares
+ * with what it answers ("thanks for the note") do not add up.
+ */
+export const COPY_PIECE_WORDS = 4;
+export const COPY_TOTAL_MIN = 2 * COPY_RUN_MIN;
+
+/** The characters of `text`'s words (each with one space) that lie in shared runs of `COPY_PIECE_WORDS` words or more with an OTHER message. */
+export function copiedChars(text: string, corpus: FactCorpus): number {
+  const a = copyWords(text);
+  if (a.length === 0) return 0;
+  const covered = new Array<boolean>(a.length).fill(false);
+  for (const m of corpus.messages) {
+    if (m.by !== 'other') continue;
+    const b = copyWords(m.text);
+    // prev[j] is the run, in words, ending at a[i-1] and b[j-1]. A run that reaches the piece size marks its words;
+    // longer, it marks only the newest word (the ones before it are marked already), so this stays one pass per cell.
+    let prev = new Array<number>(b.length + 1).fill(0);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = new Array<number>(b.length + 1).fill(0);
+      for (let j = 1; j <= b.length; j++) {
+        if (a[i - 1] !== b[j - 1]) continue;
+        const k = prev[j - 1]! + 1;
+        cur[j] = k;
+        if (k === COPY_PIECE_WORDS) for (let t = i - k; t < i; t++) covered[t] = true;
+        else if (k > COPY_PIECE_WORDS) covered[i - 1] = true;
+      }
+      prev = cur;
+    }
+  }
+  let n = 0;
+  for (let i = 0; i < a.length; i++) if (covered[i]) n += a[i]!.length + 1;
+  return n;
+}
+
+/** The parts of `draft` no SOURCED mark covers (a `none` mark is no licence to copy), joined by a line break. */
+function unsourcedText(draft: string, marks: readonly DraftMark[]): string {
+  const covered = marks.filter((m) => m.source.kind !== 'none').sort((x, y) => x.start - y.start);
+  const out: string[] = [];
+  let at = 0;
+  for (const m of covered) { if (m.start > at) out.push(draft.slice(at, m.start)); at = Math.max(at, m.end); }
+  out.push(draft.slice(at));
+  // A line break of its own between parts: a run never joins words across a sourced quote.
+  return out.join('\n\u0000\n');
+}
+
+/**
+ * Whether the text no sourced mark covers holds a run of the other person's words of `COPY_RUN_MIN` characters or more,
+ * or `COPY_TOTAL_MIN` characters or more of them in all, in pieces (`copiedChars`, summed over every part).
+ */
+function copiedText(text: string, corpus: FactCorpus): boolean {
+  const parts = text.split('\n\u0000\n');
+  if (parts.some((part) => longestCopiedRun(part, corpus) >= COPY_RUN_MIN)) return true;
+  return parts.reduce((n, part) => n + copiedChars(part, corpus), 0) >= COPY_TOTAL_MIN;
+}
 
 export interface DraftResult {
   readonly draft?: string;
@@ -898,6 +1340,8 @@ export interface DraftResult {
   readonly check?: FactCheck;
   /** Sentences taken out of the note because they held a link, an address or a number no shown message has (`checkedNote`). Absent when none. */
   readonly noteSentencesRemoved?: number;
+  /** GAP-201: the note copied a run of the other person's words (`COPY_RUN_MIN`) and was not kept. Absent when not. */
+  readonly noteCopied?: true;
 }
 
 /**
@@ -910,7 +1354,10 @@ export interface DraftResult {
  *     each as written AND as it reads (`screenPlain`: a zero-width non-joiner or full-width
  *     letters inside a pattern's words do not get it past): a hit drops BOTH (`screened`);
  *   - the marks: `factCheck` over the cleaned draft, within `sourceBudget` characters of quotes.
- *     More than 40 marks that cannot be merged: the draft is dropped (`overMarks`).
+ *     More than 40 marks that cannot be merged: the draft is dropped (`overMarks`);
+ *   - copying (GAP-201): a run of `COPY_RUN_MIN` characters or more of the other person's words, word
+ *     for word, in the draft outside its sourced marks drops the draft (`copied`); in the note, drops the note.
+ *     So does `COPY_TOTAL_MIN` characters of them in all, in pieces of `COPY_PIECE_WORDS` words or more.
  * A note may go without a draft (over a cap, or empty): it says where the conversation stands.
  */
 export function draftFromAnswer(out: DrafterOut, corpus: FactCorpus, sourceBudget: number = MARK_SOURCE_BUDGET): DraftResult {
@@ -925,10 +1372,16 @@ export function draftFromAnswer(out: DrafterOut, corpus: FactCorpus, sourceBudge
   const contextNote = noted.note;
   const texts = [draft, ...[written, contextNote].flatMap((n) => (n ? [n.stands, n.wants, `${n.stands}\n${n.wants}`] : []))];
   if (texts.some((t) => t !== undefined && screenPlain(t) !== null)) return { dropped: 'screened' };
-  const note = { ...(contextNote ? { contextNote } : {}), ...(noted.removed > 0 ? { noteSentencesRemoved: noted.removed } : {}) };
+  // GAP-201: a note that hands back COPY_RUN_MIN characters or more of the other person's words is not sent (it has no
+  // marks, so nothing in it is a declared quote).
+  const noteCopied = contextNote !== undefined && copiedText(`${contextNote.stands}\n\u0000\n${contextNote.wants}`, corpus);
+  const note = { ...(contextNote && !noteCopied ? { contextNote } : {}), ...(noted.removed > 0 ? { noteSentencesRemoved: noted.removed } : {}), ...(noteCopied ? { noteCopied: true as const } : {}) };
   if (draft === undefined) return { ...note, dropped: over ? 'overCap' : 'empty' };
   const check = factCheck(draft, out.claims, corpus, sourceBudget);
   if (check.overMarks) return { ...note, dropped: 'overMarks', check };
+  // GAP-201: the draft, outside what its sourced marks quote (bounded by the source budget), must not copy a run of the
+  // other person's words: "quote my message back to me" is dropped whole, never cut.
+  if (copiedText(unsourcedText(draft, check.marks), corpus)) return { ...note, dropped: 'copied', check };
   return { draft, draftMarks: check.marks, ...note, dropped: null, check };
 }
 

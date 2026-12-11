@@ -114,8 +114,14 @@ describe('witness.enabled off: the edge it was', () => {
    */
   const pinned = (sweeps: Fingerprint[], undo: { requests: (s: string) => string }) => ({
     requests: sweeps.map((s) => sha(undo.requests(s.requests))), files: sweeps.map((s) => sha(s.files.join('\n'))), schema: sha(oldSchema(sweeps[2]!.schema)),
-    record: sweeps.map((s) => sha(s.record.replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, ''))), printed: sweeps.map((s) => sha(s.printed)),
+    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, ''))), printed: sweeps.map((s) => sha(s.printed)),
   });
+  /** GAP-195 (12/11): the run-record purge counter the run record gained. 0 here (no old run record). */
+  const GAP195_RUNS = /\n {2}"runsPurged": 0,(?=\n)/;
+  /** GAP-201 (12/11): the draft-skip counter for a draft that copied the other person's words. 0 with drafting off. */
+  const GAP201_COPIED = /,\n {4}"copied": 0(?=\n {2}\})/;
+  /** GAP-201 review (12/11): the counter of notes dropped for copying, right after `contextNotesCut`. 0 with drafting off. */
+  const GAP201_NOTES_COPIED = /\n {2}"contextNotesCopied": 0,(?=\n)/;
   /** B5 (12/10): the one counter the run record gained, as `JSON.stringify(report, null, 2)` writes it. */
   const DNE_COUNTER = /\n {4}"doNotEngage": 0,(?=\n)/;
   /** B4 (12/10): the two draft-skip counters (`notes`, `rules`) and the rule-hit counts the run record gained. All 0 with drafting off. */

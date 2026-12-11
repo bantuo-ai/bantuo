@@ -168,7 +168,7 @@ export function summary(r: SweepReport): string {
   const lines = [
     `sweep ${r.sweepId}: ${r.status} (${r.mode}${r.offlineReason ? `: ${r.offlineReason}` : ''})`,
     ...(r.capturesDeleted.length ? [`  deleted ${r.capturesDeleted.length} diagnostic capture folder(s) older than 48 hours: ${r.capturesDeleted.join(', ')}`] : []),
-    `  pages read: ${r.pagesRead.join(', ') || 'none'}${r.threadsOpened.length ? ` (threads opened, now marked read on LinkedIn: ${r.threadsOpened.length})` : ''}`,
+    `  pages read: ${r.pagesRead.join(', ') || 'none'}${r.threadsOpened.length ? ` (threads opened: ${r.threadsOpened.length}; each is now marked read on LinkedIn, and LinkedIn may have shown the other person a "Seen" receipt under your name)` : ''}`,
     ...(r.pagesLoadedThenDropped.length ? [`  loaded and then dropped when this sweep lost its lock (nothing of it was kept; it may now be marked read on LinkedIn): ${r.pagesLoadedThenDropped.join(', ')}`] : []),
     ...r.mayMarkRead.map((m) => `  may be marked read on LinkedIn by the ${m.page} load: ${m.basis === 'unknown' ? 'its top conversation (not identified)' : `${m.threadId ? `thread ${m.threadId}` : `item ${m.itemRef}`} (${m.basis}${m.unread === undefined ? '' : m.unread ? ', was unread' : ', already read'})`}`),
     `  items: ${r.items.new} new, ${r.items.changed} changed, ${r.items.unchanged} unchanged, ${r.items.dropped} dropped`,
@@ -191,8 +191,8 @@ export function summary(r: SweepReport): string {
     ...(r.itemSkipped.length ? [`  items skipped (did not fit; the rest of the section read): ${r.itemSkipped.map((k) => `${k.page} ${k.code} ${k.count}`).join(', ')}`] : []),
     ...(r.skipLine ? [`  skip line: ${r.skipLine.skipped} skipped, ${r.skipLine.sectionsUnread} section(s) unreadable, ${r.skipLine.notRead} expected section(s) not read; reported to the queue (${r.skipLine.status}${r.skipLine.code ? ` ${r.skipLine.code}` : ''})`] : []),
     ...(r.draftsOn ? [
-      `  drafts: made ${r.drafts} (posted with their ruling ${r.draftsPosted}), notes ${r.contextNotes}${r.contextNotesCut ? ` (${r.contextNotesCut} cut or dropped for a link, an address or a number no message has)` : ''}, marks ${r.draftMarks} (no source ${r.draftUnsourcedMarks}), rulings held back for a thread ${r.draftsHeldBack}`,
-      `  drafts skipped: held ${r.draftsSkipped.held}, do not engage ${r.draftsSkipped.doNotEngage}, input screened ${r.draftsSkipped.inputScreened}, list ${r.draftsSkipped.list}, budget ${r.draftsSkipped.budget}, no thread ${r.draftsSkipped.noThread}, given up ${r.draftsSkipped.givenUp}, screened ${r.draftsSkipped.screened}, over cap ${r.draftsSkipped.overCap}, over marks ${r.draftsSkipped.overMarks}, failed ${r.draftsSkipped.failed}, notes ${r.draftsSkipped.notes}, rules ${r.draftsSkipped.rules}`,
+      `  drafts: made ${r.drafts} (posted with their ruling ${r.draftsPosted}), notes ${r.contextNotes}${r.contextNotesCut ? ` (${r.contextNotesCut} cut or dropped for a link, an address or a number no message has)` : ''}${r.contextNotesCopied ? ` (${r.contextNotesCopied} dropped for copying the other person's words)` : ''}, marks ${r.draftMarks} (no source ${r.draftUnsourcedMarks}), rulings held back for a thread ${r.draftsHeldBack}`,
+      `  drafts skipped: held ${r.draftsSkipped.held}, do not engage ${r.draftsSkipped.doNotEngage}, input screened ${r.draftsSkipped.inputScreened}, list ${r.draftsSkipped.list}, budget ${r.draftsSkipped.budget}, no thread ${r.draftsSkipped.noThread}, given up ${r.draftsSkipped.givenUp}, screened ${r.draftsSkipped.screened}, over cap ${r.draftsSkipped.overCap}, over marks ${r.draftsSkipped.overMarks}, failed ${r.draftsSkipped.failed}, notes ${r.draftsSkipped.notes}, rules ${r.draftsSkipped.rules}, copied ${r.draftsSkipped.copied}`,
       ...(r.draftsSkipped.rules ? [`  drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): ${r.draftsSkipped.rules} (offer ${r.draftRuleHits.offer}, commitment ${r.draftRuleHits.commitment}, date or time ${r.draftRuleHits.date}, banned word ${r.draftRuleHits.banned})`] : []),
       ...(r.draftNotes === 'loaded' ? ['  drafting notes (draft.notesFile): given to every drafter'] : []),
       ...(r.draftNotes !== undefined && r.draftNotes !== 'loaded' ? [`  WARNING: the drafting notes (draft.notesFile) could not be used (${NOTES_REFUSAL_WORDS[r.draftNotes]}): no draft was made this sweep. ${NOTES_FIX}`] : []),
@@ -229,6 +229,7 @@ export function summary(r: SweepReport): string {
       ? `  CAPTURED ${r.capture.pages} page read(s) to ${r.capture.dir} (this machine only, never sent; deleted by the first sweep or captures listing after 48 hours, or now with: bantuo-edge captures --delete)${r.capture.backup === 'failed' ? `\n  WARNING: the captures folder could not be excluded from Time Machine (${r.capture.backupError ?? 'unknown'}); a backup may keep these pages past 48 hours` : ''}`
       : `  capture was on, but no page was read: nothing kept`] : []),
     ...(r.settledPurged ? [`  deleted ${r.settledPurged} settled log(s) older than the retention (retentionDays)`] : []),
+    ...(r.runsPurged ? [`  deleted ${r.runsPurged} run record(s) older than the retention (retentionDays)`] : []),
     ...(r.settledBackup === 'failed' ? [`  WARNING: the settled folder could not be excluded from Time Machine (${r.settledBackupError ?? 'unknown'}); a backup may keep settled logs past the retention`] : []),
     ...(r.settledLog ? [`  settled log: ${r.settledLog}`] : []),
   ];

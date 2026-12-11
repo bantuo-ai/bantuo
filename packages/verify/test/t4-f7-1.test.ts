@@ -3,6 +3,7 @@ import { foldAll, idem, rateCounts, vocabularyVersionOf, type ChainedEvent, type
 import { checkWitness, RECEIPTS_HOW } from '../src/witness.ts';
 import { exitCode, formatReport, verifyText } from '../src/report.ts';
 import { chain, export3, folds3, goodStory, INVITE_ACCEPT, INVITE_IGNORE, PERSON, SEAT, SEED_1, Story } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The edge as witness, piece 1: what the verifier does with core's vocabulary version 4
@@ -13,7 +14,7 @@ import { chain, export3, folds3, goodStory, INVITE_ACCEPT, INVITE_IGNORE, PERSON
  * fail. Every id and hash here is made up.
  */
 
-const verify = (x: unknown) => verifyText(JSON.stringify(x));
+const verify = (x: unknown) => verifyText(JSON.stringify(x), neverGotReceipt());
 const postOf = (n: number) => `e0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const record = (e: ChainedEvent): EventRecord => ({
   person_id: e.person_id, type: e.type, actor_kind: e.actor_kind, actor_id: e.actor_id, at: e.at, idempotency_key: e.idempotency_key, payload: e.payload, content_hash: e.content_hash,
@@ -135,7 +136,9 @@ describe('check 7 with no receipts file: a log that holds a receipt or a restore
       }
     }
     expect(RECEIPTS_HOW).toContain('bantuo-edge receipts export');
-    expect(checkWitness({ personId: PERSON, events: base }, null)).toEqual({ id: 7, name: 'receipts and events match', status: 'not-in-this-version' });
+    // GAP-200 (0.19.0): a log with no receipt is "nothing to check" only on the person's word (--no-receipts); without it, PARTIAL.
+    expect(checkWitness({ personId: PERSON, events: base }, null, { noReceipts: true })).toEqual({ id: 7, name: 'receipts and events match', status: 'not-in-this-version' });
+    expect(checkWitness({ personId: PERSON, events: base }, null)).toMatchObject({ id: 7, status: 'partial', code: 'LOG_HOLDS_NO_RECEIPT' });
   });
 });
 

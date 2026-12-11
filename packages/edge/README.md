@@ -178,7 +178,10 @@ stops LinkedIn for the run. A wall is read only from where the tab ended and fro
 first few lines, so a message preview that mentions "unusual activity" is not one.
 
 **The run record** (`<dataDir>/runs/<sweep id>.json`) holds counts, codes and stop lines. The
-folder is 0700 and each file 0600, set again on what is already there when a sweep starts. A
+folder is 0700 and each file 0600, set again on what is already there when a sweep starts.
+Like the settled logs, run records older than `retentionDays` are deleted when a sweep starts
+(counted as `runsPurged`), and the folder is excluded from Time Machine. The data folder itself
+is 0700, and `store.sqlite` with its `-wal` and `-shm` files is 0600 (GAP-195). A
 failure of a step whose model has read other people's text, or text made from it (the
 extractor, the summarizer, the drafter, the ruler), is recorded by its code and fixed words
 only, never its detail: the detail can hold text the model chose, such as the name of a tool
@@ -201,7 +204,20 @@ party line, the fields, the capped spans, the excerpt); for a held item, the hol
 the marks' quoted sources of each ruling that carried them, and nothing else of a thread.**
 
 **Threads.** Opening a thread marks it read on LinkedIn, so `reads.maxThreads` is 0 by default
-and the sweep opens no thread: a DM item is its row on the messaging list. A row is an item
+and the sweep opens no thread.
+
+**Opening a conversation may tell the other person you saw it (GAP-206).** LinkedIn sends a
+"Seen" read receipt when a conversation is opened, under YOUR name, and the sweep opens
+conversations in your browser, signed in as you: a thread read (only with `reads.maxThreads`
+above 0), and the one conversation the messaging list opens when it loads (`mayMarkRead`,
+below). So the other person may see that you read their message when it was only the sweep.
+Whether the sweep's page load actually sends the receipt is not yet measured on a live run (see
+"Not yet proven on a live run"). If you do not want that, turn read receipts off in LinkedIn
+(Settings, Data privacy, Messaging experience, Read receipts and typing indicators) before you
+turn thread reading on; with receipts off, LinkedIn sends none and shows you none. The summary
+says it whenever a thread was opened.
+
+With thread reading off (the default) a DM item is its row on the messaging list. A row is an item
 when it is unread, or when it is read and its preview shows the other person wrote last (a
 preview starting `You: ` or `You sent` is your own last word, and is not). A sponsored row is
 never an item; it is known only by the `Sponsored` badge node LinkedIn puts in the row's
@@ -443,7 +459,7 @@ How it works:
     only pointed to: the rule for one is shared words, and shared words cannot tell "I will
     pay you" from "You will pay me", "accept" from "drop", or "two" from "twenty", in any
     language. So the card never shows a sentence as sourced. For a quoted claim with no
-    link, address, amount or number in it, the card prints the line the drafter points to
+    link, address, amount or number in it, the card prints the line it seems to come from
     and says "Compare the two: the meaning is not checked." Only a token can read "matches
     your own earlier message". The rules below for sentences decide which line is worth
     pointing to; they are not a check of what the draft says.
@@ -484,6 +500,79 @@ How it works:
     side of a word the other side has plain ("agree" and "disagree").
     Limits: the list of turning words is a list, not an understanding (a claim can contradict
     its source without any of them), and "half" and "twice" are starting values.
+  - **Every check runs on the whole text the drafter was given**: the whole comment, the
+    whole message. The item's 280-character excerpt is for the card, and never decides
+    whether a source exists.
+  - **A named source is sent as the whole sentence it was quoted from**, not only the
+    stretch the drafter quoted: from "We are not going to use agents for refunds this year"
+    the drafter may quote "use agents for refunds this year", and the card shows the whole
+    sentence, "not" and all. A sentence ends at `.`, `!` or `?` (and their full-width forms)
+    and at a line break, nowhere else. Over 280 characters it is sent as the 280 characters
+    around the quote (a quote itself over 280, around the first of the claim's tokens or
+    words it holds), and **not at all if that would leave out a word that turns the sentence
+    round** (`not`, `no`, `never`, `nobody`, `false`, `wrong`, `untrue`...) that the claim does
+    not have: then the claim has no source from it. **Only a message the drafter was shown is
+    widened to its sentence**; a quote found only in a message it was not shown is sent as
+    the quote alone, as before (the wider sentence would send words the drafter never read).
+    **A denial right AFTER it refuses the source**: the next sentence or line in the
+    message or, at the message's end, the other person's next message (never one of yours;
+    a sentence, line or message with no word, an emoji, is passed over). Only after: a
+    denial answers what came before it, so it never denies the line that follows it ("Not
+    true. The refund was approved." says that it was; "Not at all! How do you ...?" is a
+    friendly answer, then a question). A denial is a text whose words are ALL denying words,
+    words on a closed list (`true`, `really`, `at`, `all`, `way`, `correct`, `right`,
+    `said`, `ever`, `that`, `so`, `just`, `lol`) or the claim's own words ("Not approved."
+    after "The refund was approved."), with one denying word the claim lacks. Denying words
+    are whole words: `no` (and `nooo`), `not`, `nope`, `nah`, `never`, `nobody`, `none`,
+    `nothing`, `nor`, `neither`, `wrong`, `false`, `untrue`, a `n't` form, `nvm`, `jk`,
+    `kidding`, and `nein`, `non`, `nee`, `nej`, Korean `아니`, `아니요`, `아니오`; and, as the
+    WHOLE neighbour (punctuation aside), Chinese `不`, `不是`, `没有`, `沒有`, `不对`, `不對`,
+    `没`, `沒`, `错`, `錯`, `错了`, `錯了`, `不行`, `没了`, `沒了` and any run of `不` ("不不不"),
+    each also with sentence-final particles after it (`啦 啊 哦 呢 吧 嘛 呀`, and the zh-TW
+    `喔 耶 囉 欸` and `的`: "不是啦", "不对啊", "不是喔", "不是耶", the polite "不是的"; never
+    `嗎`/`吗`: "不是嗎" asks, and agrees), and Japanese `いいえ`, `違う`, `ちがう`, `違います`.
+    Answers such as "不客气", "没问题", "不用谢", "没关系", "不错", "没事", "没错", "對啊", "是的"
+    and "不客氣喔" are not denials. So "No.", "Not.", "*not", "Not true.",
+    "Wrong.", "No way.", "Said nobody ever.", "Nope.", "Nah.", "Nein.", "不对", "lol no",
+    "Just kidding." deny; "No worries!", "Not sure.", "No rush.", "No pressure at all.", "Only
+    curious.", "Not urgent though.", "nonprofit", "Casino." and "不对称的设计很好" do not. A
+    full-width `。`, `！` or `？` ends a sentence with or without a space after it. Refused
+    rather than joined: a line its writer answers with "No." is not one to point to, and
+    joining would send more of their words. Stated limits: a denial in other words ("Ce n'est
+    pas vrai", "Das stimmt nicht", "不是这样", "That is what they say, and it is not the whole
+    story."), in a language not listed, or with any other word in it, is not read as one;
+    nor is a denial that comes two sentences or two messages later. The ratio above still counts the quote's
+    own length, and a token the mark is widened over is still checked against the quote,
+    never against the wider sentence. The wider sentence is the other person's (or your own)
+    words, as they wrote them, so a card may show more of the message than before, within
+    the same caps.
+  - **When a claim with no token in it names a source that fails (or names none), code looks
+    for the line it comes from** (`pointedLine`), so the card can point to it ("Compare the
+    two") instead of saying "No source". This is for sentences only. A claim that holds a
+    number, a date, a time, an amount, a link, an address or a handle keeps exactly the
+    rules above, and so does any claim in the first person (`I`, `we`, `my`, `our`...: a
+    claim about you or your work). The line is looked for only in the other person's
+    messages the drafter was shown (never your own, never one it was not shown), sentence
+    by sentence (sentence ends and line breaks only: a cut at a comma or a colon showed "the
+    refund was approved." out of "Not true: the refund was approved."). A line is taken when at least
+    two of the claim's content words, and at least half of them, are in it, compared with
+    their plural and verb endings taken off (`-s`, `-es`, `-ies`, `-ed`, `-ied`, `-ing`, a last
+    `-e`, a doubled last consonant: "refunds" is "refund", "closes" is "close"); every turning
+    word of the claim is in it; no `dis-`/`un-` form on either side; every number word
+    (`one` to `ninety`, `hundred`, `thousand`, `million`, `dozen`, `half`, the ordinals) of the
+    claim is in it exactly, and the line's stretch holds none the claim lacks ("two thousand"
+    is never pointed to "twenty thousand", nor "three weeks" to "thirteen weeks"); and a
+    turning word only the line has stands outside the stretch from its first shared word to
+    its last ("..., not the label on the box." for "the label on the box"; never "the report
+    will not be ready" for "the report will be ready"). The sentence is sent whole, so that
+    word is in front of you; over 280 characters, as the window around the stretch, and not
+    at all if the window would leave out such a word, or if a denial stands right after it
+    (as for a named source, above). It is at least 12 characters, and the
+    claim is at most twice its length. The mark is `by: other`, and the card shows it as
+    pointed ("This seems to come from this line of theirs"), never as sourced. Stated limits:
+    a retraction in words off the denial lists (above) is not seen; the
+    word endings are light, so two different words can meet ("cares" and "cars"); a claim
+    about you in the third person (by name) is not recognised as one.
   - **A whole token** (the rule is `findWholeToken` in `@bantuo/core`, the one the plane's
     card uses for "matches your own earlier message", so the two cannot differ). A token is
     not found inside a longer word or number (`5` is not in `2025`, `30` not in `10:30`); a
@@ -2366,6 +2455,10 @@ Fourteen sweeps were run by hand on one person's LinkedIn, with the plane on the
   was deleted.
 
 ## Not yet proven on a live run
+
+- Whether a sweep's thread open, or the messaging list's load, sends LinkedIn's "Seen" read
+  receipt under your name (GAP-206). It is assumed to (see "Threads"); it needs an attended live
+  sweep with a second account to see it, and is recorded here when measured.
 
 - A scheduled (unattended) sweep: so far every sweep was started by hand.
 - A hold on a real item: no real item was instruction-shaped. The hold path is tested end to

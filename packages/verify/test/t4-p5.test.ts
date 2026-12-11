@@ -14,6 +14,7 @@ import { statedRate,
   MANIFEST, PERSON, ridOf, SEAT, SEED_1, SEED_2, statedMeasures, Story,
   senderOf,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * T4 P5, piece H: export format 3 and checks 3, 8, 9 and 10 (spec section 9). Every test
@@ -21,7 +22,7 @@ import { statedRate,
  * check 1 passes), and expects the named check to fail at the event, with a code.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number, opts: VerifyOptions = {}) => verify(x, opts).checks.find((c) => c.id === id)!;
 const statuses = (x: unknown) => verify(x).checks.map((c) => [c.id, c.status]);
 
@@ -39,8 +40,8 @@ describe('a good format-3 export', () => {
 
   it('passes checks 1, 2, 3, 8, 9 and 10; 4 to 7 are not in this version', () => {
     const r = verify(x);
-    expect(r.verifier).toBe('0.18.0');
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(r.verifier).toBe('0.19.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
     expect(r.checks.map((c) => [c.id, c.status])).toEqual([
       [1, 'pass'], [2, 'pass'], [3, 'pass'],
       [4, 'not-in-this-version'], [5, 'not-in-this-version'], [6, 'not-in-this-version'], [7, 'not-in-this-version'],
