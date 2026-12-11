@@ -3,10 +3,11 @@ import { FOLD_NAMES } from '@bantuo/core';
 import { verifyText } from '../src/report.ts';
 import { parseExport, upgradeV1Hold } from '../src/export-file.ts';
 import { CARD, chained, exportFile, exportFileV1, recordsT3, recordsWithHold } from './fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /** T3 (roadmap P5.8): check 2 recomputes the new folds (cards, checks, holds released) from an export. */
 
-const verify = (x: unknown) => verifyText(JSON.stringify(x));
+const verify = (x: unknown) => verifyText(JSON.stringify(x), neverGotReceipt());
 const check2 = (x: unknown) => verify(x).checks.find((c) => c.id === 2)!;
 
 describe('check 2 over the T3 folds', () => {

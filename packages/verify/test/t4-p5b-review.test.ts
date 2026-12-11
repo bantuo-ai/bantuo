@@ -7,6 +7,7 @@ import { exportFile } from './fixture.ts';
 import {
   at, cardOf, chain, contentOf, DAY, DM_REPLY, DUE_DAYS, export3, goodStory, holdOf, INVITE_IGNORE, itemOf, PERSON, ridOf, SEAT, SEED_1, SEED_2, Story, MANIFEST_HASH,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The review of 12/3 on the ledger's sampler (PR #11457), the verifier's part. Check 3
@@ -16,7 +17,7 @@ import {
  * fail; each guard was also taken out of the verifier on purpose and its test seen to fail.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number, opts: VerifyOptions = {}) => verify(x, opts).checks.find((c) => c.id === id)!;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
 

@@ -17,6 +17,7 @@ npx bantuo-verify export.json --allow-partial              # exit 0 for a PARTIA
 npx bantuo-verify export.json --receipts receipts.json     # check the log against your own edge's record (check 7)
 npx bantuo-verify export.json --receipts laptop.json --receipts desktop.json                 # one file per install of your edge
 npx bantuo-verify export.json --receipts laptop.json --receipts desktop.json --all-installs  # and your word that these are ALL of them
+npx bantuo-verify export.json --no-receipts                # your word that your edge NEVER got a receipt (a log with none is then "nothing to check")
 npx bantuo-verify --help               # what each flag is for, `--receipts` and `--all-installs` at length
 ```
 
@@ -106,6 +107,7 @@ version, each named by its code on the check's line (check 7 has its own list: s
 | `RATE_ZERO_AFTER_SAMPLING` (3) | An epoch opened at rate 0 after the log had an epoch that draws |
 | `DRAWS_LOST_TO_TIMING` (3) | In one epoch, for one kind, more than a tenth (and at least 2) of the rulings the seed draws were not eligible because the ruling is dated more than 24 hours after its item, or its item does not say its manifest is listed, or (only in a log that holds a receipt, and only then said on the line) its item was not sent after a receipt that covers the epoch's seed |
 | `CHECKS_BEFORE_FIRST_RECEIPT` (3) | The log holds a receipt, and checks were drawn before its first one: ANY such check, whatever its epoch and whatever became of it, so a log is PARTIAL from the day it holds one and stays so, whatever check 7 says. None of them is in a match, a miss or a headline rate. The line says how many there are and how many of them the counts put in a lower bound as missed (those of a closed epoch that is otherwise vouched for, no longer open); the others are in no rate at all. Where a headline rate leaves some out, it is printed with a pointer to its lower bound |
+| `LOG_HOLDS_NO_RECEIPT` (7) | (0.19.0, GAP-200) The log holds no receipt, no restore marker and no nonce-made item, and neither `--receipts` nor `--no-receipts` was given. A ledger that stripped every receipt from the log reads exactly like this, so it is not a pass (exit 3). `--receipts` is the defence: a log stripped of receipts then FAILS `RECEIPT_NOT_IN_LOG`. If your edge has never been given a receipt by this ledger, say so with `--no-receipts`: check 7 is then `nothing to check` (exit 0). `--no-receipts` beside `--receipts` is a usage error (exit 2) |
 | `RECEIPTS_NOT_CHECKED` (7) | The log holds a receipt, a restore marker or an item whose id an edge's nonce made, and no `--receipts` file was given. The receipts are then the ledger's own word. The line says how to write the file |
 | `UNLISTED_MANIFEST_IN_DRAWING_EPOCH` (3) | An item of a kind that can be drawn was observed under a manifest that is not on the verifier's list, while an epoch that draws was open |
 | `SCORED_UNDER_UNLISTED_MANIFEST` (8) | A check was scored under a manifest that is not on the verifier's list. No rate for that kind |
@@ -151,7 +153,7 @@ opened (check 3, `EPOCH_OVERDUE`).
 | 4 | Every settle was allowed: the type was settling, the rule was accepted, the checks pass again | Not yet |
 | 5 | Nothing was settled or executed under the person's name, and nothing on hold was settled | Not yet |
 | 6 | Misses led to stretches, returns and resets at the right `seq` | Not yet |
-| 7 | Receipts and events match both ways: the log against the record the person's own edge keeps (`--receipts`) | For a log that holds receipts. Steps 7a to 7g: see "Check 7". A log with no receipt: `nothing to check`, and the line says the log holds no receipt |
+| 7 | Receipts and events match both ways: the log against the record the person's own edge keeps (`--receipts`) | For a log that holds receipts. Steps 7a to 7g: see "Check 7". A log with no receipt and no file: PARTIAL `LOG_HOLDS_NO_RECEIPT` (0.19.0), unless you give `--no-receipts` (your word that your edge never got one): then `nothing to check`, and the line says the log holds no receipt |
 | 8 | Every observed outcome follows its ruling, by sequence and by time, and is one the pack manifest declares, with the manifest's actions | Yes. PARTIAL when a check was scored under a manifest that is not on the verifier's own list |
 | 9 | A silently ruled item is on no card before its outcome | Yes |
 | 10 | Every recommendation shaped by the person's past choices recomputes from the log as it stood at that verdict | Yes |

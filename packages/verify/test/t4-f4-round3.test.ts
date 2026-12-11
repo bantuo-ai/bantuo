@@ -6,6 +6,7 @@ import { ACCEPTED_IN_TESTS } from './accepted.ts';
 import { statedRate,
   at, chain, DAY, DM_REPLY, DM_SKIP, export3, INVITE_ACCEPT, itemOf, MANIFEST, MANIFEST_HASH, PERSON, ridOf, SEAT, SEED_1, Story, TH,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The third round of 12/4 on batch F4 (R1 to R7). What is left out is left out BY EPOCH,
@@ -19,7 +20,7 @@ import { statedRate,
  * taken out on purpose and seen to fail.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number) => verify(x).checks.find((c) => c.id === id)!;
 const partialsOf = (x: unknown, id = 3) => Object.fromEntries((check(x, id).partials ?? []).map((p) => [p.code, p.count]));
 const kindOf = (x: unknown, kind: string) => verify(x).measures!.kinds.find((k) => k.kind === kind)!;

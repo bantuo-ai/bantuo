@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { verifyText } from '../src/report.ts';
 import { chained, exportFile, records } from './fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
-const verify = (x: unknown) => verifyText(JSON.stringify(x));
+const verify = (x: unknown) => verifyText(JSON.stringify(x), neverGotReceipt());
 const check = (x: unknown, id: number) => verify(x).checks.find((c) => c.id === id)!;
 
 /** Flip one character of a string (one nibble of one byte for hex). */
@@ -129,7 +130,7 @@ describe('the command line', () => {
   };
 
   it('exits 0 with one line per check on a good export', () => {
-    const r = run(exportFile());
+    const r = run(exportFile(), '--no-receipts');
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(/check 1 {2}hash chain\s+pass/);
     expect(r.stdout).toMatch(/check 7 .*nothing to check {2}\(this log holds no receipt/);
@@ -145,7 +146,7 @@ describe('the command line', () => {
   });
 
   it('--json prints the report', () => {
-    const r = run(exportFile(), '--json');
+    const r = run(exportFile(), '--json', '--no-receipts');
     expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, checks: [{ id: 1, status: 'pass' }, { id: 2, status: 'pass' }, { id: 3 }, {}, {}, {}, {}, { id: 8 }, { id: 9 }, { id: 10 }, { id: 11 }] });
   });
 

@@ -6,6 +6,7 @@ import { ACCEPTED_IN_TESTS } from './accepted.ts';
 import {
   at, chain, contentOf, DAY, DM_REPLY, DM_SKIP, export3, INVITE_ACCEPT, itemOf, MANIFEST, MANIFEST_HASH, PERSON, ridOf, SEAT, SEED_1, senderOf, statedMeasures, statedRate, Story, TH,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * Batch F6 (12/5, after the second look of 12/4), in the verifier. Each FORGERY is a file a
@@ -20,7 +21,7 @@ import {
  * out on purpose and seen to fail.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number) => verify(x).checks.find((c) => c.id === id)!;
 const partialsOf = (x: unknown, id = 3) => Object.fromEntries((check(x, id).partials ?? []).map((p) => [p.code, p.count]));
 const countsLine = (x: unknown) => formatReport(verify(x)).split('\n').find((l) => l.startsWith('counts  linkedin/dm') && l.includes('checked silently'))!;
@@ -656,7 +657,7 @@ describe('`adapt.started` and `adapt.stopped`: check 10 follows the switch both 
     expect(x.vocabularyVersion).toBe(3);
     expect(verify(x).ok).toBe(true);
     expect(check(x, 10).status).toBe('pass');
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
   });
 
   it('GUARD: keys left out WITHOUT `adapt.stopped` still fail (PATTERN_KEY_MISSING): the log cannot tell that from steering a window', () => {

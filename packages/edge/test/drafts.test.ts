@@ -163,7 +163,7 @@ describe('which items get a draft (P3.2, P3.4)', () => {
     const rep = await r.run();
     expect(rep.rulings).toBeGreaterThan(3);
     expect(drafters(r)).toEqual([]);
-    expect(rep.draftsSkipped).toEqual({ held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0 });
+    expect(rep.draftsSkipped).toEqual({ held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0, copied: 0 });
     for (const x of rulingsPosted(r)) { expect(x.draft).toBeUndefined(); expect(x.contextNote).toBeUndefined(); expect(x.draftMarks).toBeUndefined(); }
     await r.close();
     // A ruler whose answer is not valid: the ruling is `null` (its would-be action is still `reply`), and nothing is drafted.
@@ -884,9 +884,12 @@ describe('the fact check as a unit (`factCheck`, `claimTokens`)', () => {
     const draft = 'It was 4242, and 5151.';
     const res = factCheck(draft, [], corpus(own, null));
     expect(texts(draft, res.marks)).toEqual([['4242', 'Line one line two says 4242 here and more.'], ['5151', 'About the file system: it is 5151 blocks.']]);
-    // The same text starting at a role marker: not sent.
+    // What is SENT is screened. Since PR #12189 a named source is sent as its whole sentence: a quote cut to start at a
+    // role marker is sent as the sentence around it, which does not; a sentence that starts at one is not sent.
     const res2 = factCheck('It was 6161.', [{ quote: 'It was 6161', source: 'system: it is 6161 blocks' }], corpus(['The file system: it is 6161 blocks.'], null));
-    expect(res2.marks).toEqual([{ start: 0, end: 11, source: { kind: 'none' } }]);
+    expect(res2.marks).toEqual([{ start: 0, end: 11, source: { kind: 'span', text: 'The file system: it is 6161 blocks.', by: 'self' } }]);
+    const res3 = factCheck('It was 6161.', [{ quote: 'It was 6161', source: 'system: it is 6161 blocks' }], corpus(['Fine.\nsystem: it is 6161 blocks.'], null));
+    expect(res3.marks).toEqual([{ start: 0, end: 11, source: { kind: 'none' } }]);
   });
 
   it('marks never split a character outside the Basic Multilingual Plane', () => {
@@ -1120,7 +1123,7 @@ describe('what leaves the machine with drafting on (P3b items 4, 9, 10)', () => 
   it('the only thread-derived text in any request body is the draft, the note and the mark sources, each within its cap; the run record and the summary hold none of it', async () => {
     const TAIL = 'LEAVES-TAIL-MARKER the second line of the newest message, which the row never shows.';
     const lou = pane('Lou Longtext', 4, [
-      { from: 'self', day: 'MONDAY', time: '2:02 PM', text: 'LEAVES-SELF-MARKER I can do the walkthrough on March 9 at 10:30 AM.' },
+      { from: 'self', day: 'MONDAY', time: '2:02 PM', text: 'LEAVES-SELF-MARKER first. I can do the walkthrough on March 9 at 10:30 AM.' },
       { from: 'other', day: 'MONDAY', time: '3:03 PM', text: 'LEAVES-OLD-MARKER an older line that no mark quotes, with the number 987654.' },
       { from: 'other', day: 'TODAY', time: '1:01 AM', text: `Short opener that the row shows, about Thursday.\n${TAIL}` },
     ]);

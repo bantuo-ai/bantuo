@@ -4,6 +4,7 @@ import { REPLAY_LIMIT } from '../src/checks.ts';
 import { formatReport, verifyText, type VerifyOptions } from '../src/report.ts';
 import { ACCEPTED_IN_TESTS } from './accepted.ts';
 import { at, chain, DAY, DM_REPLY, DM_SKIP, export3, MANIFEST, MANIFEST_HASH, PERSON, SEAT, SEED_1, statedMeasures, statedRate, Story, TH } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * Batch F5 (12/5, after the second look of 12/4): the replay floor, in the verifier.
@@ -18,7 +19,7 @@ import { at, chain, DAY, DM_REPLY, DM_SKIP, export3, MANIFEST, MANIFEST_HASH, PE
  * was run with its guard taken out on purpose and seen to fail.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number, opts: VerifyOptions = {}) => verify(x, opts).checks.find((c) => c.id === id)!;
 const countsLine = (x: unknown, opts: VerifyOptions = {}) => formatReport(verify(x, opts)).split('\n').find((l) => l.startsWith('counts  linkedin/dm') && l.includes('checked silently'))!;
 afterEach(() => { ACCEPTED_IN_TESTS.clear(); ACCEPTED_IN_TESTS.add(MANIFEST_HASH); });

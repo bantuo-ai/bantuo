@@ -6,6 +6,7 @@ import { formatReport, VERIFIER_VERSION, verifyText, type VerifyOptions } from '
 import { exportFile } from './fixture.ts';
 import { REPLAY_LIMIT } from '../src/checks.ts';
 import { statedRate, at, chain, DAY, DM_REPLY, export3, INVITE_ACCEPT, MANIFEST, MANIFEST_HASH, PERSON, SEAT, SEED_1, statedMeasures, Story, TH } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * T4 P5, piece I: the verifier reads `replay.run` (the baseline replay's report of counts),
@@ -18,7 +19,7 @@ import { statedRate, at, chain, DAY, DM_REPLY, export3, INVITE_ACCEPT, MANIFEST,
  * breaks one thing and expects the named failure.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number) => verify(x).checks.find((c) => c.id === id)!;
 const now = at(40 * DAY);
 const OTHER = 'ab'.repeat(32);
@@ -61,7 +62,7 @@ describe('a log with a replay report', () => {
   it('verifies: check 2 recomputes the replays table, check 11 passes and says what it did and did not check', () => {
     const x = export3(matched(20, run()));
     const r = verify(x);
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
     expect(r.ok).toBe(true);
     expect(Object.keys(x.folds)).toContain('replays');
     expect(check(x, 2).detail).toContain('1 replays');

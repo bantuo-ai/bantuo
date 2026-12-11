@@ -53,6 +53,8 @@ export interface FakeApiOptions {
   down?: boolean;
   /** Every request answers 401 SEAT_REVOKED. */
   revoked?: boolean;
+  /** With `revoked`: the `code` the 401 carries instead of SEAT_REVOKED (any JSON value; GAP-205). */
+  revokedCode?: unknown;
   /** Answer 503 to the first n requests on a path. */
   failFirst?: Record<string, number>;
   /** Answer every posted item with this status (as the plane does for another seat's item, or for a seat that is behind). The item is known by its id all the same. */
@@ -227,7 +229,7 @@ export class FakeApi {
 
   private answer(method: string, path: string, raw: string, auth?: string): [number, unknown] {
     if (this.opts.down) return [503, { code: 'UNAVAILABLE', message: 'down' }];
-    if (this.opts.revoked) return [401, { code: 'SEAT_REVOKED', message: 'seat not authorized' }];
+    if (this.opts.revoked) return [401, { code: 'revokedCode' in this.opts ? this.opts.revokedCode : 'SEAT_REVOKED', message: 'seat not authorized' }];
     const left = this.opts.failFirst?.[path] ?? 0;
     const done = this.fails.get(path) ?? 0;
     if (done < left) { this.fails.set(path, done + 1); return [503, { code: 'UNAVAILABLE', message: 'try again' }]; }

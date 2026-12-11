@@ -20,7 +20,9 @@ export class MemorySecrets implements SecretStore {
   async set(name: string, value: string) { this.m.set(name, value); }
 }
 
-const run = (args: string[]) => new Promise<{ code: number; stdout: string }>((resolve) => {
+type Run = (args: string[]) => Promise<{ code: number; stdout: string }>;
+
+const run: Run = (args: string[]) => new Promise<{ code: number; stdout: string }>((resolve) => {
   execFile('security', args, { timeout: 30_000 }, (err, stdout) => {
     const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
     resolve({ code, stdout: String(stdout) });
@@ -39,18 +41,29 @@ const run = (args: string[]) => new Promise<{ code: number; stdout: string }>((r
  * default. A closer fit needs a native keychain call from a signed binary. Until then the
  * seat token and the store key are as safe as the user account.
  */
+/** `security`'s exit code when the item is not in the keychain (errSecItemNotFound). */
+export const KEYCHAIN_NOT_FOUND = 44;
+
 export class KeychainSecrets implements SecretStore {
   private readonly service: string;
-  constructor(service: string) { this.service = service; }
+  private readonly run: Run;
+  /** `runner`: tests only (the `security` binary is the default). */
+  constructor(service: string, runner: Run = run) { this.service = service; this.run = runner; }
   async get(name: string) {
-    const r = await run(['find-generic-password', '-s', this.service, '-a', name, '-w']);
-    if (r.code !== 0) return null; // 44: not found
+    const r = await this.run(['find-generic-password', '-s', this.service, '-a', name, '-w']);
+    // Only exit 44 (errSecItemNotFound) means "not there". Any other failure (a locked keychain, a timeout, a killed
+    // `security`) throws: read as "not found", `storeKey` would make a fresh key and overwrite the real one with `-U`,
+    // and the store could never be opened again (GAP-198 b).
+    if (r.code === KEYCHAIN_NOT_FOUND) return null;
+    if (r.code !== 0) throw new Error(`could not read ${name} from the keychain (security exit ${r.code})`);
     const v = r.stdout.replace(/\n$/, '');
-    return v.length ? v : null;
+    // An empty answer on exit 0 is not "not found" either (only exit 44 is): read as absent, `storeKey` would overwrite.
+    if (!v.length) throw new Error(`could not read ${name} from the keychain (an empty value)`);
+    return v;
   }
   async set(name: string, value: string) {
     // `-w value` is on the command line for the moment the call runs; `security` offers no stdin form.
-    const r = await run(['add-generic-password', '-U', '-s', this.service, '-a', name, '-w', value]);
+    const r = await this.run(['add-generic-password', '-U', '-s', this.service, '-a', name, '-w', value]);
     if (r.code !== 0) throw new Error(`could not write ${name} to the keychain (security exit ${r.code})`);
   }
 }

@@ -10,7 +10,7 @@ import { TIMESTAMP } from './wire.ts';
  * an assertion made for another hold, another item or another person carries another
  * challenge. The event that records the act stores this hash.
  */
-export const ACT_TYPES = ['hold.release', 'passkey.remove'] as const;
+export const ACT_TYPES = ['hold.release', 'passkey.remove', 'passkey.add'] as const;
 
 const common = {
   person: z.string().regex(UUID),
@@ -24,6 +24,8 @@ export const Act = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('hold.release'), ids: z.strictObject({ holdId: z.string().regex(UUID), itemId: z.string().regex(UUID) }), ...common }),
   /** Remove passkey `credentialId` (approved with another of the person's passkeys). */
   z.strictObject({ type: z.literal('passkey.remove'), ids: z.strictObject({ credentialId: z.string().regex(/^[A-Za-z0-9_-]{1,1366}$/) }), ...common }),
+  /** Add a passkey while the person already has one (GAP-203): approved with a passkey they already hold. Names no id: the nonce makes it one act. */
+  z.strictObject({ type: z.literal('passkey.add'), ids: z.strictObject({}), ...common }),
 ]);
 export type Act = z.infer<typeof Act>;
 

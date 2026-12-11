@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, Ruling, SKIPS_ROUTE, skipsReportOf, toWholeSecond, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
@@ -7,7 +7,7 @@ import { keyedRef, type BrowserPin, type ChannelPack, type InvitationListRead, t
 import { PlaneClient, planTakesKeyed, planTakesSkipLine, replyCode, type Reply } from './api.ts';
 import { baselineStep, type BaselineReport } from './baseline.ts';
 import { acquireSweepLock, LOCK_LOST_MESSAGE, lockedMessage, type SweepLock } from './lock.ts';
-import { Capture, deleteExpiredCaptures, mkdirPrivate, type BackupExcluder } from './captures.ts';
+import { Capture, deleteExpiredCaptures, excludeFromBackups, mkdirPrivate, sweepIdTime, type BackupExcluder } from './captures.ts';
 import { codeChecks, dneDeadEntries, DO_NOT_ENGAGE, onDoNotEngage, onDoNotEngageHold } from './checks.ts';
 import { pace, runCommand } from './commands.ts';
 import { configNotes, outcomeNotes, type EdgeConfig } from './config.ts';
@@ -283,6 +283,8 @@ export interface SweepReport {
   contextNotes: number;
   /** T4 second look (D4f): notes that lost a sentence, or were dropped whole, because the sentence held a link, an address or a number no shown message has. A count, never text. */
   contextNotesCut: number;
+  /** GAP-201: notes not posted because they handed back the other person's words (`noteCopied`). */
+  contextNotesCopied: number;
   /** Marks on this sweep's drafts, and how many of them have no source. Counts only. */
   draftMarks: number;
   draftUnsourcedMarks: number;
@@ -300,6 +302,8 @@ export interface SweepReport {
   readonly draftsRefusedByPlane: Record<string, number>;
   /** Settled logs older than `retentionDays` deleted at the start of this sweep (M5). */
   settledPurged: number;
+  /** Run records (`runs/`) older than `retentionDays` deleted at the start of this sweep (GAP-195). */
+  runsPurged: number;
   /** Whether the settled folder was excluded from backups (macOS Time Machine); `failed` is a warning, not a stop. */
   settledBackup?: 'excluded' | 'not-macos' | 'failed';
   settledBackupError?: string;
@@ -433,7 +437,7 @@ export interface SweepReport {
  *   - `rules` (B4): the draft broke a drafting rule (an offer, a commitment, a date or a banned word its sentence does
  *     not take from the person's own messages: `draft-rules.ts`). The draft is dropped; the ruling and its note go.
  */
-export type DraftSkip = 'held' | 'doNotEngage' | 'inputScreened' | 'list' | 'budget' | 'noThread' | 'givenUp' | 'screened' | 'overCap' | 'overMarks' | 'failed' | 'notes' | 'rules';
+export type DraftSkip = 'held' | 'doNotEngage' | 'inputScreened' | 'list' | 'budget' | 'noThread' | 'givenUp' | 'screened' | 'overCap' | 'overMarks' | 'failed' | 'notes' | 'rules' | 'copied';
 
 /** The draft parts of a ruling. */
 interface DraftParts { draft?: string; draftMarks?: DraftMark[]; contextNote?: ContextNote }
@@ -710,9 +714,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
   const report: SweepReport = {
     sweepId, startedAt: t0.toISOString(), finishedAt: '', status: 'ok', mode: 'online', stops: [], refusals: [],
     pagesRead: [], pagesLoadedThenDropped: [], threadsOpened: [], threadsWaiting: 0, threadsRead: 0, threadMessagesAdded: 0, threadRefused: {}, threadsBackedOff: 0, threadPageFailures: 0, threadPossibleWall: 0, threadScreened: 0, threadSummaries: 0, threadSummariesSkipped: 0, threadSummaryInvalid: 0,
-    draftsOn: cfg.draft.enabled, drafts: 0, draftsPosted: 0, contextNotes: 0, contextNotesCut: 0, draftMarks: 0, draftUnsourcedMarks: 0, draftsHeldBack: 0,
-    draftsSkipped: { held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0 },
-    draftMarksOverBudget: 0, draftMarksMerged: 0, draftsStale: 0, draftsRefusedByPlane: {}, settledPurged: 0, draftSkipListUnreadable: false,
+    draftsOn: cfg.draft.enabled, drafts: 0, draftsPosted: 0, contextNotes: 0, contextNotesCut: 0, contextNotesCopied: 0, draftMarks: 0, draftUnsourcedMarks: 0, draftsHeldBack: 0,
+    draftsSkipped: { held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0, copied: 0 },
+    draftMarksOverBudget: 0, draftMarksMerged: 0, draftsStale: 0, draftsRefusedByPlane: {}, settledPurged: 0, runsPurged: 0, draftSkipListUnreadable: false,
     draftRuleHits: Object.fromEntries(RULE_KINDS.map((k) => [k, 0])) as Record<RuleKind, number>, outcomesOn: cfg.outcomes.enabled, outcomes: emptyOutcomeReport(), patternFacts: { invitesWithoutMutuals: 0, withoutSender: 0 }, notices: [],
     items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], itemSkipped: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0, holdsLocal: 0, holdsRequeued: 0,
     rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 }, budgetHit: false, claudeCodeVersions: [], newBuiltins: [], unknownVersions: [], allowedPlugins: [],
@@ -741,9 +745,20 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
    */
   const assertLock = () => { if (!sweepLock.refresh(now())) throw new LockLost(); };
   if (lock.tookOver) report.notices.push(`a stale sweep lock was taken over (${lock.tookOver}): the sweep that made it did not end cleanly`);
+  // GAP-195: run records older than the retention are deleted (a record's age is its sweep id's time, else its modification
+  // time), like the settled logs, and the folder is excluded from backups. A file that cannot be deleted or tightened is left.
+  const runsCutoff = t0.getTime() - cfg.retentionDays * 86400e3;
   for (const name of readdirSync(runsDir)) {
-    try { chmodSync(join(runsDir, name), RUNS_FILE_MODE); } catch { /* left as it is */ }
+    const file = join(runsDir, name);
+    try {
+      const st = statSync(file);
+      if (!st.isFile()) continue;
+      if ((sweepIdTime(name.replace(/\.json$/, '')) ?? st.mtime).getTime() < runsCutoff) { rmSync(file, { force: true }); report.runsPurged++; continue; }
+      chmodSync(file, RUNS_FILE_MODE);
+    } catch { /* left as it is */ }
   }
+  const runsBackup = (deps.backupExclude ?? excludeFromBackups)(runsDir);
+  if (runsBackup.status === 'failed') report.notices.push(`the runs folder could not be excluded from Time Machine (${runsBackup.detail}); a backup may keep run records past the retention`);
   // Diagnostic captures older than 48 hours go first, whatever happens next in this sweep.
   report.capturesDeleted.push(...deleteExpiredCaptures(cfg.dataDir, t0));
   // M5: the settled logs hold what was posted in the clear (with drafting on: drafts, notes, quoted thread text). Before
@@ -813,7 +828,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       // cached so a later milestone can read with the last plan when the plane is away.
       const plan = await c.get('/v1/sweep/plan');
       if (!plan.ok) {
-        const code = plan.body && typeof plan.body === 'object' && 'code' in plan.body ? String((plan.body as { code: unknown }).code) : '';
+        const code = replyCode(plan.body); // a closed word or nothing: a refusal code is never plane text (GAP-205)
         client = offline(plan.status === 401 || plan.status === 403 ? `seat refused (${code || plan.status})` : `plane unreachable (${plan.error})`);
       } else {
         planBody = plan.body;
@@ -1668,6 +1683,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         const res = (deps.draftFromAnswer ?? draftFromAnswer)(out, prep.corpus, Math.max(0, MARK_SOURCE_BUDGET - store.markSourceCharsSince(key, since)));
         if (res.dropped === 'screened') { skipFor('screened'); continue; }
         if (res.noteSentencesRemoved) report.contextNotesCut++;
+        if (res.noteCopied) report.contextNotesCopied++;
         // B4: the drafting rules, in code, on the draft as it will be posted. A hit its sentence does not take from the
         // person's own messages drops the draft (never the ruling, never the note). Counted by kind; the words stay here.
         const ruleHits = res.draft !== undefined ? unsourcedRuleHits(res.draft, prep.corpus, cfg.draft.rules) : [];
@@ -1681,6 +1697,8 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (res.dropped === 'overCap') report.draftsSkipped.overCap++;
         else if (res.dropped === 'overMarks') report.draftsSkipped.overMarks++;
         else if (res.dropped === 'empty') report.draftsSkipped.failed++;
+        // GAP-201: the draft handed back a run of the other person's words; the ruling goes without it.
+        else if (res.dropped === 'copied') report.draftsSkipped.copied++;
         else if (!keepDraft) {
           report.draftsSkipped.rules++;
           const kinds = ruleKindsOf(ruleHits);

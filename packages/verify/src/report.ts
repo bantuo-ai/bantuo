@@ -234,7 +234,7 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  * their closed list: "not readable", exit 2). No check fails, but the first reads as FAILED to the person. Publish this
  * verifier before any ledger turns BANTUO_SKIP_LINE on.
  */
-export const VERIFIER_VERSION = '0.18.0';
+export const VERIFIER_VERSION = '0.19.0';
 
 export interface Report {
   verifier: string;
@@ -285,6 +285,8 @@ export interface VerifyOptions {
   receiptsTexts?: readonly string[];
   /** `--all-installs`: the person's word that the receipts files given are every install of the edge they have run on this ledger. */
   allInstalls?: boolean;
+  /** GAP-200, `--no-receipts`: the person's word that their edge never got a receipt from this ledger. Not with `--receipts`. */
+  noReceipts?: boolean;
 }
 
 /** Said when two receipts files are the same record: the same file twice, or two exports of one install. */
@@ -300,7 +302,7 @@ export const RECORD_DIVERGED = 'began as ONE record and then went separate ways:
 export function verifyText(text: string, opts: VerifyOptions = {}): Report {
   const cannot = (problem: string): Report => ({ verifier: VERIFIER_VERSION, personId: null, ok: false, partial: false, problem, checks: [] });
   if (opts.now !== undefined && !TIMESTAMP.test(opts.now)) return cannot('--now is not a timestamp (such as 2026-12-03T00:00:00Z)');
-  const run: { now?: string; manifests?: NonNullable<CheckOptions['manifests']>; receipts?: NonNullable<CheckOptions['receipts']>; allInstalls?: true } = {};
+  const run: { now?: string; manifests?: NonNullable<CheckOptions['manifests']>; receipts?: NonNullable<CheckOptions['receipts']>; allInstalls?: true; noReceipts?: true } = {};
   if (opts.now !== undefined) run.now = opts.now;
   if (opts.manifestsText !== undefined) {
     const m = parseManifests(opts.manifestsText);
@@ -314,6 +316,9 @@ export function verifyText(text: string, opts: VerifyOptions = {}): Report {
   const refuse = (problem: string): Report => ({ verifier: VERIFIER_VERSION, personId: p.file.personId, ok: false, partial: false, problem, refused: true, refusedFile: 'receipts', checks: [] });
   // The person's word about the files given: with no file there is nothing for it to be about. Not a finding about the log.
   if (opts.allInstalls === true && texts.length === 0) return refuse('--all-installs says the receipts files given are every install of your edge, and no receipts file was given. Give each install\'s file with --receipts');
+  // GAP-200: the word that the edge never got a receipt cannot stand beside a receipts file.
+  if (opts.noReceipts === true && texts.length > 0) return refuse('--no-receipts says your edge never got a receipt, and a receipts file was given. Give one or the other');
+  if (opts.noReceipts === true) run.noReceipts = true;
   if (texts.length > 0) {
     // Each file is read alone, and every one must be this person's. With several, a refusal says which (in the order given).
     const which = (i: number) => (texts.length > 1 ? `receipts file ${i + 1}: ` : '');

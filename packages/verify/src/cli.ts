@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { exitCode, formatReport, verifyText, type VerifyOptions } from './report.ts';
 
 /**
- * bantuo-verify <export.json> [--json] [--now <timestamp>] [--manifests <manifests.json>] [--receipts <receipts.json>]... [--all-installs] [--allow-partial]
+ * bantuo-verify <export.json> [--json] [--now <timestamp>] [--manifests <manifests.json>] [--receipts <receipts.json>]... [--all-installs] [--no-receipts] [--allow-partial]
  *
  * `--receipts`: the record your own edge keeps of what it sent and of every receipt the
  * ledger gave it (`bantuo-edge receipts export --out receipts.json`). With it check 7 is
@@ -18,6 +18,12 @@ import { exitCode, formatReport, verifyText, type VerifyOptions } from './report
  * the files knows FAILS check 7; without it, it is PARTIAL. Do not pass it if an install is
  * gone with its record, or if you are not sure. It needs at least one `--receipts`.
  *
+ * `--no-receipts` (GAP-200, 0.19.0): YOUR WORD that your edge never got a receipt from this
+ * ledger. Without it, a log that holds no receipt and no `--receipts` file is PARTIAL
+ * (`LOG_HOLDS_NO_RECEIPT`, exit 3): a ledger that stripped every receipt from the log reads
+ * exactly like that, and only `--receipts` catches it. With it, check 7 is "nothing to check".
+ * Not with `--receipts` (usage error, exit 2).
+ *
  * `--help` (or `-h`): what each flag is for (`HELP`), on standard output; exit 0.
  *
  * Exit 0: every implemented check passes. Exit 1: a check fails, or the export cannot be
@@ -29,7 +35,7 @@ import { exitCode, formatReport, verifyText, type VerifyOptions } from './report
  * are read at `--now`, or at the export's own `exportedAt`. A CUT export (format 5, 0.15.0)
  * is read at its own last event: `--now` is set aside for it, and the report says so.
  */
-const USAGE = 'usage: bantuo-verify <export.json> [--json] [--now <timestamp>] [--manifests <manifests.json>] [--receipts <receipts.json>]... [--all-installs] [--allow-partial]\n       bantuo-verify --help\n';
+const USAGE = 'usage: bantuo-verify <export.json> [--json] [--now <timestamp>] [--manifests <manifests.json>] [--receipts <receipts.json>]... [--all-installs] [--no-receipts] [--allow-partial]\n       bantuo-verify --help\n';
 /** `--help`: what each flag is for, in the words the report itself uses. Printed to standard output; exit 0. */
 export const HELP = `${USAGE}
 Checks an export of your ledger's log, offline: it reads the files you name and nothing else.
@@ -74,6 +80,14 @@ Checks an export of your ledger's log, offline: it reads the files you name and 
                      you are not sure: the failures would then be about your own missing
                      file, not about the ledger. A receipts file is your own and unsigned: the
                      word is a statement you make to yourself, and proves nothing to others.
+
+  --no-receipts      YOUR WORD that your edge has NEVER been given a receipt by this ledger.
+                     Without it, a log that holds no receipt, checked with no --receipts file,
+                     is PARTIAL (LOG_HOLDS_NO_RECEIPT): a ledger that removed every receipt
+                     from the log would read exactly like that. --receipts is the defence: a
+                     log stripped of receipts then FAILS (RECEIPT_NOT_IN_LOG). If your edge
+                     ever ran against this ledger, give its receipts file instead. Not with
+                     --receipts.
 
   --manifests <file> Pack manifests, beside any the export carries.
   --now <timestamp>  The time the counts are read at (default: the export's own time). Not
@@ -137,6 +151,7 @@ for (let i = 0; i < args.length; i++) {
   if (a === '--json') json = true;
   else if (a === '--allow-partial') allowPartial = true;
   else if (a === '--all-installs') opts.allInstalls = true;
+  else if (a === '--no-receipts') opts.noReceipts = true;
   else if (a === '--now' || a === '--manifests' || a === '--receipts') {
     const v = args[++i];
     if (v === undefined) usage();
@@ -151,6 +166,11 @@ if (files.length !== 1) usage();
 // The word is about the files given: with none there is nothing for it to be about.
 if (opts.allInstalls === true && receipts.length === 0) {
   process.stderr.write('--all-installs says the receipts files given are every install of your edge: give at least one with --receipts\n');
+  usage();
+}
+// GAP-200: the word that the edge never got a receipt cannot stand beside a receipts file.
+if (opts.noReceipts === true && receipts.length > 0) {
+  process.stderr.write('--no-receipts says your edge never got a receipt: do not give --receipts with it\n');
   usage();
 }
 if (receipts.length === 1) opts.receiptsText = receipts[0]!;

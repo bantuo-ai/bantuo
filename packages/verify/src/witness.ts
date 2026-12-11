@@ -141,6 +141,10 @@ export const WITNESS_PARTIAL_CODES = [
   'CUT_HELD_BACK', 'CUT_NOT_BOUNDED',
   // The copy guard (0.17.0): a ruling drawn as if not held, because the only hold on its item stood in a gap's stretch.
   'GAP_HOLD_DRAWN',
+  // GAP-200 (0.19.0): a log with no receipt and no receipts file. A ledger that stripped every receipt from the log would
+  // otherwise pass check 7 as "nothing to check" (exit 0). Only the person's word (`--no-receipts`) that their edge never
+  // got a receipt makes it "nothing to check" again.
+  'LOG_HOLDS_NO_RECEIPT',
 ] as const;
 export type WitnessPartialCode = (typeof WITNESS_PARTIAL_CODES)[number];
 /**
@@ -248,6 +252,7 @@ export const WITNESS_PARTIAL_MEANING: Record<WitnessPartialCode, string> = {
   CUT_HELD_BACK: 'this export is CUT, no receipts file given proves the cut fresh, and a receipt the ledger gave your edge has been missing from it for longer than a hidden silent check can hold a cut. FIRST: download the export again and run this again; an old download reads the same. Then: only an unanswered spot-check card can hold a cut this long. Look at your queue for an OPEN spot-check card, one with no proposal shown (a card you put on Later, or that was parked after a second Later, still counts as open: look there too): it may have opened weeks after the receipt was given, so its own date does not matter. Answer or decline every open one and export again. If none is open, or the export still ends before that receipt after you have answered or declined every open one, the ledger is withholding more than its rules allow',
   CUT_NOT_BOUNDED: 'this export is CUT, and it holds no receipt of a receipts file you gave: that record begins after the cut. Nothing of that file was used, and it cannot prove the cut fresh. This is never a pass. If another install of your edge was running before that one, give its receipts file as well (one more --receipts); otherwise wait for an export that reaches the record\'s first receipt',
   GAP_HOLD_DRAWN: GAP_HOLD_DRAWN_MEANING,
+  LOG_HOLDS_NO_RECEIPT: `this log holds no receipt and no receipts file was given, so nothing here is checked: a ledger that removed every receipt from the log would read exactly like this. If your edge was ever given a receipt by this ledger, check it: ${RECEIPTS_HOW} (a log stripped of receipts then FAILS, RECEIPT_NOT_IN_LOG). If your edge never got a receipt, say so with --no-receipts: check 7 is then "nothing to check"`,
   ADOPTED_ITEM_UNWITNESSED: 'the ledger answered an item your edge sent with the id of an item it said another seat had sent first, and that first sending stands in this log after your edge\'s request had left, written by a seat no receipts file given here vouches for. If you run the edge on another computer too, give that install\'s receipts file as well (one more --receipts): two installs reading the same inbox at the same moment do this honestly. Without it nothing shows the ledger did not choose the item\'s id itself, and an item\'s id decides which rulings are checked silently',
 };
 
@@ -256,7 +261,7 @@ export const WITNESS_PARTIAL_COUNTS: Record<WitnessPartialCode, string> = {
   RECEIPTS_NOT_CHECKED: 'receipt', RECEIPTS_FILE_DAMAGED: 'row', RECEIPTS_FILE_HOLDS_NONE: 'receipt', LOG_RESTORED: 'restore marker', WITNESS_GAP: 'event',
   SENT_WAITING: 'thing', SENT_NOT_TAKEN: 'thing', DRAW_DODGED: 'ruling', SEAT_NOT_WITNESSED: 'event', WITNESS_STARTS_LATE: 'event', TAIL_NOT_COUNTED: 'event', RECORD_ENDS_EARLY: 'event', RESTORE_FLAG_UNSAID: 'receipt',
   UNKEYED_UNDER_RECEIPT: 'observation', ADOPTED_ITEM_UNWITNESSED: 'item', CLOCKS_DIFFER: 'minute', TIME_OUTSIDE_EDGE_WINDOW: 'time', EPOCH_TURN_NOT_WITNESSED: 'request',
-  CUT_HELD_BACK: 'day', CUT_NOT_BOUNDED: 'file', GAP_HOLD_DRAWN: 'ruling',
+  CUT_HELD_BACK: 'day', CUT_NOT_BOUNDED: 'file', GAP_HOLD_DRAWN: 'ruling', LOG_HOLDS_NO_RECEIPT: 'receipt',
 };
 
 /** What a pass of check 7 proves and what it does not, on every report of it that used a file: one short line each. */
@@ -3289,6 +3294,11 @@ export interface WitnessOptions {
   cutFile?: true;
   /** Piece 6: the manifests the PERSON gave (`--manifests`), never the export's own: only these, and the accepted list, say how long a spot-check card may hold a cut. */
   givenManifests?: readonly PackManifest[];
+  /**
+   * GAP-200, `--no-receipts`: the person's word that their edge NEVER got a receipt from this ledger. Only with it is a log
+   * that holds no receipt (and no file given) "nothing to check"; without it that log is PARTIAL `LOG_HOLDS_NO_RECEIPT`.
+   */
+  noReceipts?: boolean;
 }
 
 /**
@@ -3350,7 +3360,15 @@ export function runWitness(x: { readonly personId: string; readonly events: read
   };
   const unkeyedAlso = () => unkeyed().map((p) => `. ALSO UNKEYED_UNDER_RECEIPT at seq ${p.seq} (${plural(p.count, WITNESS_PARTIAL_COUNTS.UNKEYED_UNDER_RECEIPT)}): ${WITNESS_PARTIAL_MEANING.UNKEYED_UNDER_RECEIPT}`).join('');
   if (files.length === 0) {
-    if (!witnessed) return only({ id, name, status: 'not-in-this-version' }, 'no-receipts-file');
+    if (!witnessed) {
+      // GAP-200: fail closed. A log with no receipt is "nothing to check" only on the person's word (--no-receipts).
+      if (o.noReceipts === true) return only({ id, name, status: 'not-in-this-version' }, 'no-receipts-file');
+      const partials = [{ code: 'LOG_HOLDS_NO_RECEIPT' as const, count: 0 }];
+      return only({
+        id, name, status: 'partial', code: 'LOG_HOLDS_NO_RECEIPT', ...top(partials), witness: { file: false, ...holds, partials },
+        detail: `LOG_HOLDS_NO_RECEIPT: ${WITNESS_PARTIAL_MEANING.LOG_HOLDS_NO_RECEIPT}`,
+      }, 'no-receipts-file');
+    }
     const partials = [{ code: 'RECEIPTS_NOT_CHECKED' as const, count: holds.receipts, ...seq }, ...unkeyed()];
     return only({
       id, name, status: 'partial', code: 'RECEIPTS_NOT_CHECKED', ...seq, ...top(partials), witness: { file: false, ...holds, partials },

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { idem, type EventRecord } from '@bantuo/core';
 import { VERIFIER_VERSION, verifyText } from '../src/report.ts';
 import { CARD, chained, exportFile, exportFileV1, PERSON, records, recordsT3, recordsWithHold } from './fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * T4 P4: a SHOWN card. Its verdict says the card shows the ruling (`showsRuling: true`, a
@@ -9,7 +10,7 @@ import { CARD, chained, exportFile, exportFileV1, PERSON, records, recordsT3, re
  * payload and no fold row changed shape: an export made before T4 verifies as it did.
  */
 
-const verify = (x: unknown) => verifyText(JSON.stringify(x));
+const verify = (x: unknown) => verifyText(JSON.stringify(x), neverGotReceipt());
 
 /** The T1 story with the second ruling's verdict shown, its card opened (not held) and marked with a manifest mark. */
 function shownRecords(opts: { shows?: boolean; extra?: (ids: { cardId: string; itemId: string; rulingId: string }) => EventRecord[] } = {}): EventRecord[] {

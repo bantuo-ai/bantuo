@@ -772,7 +772,7 @@ describe('8b, `EDGE_RECORD_BEHIND`: a run stopped at its opening check is one li
 
 describe('the rest: the closed lists, the version, a whole export against a cut one, a log with no gap row', () => {
   it('the version is 0.17.0; GAP_HOLD_DRAWN is in the closed list with fixed words, counted in rulings, and is not one the person cures by exporting again', () => {
-    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(VERIFIER_VERSION).toBe('0.19.0');
     expect(WITNESS_PARTIAL_CODES).toContain('GAP_HOLD_DRAWN');
     expect(WITNESS_PARTIAL_MEANING.GAP_HOLD_DRAWN).toBe(GAP_HOLD_DRAWN_MEANING);
     expect(WITNESS_PARTIAL_COUNTS.GAP_HOLD_DRAWN).toBe('ruling');
@@ -834,7 +834,7 @@ describe('CG-c: `bantuo-verify --help` says what a gap row costs, in the report\
     const cli = new URL('../src/cli.ts', import.meta.url).pathname;
     const help = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, '--help'], { encoding: 'utf8' }).stdout;
     const lines = help.split('\n').filter((l) => /^  --/.test(l));
-    expect(lines.map((l) => l.trim().split(/\s+/)[0])).toEqual(['--receipts', '--all-installs', '--manifests', '--now', '--json', '--allow-partial']);
+    expect(lines.map((l) => l.trim().split(/\s+/)[0])).toEqual(['--receipts', '--all-installs', '--no-receipts', '--manifests', '--now', '--json', '--allow-partial']);
     for (const l of lines) { expect(l[20], l).toBe(' '); expect(l[21], l).toMatch(/\S/); }
     expect(help).toContain('\n  --json             The report as JSON.\n');
   });

@@ -94,6 +94,8 @@ export class PlaneClient {
         headers: { authorization: `Bearer ${this.o.token}`, ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
         ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(this.o.timeoutMs ?? 30_000),
+        // A redirect is never followed: the bearer token and the body go only to the configured plane (GAP-198 c).
+        redirect: 'error',
       });
       status = res.status;
       out = await res.json().catch(() => null);
@@ -102,7 +104,8 @@ export class PlaneClient {
     }
     this.o.settled.append({ phase: 'outcome', method, path, attempt, status, body: null, ...(error ? { error: error.slice(0, 200) } : {}) });
     if (status !== null && status >= 200 && status < 300) return { ok: true, status, body: out };
-    const code = out && typeof out === 'object' && 'code' in out ? String((out as { code: unknown }).code) : '';
+    // Only a closed word reaches `error` (and from there the sweep report): never the plane's free text (GAP-205).
+    const code = replyCode(out);
     return { ok: false, status, body: out, error: error || `HTTP ${status}${code ? ` ${code}` : ''}` };
   }
 

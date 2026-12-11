@@ -70,6 +70,8 @@ export interface CheckOptions {
   receipts?: ReceiptsFile | readonly ReceiptsFile[];
   /** `--all-installs`: the person's word that the receipts files given are every install of the edge they have run on this ledger (check 7). */
   allInstalls?: boolean;
+  /** GAP-200, `--no-receipts`: the person's word that their edge never got a receipt (check 7 on a log that holds none). */
+  noReceipts?: boolean;
 }
 
 /**
@@ -781,7 +783,7 @@ export function runVerification(x: ParsedExport, opts: CheckOptions = {}): Verif
     let state: FoldState | undefined;
     try { state = foldAll(x.events); } catch { state = undefined; }
     seen = runWitness(x, opts.receipts ?? null, {
-      ...(opts.allInstalls === true ? { allInstalls: true } : {}), anchoring: done.anchoring, notBlind: done.notBlind, ...(state !== undefined ? { state } : {}), manifests: manifestsByHash(x.manifests, opts.manifests),
+      ...(opts.allInstalls === true ? { allInstalls: true } : {}), ...(opts.noReceipts === true ? { noReceipts: true } : {}), anchoring: done.anchoring, notBlind: done.notBlind, ...(state !== undefined ? { state } : {}), manifests: manifestsByHash(x.manifests, opts.manifests),
       // Piece 6: a cut export. Only the manifests the PERSON gave may widen how long a card can hold a cut, never the export's own.
       ...(x.cut !== undefined ? { cutFile: true as const, ...(opts.manifests !== undefined ? { givenManifests: opts.manifests } : {}) } : {}),
     });

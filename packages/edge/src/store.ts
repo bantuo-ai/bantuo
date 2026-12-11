@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalBytes, hashCanonical, HEX256, SENDER_BUCKET_LABEL, type Hex256, type Ruling } from '@bantuo/core';
 import type { RawItem, RawParty, ThreadMessage, ThreadRead } from '@bantuo/packs';
+import { tightenDir } from './lock.ts';
 import { blindIndex, contentKey, keyedContentHash, open, seal, senderBucket } from './crypto.ts';
 import type { ExtractRecord } from './extract.ts';
 
@@ -120,6 +121,10 @@ export interface ItemWitness { readonly nonce: string | null; readonly after: st
  * acknowledged again. Never a real sweep id (those start with a date).
  */
 export const WITNESS_LOST_SWEEP = 'witness-lost';
+
+/** The store's folder and files (GAP-195): only their owner may read them. */
+export const STORE_DIR_MODE = 0o700;
+export const STORE_FILE_MODE = 0o600;
 
 export const itemKey = (channel: string, externalRef: string) => `${channel}|${externalRef}`;
 /**
@@ -473,7 +478,8 @@ export class Store {
   constructor(file: string, key: Buffer, now: Date = new Date()) {
     this.key = key;
     this.hashKey = contentKey(key);
-    if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+    // GAP-195: the folder is its owner's only (0700, an existing one tightened), and so is the database (0600).
+    if (file !== ':memory:') { mkdirSync(dirname(file), { recursive: true, mode: STORE_DIR_MODE }); tightenDir(dirname(file)); }
     this.db = new DatabaseSync(file);
     this.db.exec(`
       pragma journal_mode = wal;
@@ -584,6 +590,8 @@ export class Store {
     }
     // A re-key whose clean-up could not be finished (the file was busy): finished now.
     if (this.scrubOwed()) this.scrub();
+    // GAP-195: the database and its WAL files are readable by their owner only, whatever the umask made them.
+    if (file !== ':memory:') for (const f of [file, `${file}-wal`, `${file}-shm`]) if (existsSync(f)) chmodSync(f, STORE_FILE_MODE);
   }
 
   private meta(k: string): string | null {

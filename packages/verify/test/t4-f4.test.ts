@@ -10,6 +10,7 @@ import { statedRate,
   nextSeedOf, PERSON, ridOf, SEAT, SEED_1, SEED_2, statedMeasures, Story, TH,
   senderOf,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The second look of 12/4, batch F4: "the verifier must not take the ledger's word". Each
@@ -19,7 +20,7 @@ import { statedRate,
  * GUARD was run with its guard taken out on purpose and seen to fail (the list is in the PR).
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number, opts: VerifyOptions = {}) => verify(x, opts).checks.find((c) => c.id === id)!;
 const statuses = (x: unknown, opts: VerifyOptions = {}) => Object.fromEntries(verify(x, opts).checks.filter((c) => c.status !== 'not-in-this-version').map((c) => [c.id, c.status]));
 const codes = (x: unknown, id: number) => (check(x, id).failures ?? []).map((f) => f.code);
@@ -567,7 +568,7 @@ describe('V14: a key that stands twice in one object makes a file unreadable', (
   const text = JSON.stringify(export3(s.events()));
 
   it('GUARD: two `exportedAt`, or two `events`, at the top of the file are refused (JSON.parse would keep the last and say nothing)', () => {
-    expect(verifyText(text).ok).toBe(true);
+    expect(verifyText(text, neverGotReceipt()).ok).toBe(true);
     const twice = text.replace('"exportedAt":', '"exportedAt":"2020-01-01T00:00:00Z","exportedAt":');
     expect(JSON.parse(twice).exportedAt).toBe(JSON.parse(text).exportedAt); // what a parser alone would have read
     expect(verifyText(twice)).toMatchObject({ ok: false, checks: [], problem: 'not a readable export: "exportedAt" stands twice in one object' });

@@ -8,6 +8,7 @@ import { verifyText, type VerifyOptions } from '../src/report.ts';
 import {
   at, cardOf, chain, contentOf, DAY, DM_SKIP, export3, holdOf, INVITE_IGNORE, itemOf, MANIFEST, PERSON, ridOf, SEAT, SEED_1, Story,
 } from './p5-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The review of 12/3 on the ledger's outcomes endpoint (PR #11470), the verifier's part.
@@ -19,7 +20,7 @@ import {
  * of the verifier (or core) on purpose and its test seen to fail.
  */
 
-const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), opts);
+const verify = (x: unknown, opts: VerifyOptions = {}) => verifyText(JSON.stringify(x), neverGotReceipt(opts));
 const check = (x: unknown, id: number, opts: VerifyOptions = {}) => verify(x, opts).checks.find((c) => c.id === id)!;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex') as Hex256;
 const plane = { person_id: PERSON, actor_kind: 'plane', content_hash: null } as const;

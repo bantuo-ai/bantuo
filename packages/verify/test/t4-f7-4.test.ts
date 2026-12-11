@@ -9,6 +9,7 @@ import { parseReceipts } from '../src/receipts-file.ts';
 import { WITNESS_FAIL_CODES, WITNESS_FAIL_MEANING, WITNESS_PARTIAL_CODES, WITNESS_PARTIAL_COUNTS, WITNESS_PARTIAL_MEANING } from '../src/witness.ts';
 import { at, contentOf, DAY, DM_REPLY, DM_SKIP, export3, INVITE_ACCEPT, INVITE_IGNORE, itemKeyOf, itemOf, MANIFEST_HASH, PERSON, SEAT, SEED_1, SEED_2, Story, TH } from './p5-fixture.ts';
 import { draftsOf, forgedAtWrite, forgedLater, nonceOf, receiptsFile, SEAT_B, UNKEYED, wItemOf, Witnessed, wRidOf, type Draft, type PostDraft, type Rec } from './f7-fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /**
  * The edge as witness, piece 4: the verifier reads the edge's receipts file (`--receipts`)
@@ -27,7 +28,7 @@ import { draftsOf, forgedAtWrite, forgedLater, nonceOf, receiptsFile, SEAT_B, UN
 
 const x3 = (events: ChainedEvent[], honest?: ChainedEvent[]) => { try { return export3(events); } catch { return { ...export3(honest!), events }; } };
 const verify = (events: ChainedEvent[], file?: ReceiptsFile | null, honest?: ChainedEvent[]): Report =>
-  verifyText(JSON.stringify(x3(events, honest)), file == null ? {} : { receiptsText: JSON.stringify(file) });
+  verifyText(JSON.stringify(x3(events, honest)), file == null ? neverGotReceipt() : { receiptsText: JSON.stringify(file) });
 const c7 = (r: Report) => r.checks.find((c) => c.id === 7)!;
 const c3 = (r: Report) => r.checks.find((c) => c.id === 3)!;
 const failed = (r: Report) => (c7(r).witness?.failures ?? []).map((f) => `${f.code}${f.why ? ` [${f.why}]` : ''}`);
@@ -217,7 +218,18 @@ describe('check 7 without a file, and with a file that has nothing to say', () =
     const { w } = base();
     const remade = new Story().warm().open(SEED_1);
     remade.rule(remade.pick(true), DM_REPLY);
-    expect(verify(remade.events()).ok).toBe(true);
+    // GAP-200 (0.19.0): without a file it no longer passes. A log with no receipt is PARTIAL (LOG_HOLDS_NO_RECEIPT, exit 3):
+    // only the person's word that their edge never got a receipt (--no-receipts) makes it "nothing to check" (exit 0).
+    const bare = verifyText(JSON.stringify(x3(remade.events())));
+    expect(c7(bare)).toMatchObject({ status: 'partial', code: 'LOG_HOLDS_NO_RECEIPT', partials: [{ code: 'LOG_HOLDS_NO_RECEIPT' }] });
+    expect(c7(bare).detail).toContain('--no-receipts');
+    expect({ ok: bare.ok, partial: bare.partial, exit: exitCode(bare, false) }).toEqual({ ok: false, partial: true, exit: 3 });
+    expect(formatReport(bare).split('\n').find((l) => l.startsWith('check 7'))).toContain('PARTIAL  (LOG_HOLDS_NO_RECEIPT: ');
+    const word = verifyText(JSON.stringify(x3(remade.events())), { noReceipts: true });
+    expect(c7(word)).toEqual({ id: 7, name: 'receipts and events match', status: 'not-in-this-version' });
+    expect({ ok: word.ok, exit: exitCode(word, false) }).toEqual({ ok: true, exit: 0 });
+    // The word cannot stand beside a file: refused, no check run (exit 2).
+    expect(verifyText(JSON.stringify(x3(remade.events())), { noReceipts: true, receiptsText: JSON.stringify(w.file()) })).toMatchObject({ refused: true, checks: [] });
     const r = verify(remade.events(), w.file());
     expect(c7(r)).toMatchObject({ status: 'fail', code: 'RECEIPT_NOT_IN_LOG' });
     expect(c7(r).witness!.failureCount).toBe(9);
@@ -1014,6 +1026,28 @@ describe('the real command (`src/cli.ts`): --receipts and its exit codes', () =>
     expect(line7(r.stdout)).toContain('RECEIPTS_NOT_CHECKED: this log holds 9 receipts');
     expect(r.status).toBe(3);
     expect(run(log, '--allow-partial').status).toBe(0);
+  });
+
+  it('GUARD (GAP-200): a log stripped of every receipt: exit 3 with no file, 0 only with --no-receipts, 1 with the file; --no-receipts beside --receipts is a usage error', () => {
+    const remade = new Story().warm().open(SEED_1);
+    remade.rule(remade.pick(true), DM_REPLY);
+    const stripped = put(x3(remade.events()));
+    const bare = run(stripped);
+    expect(line7(bare.stdout)).toContain('PARTIAL  (LOG_HOLDS_NO_RECEIPT: ');
+    expect(bare.status).toBe(3);
+    const word = run(stripped, '--no-receipts');
+    expect(line7(word.stdout)).toMatch(/nothing to check {2}\(this log holds no receipt/);
+    // (The shipped manifest list does not know this made-up manifest, so checks 3 and 8 may be PARTIAL in the real command:
+    // the exit is then 3 for THEIR reason, never check 7's. The exact 0 is asserted through verifyText above.)
+    expect(bare.stdout.split('\n').find((l) => l.startsWith('result:'))).toMatch(/check [\d, ]*7 cannot stand behind/);
+    expect(word.stdout.split('\n').find((l) => l.startsWith('result:'))).not.toMatch(/7 cannot stand behind/);
+    expect([0, 3]).toContain(word.status);
+    const withFile = run(stripped, '--receipts', put(w.file()));
+    expect(line7(withFile.stdout)).toMatch(/FAIL/);
+    expect(withFile.stdout).toContain('RECEIPT_NOT_IN_LOG');
+    expect(withFile.status).toBe(1);
+    expect(run(stripped, '--no-receipts', '--receipts', put(w.file())).status).toBe(2);
+    expect(run('--help').stdout).toContain('--no-receipts      YOUR WORD that your edge has NEVER been given a receipt');
   });
 
   it('GUARD: a forged log with the file: FAIL, exit 1 (and --allow-partial does not soften it)', () => {

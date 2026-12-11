@@ -4,10 +4,11 @@ import { verifyText } from '../src/report.ts';
 import { checkFolds } from '../src/checks.ts';
 import { parseExport } from '../src/export-file.ts';
 import { chained, exportFile, exportFileV1, recordsWithHold } from './fixture.ts';
+import { neverGotReceipt } from './no-receipts.ts';
 
 /** T2 (roadmap P2.7): the holds fold, added to export format 1 without a version bump. */
 
-const verify = (x: unknown) => verifyText(JSON.stringify(x));
+const verify = (x: unknown) => verifyText(JSON.stringify(x), neverGotReceipt());
 const check2 = (x: unknown) => verify(x).checks.find((c) => c.id === 2)!;
 
 /** An export as T1 wrote it: no holds table at all. */
