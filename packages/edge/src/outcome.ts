@@ -225,6 +225,18 @@ export function noReplyAllowed(p: {
  * is not known here, so the window is taken at its widest. `unknown`: the row has no date in
  * the page's form, or a time does not parse.
  */
+/**
+ * N1 (the ledger-side review of B6; the founder, 12/11): the latest day a connection may be dated to be this invite's
+ * acceptance AFTER the invite was recorded `gone`. An invite moved out of the invitation manager's counted view (by the
+ * site, or by a sender with spare accounts who wants a ruling left unscored) reads as left, and then as `gone` when the
+ * connections page does not hold the party. If the person accepts it later, that is an acceptance: it may be recorded,
+ * and replaces `gone` as what scores, up to the end of the ruling's watch (`NOT_OBSERVED_DAYS` from its acknowledgement).
+ * The cost, accepted: someone who ignored an invite and connected another way inside those days reads as accepted.
+ */
+export function acceptedAfterGoneUntil(postedAt: string): string {
+  return new Date(Date.parse(postedAt) + NOT_OBSERVED_DAYS * DAY_MS).toISOString();
+}
+
 export function acceptedWindow(dateText: string | undefined, firstSeen: string, leftAt: string): 'in' | 'outside' | 'unknown' {
   const day = dateText === undefined ? null : linkedin.dayCount(linkedin.connectedDay(dateText));
   const lo = linkedin.earliestDayOf(firstSeen);
@@ -791,7 +803,11 @@ export function outcomePlan(c: OutcomeCtx): OutcomePlan {
   const channel = c.pack.manifest.channel;
   const t0 = c.now();
   for (const w of store.watches()) {
-    if (w.sweepId !== c.sweepId && t0.getTime() - Date.parse(w.postedAt) > NOT_OBSERVED_DAYS * DAY_MS) { store.patchWatch(w.rulingId, { state: 'expired' }); o.expired++; }
+    if (w.sweepId !== c.sweepId && t0.getTime() - Date.parse(w.postedAt) > NOT_OBSERVED_DAYS * DAY_MS) {
+      // N1: an invite recorded `gone` and watched on for a later acceptance ends with its outcome, not as one with none.
+      if (store.obs({ rulingId: w.rulingId }).length > 0) store.patchWatch(w.rulingId, { state: 'final' });
+      else { store.patchWatch(w.rulingId, { state: 'expired' }); o.expired++; }
+    }
   }
   const live = eligibleWatches(store.watches(), c.sweepId, c.mHash);
   o.watching = live.length;
@@ -858,7 +874,8 @@ export async function outcomeStep(c: OutcomeCtx, plan: OutcomePlan): Promise<voi
 
   // ── invite, follower: the invitation manager, then the connections page ───────────
   let outcomeReads = !c.listReadingStopped;
-  const invites = live.filter((w) => w.kind === 'invite' && !w.voided && !has(w)).map((w) => ({ w, it: itemOf(w) })).filter((x): x is { w: OutcomeWatch; it: StoredItem } => x.it !== null);
+  // N1: an invite recorded `gone` is still watched: a later acceptance replaces it. One recorded `accepted` is final.
+  const invites = live.filter((w) => w.kind === 'invite' && !w.voided && !has(w, 'accepted')).map((w) => ({ w, it: itemOf(w) })).filter((x): x is { w: OutcomeWatch; it: StoredItem } => x.it !== null);
   if (invites.length) {
     const left = linkedin.invitesLeftManager(c.invitationList, invites.map(({ w, it }) => ({
       ref: it.externalRef, layout: w.layout as string, ...(it.party.name !== undefined ? { name: it.party.name } : {}), ...(w.textKeyed ? { textKeyed: true } : {}),
@@ -910,14 +927,21 @@ export async function outcomeStep(c: OutcomeCtx, plan: OutcomePlan): Promise<voi
           })));
           due.forEach(({ w, leftAt }, i) => {
             const r = results[i]!;
+            // N1: after a `gone`, a connection dated up to the end of the watch is still this invite's acceptance.
+            const wasGone = has(w, OUTCOME_GONE);
             if (r.outcome === 'accepted') {
-              const win = acceptedWindow(r.dateText, w.firstSeen, leftAt);
-              // The first outcome of an invite is final.
+              const win = acceptedWindow(r.dateText, w.firstSeen, wasGone ? acceptedAfterGoneUntil(w.postedAt) : leftAt);
+              // `accepted` is final: nothing is observed for the invite after it (never a `gone`).
               if (win === 'in') { if (record(w, 'accepted', 'connections')) store.patchWatch(w.rulingId, { state: 'final', triedAt: tried, connFails: 0 }); }
-              else if (win === 'outside') { store.patchWatch(w.rulingId, { state: 'closed', triedAt: tried, why: 'connected-outside-window', connFails: 0 }); bump(o.undetermined, 'connected-outside-window'); }
-              else { store.patchWatch(w.rulingId, { triedAt: tried, why: 'no-date', connFails: 0 }); bump(o.undetermined, 'no-date'); }
+              else if (win === 'outside') {
+                // Before a `gone`: connected, but not by accepting this invite; closed with no outcome. After one: the `gone` stands.
+                store.patchWatch(w.rulingId, { state: wasGone ? 'final' : 'closed', triedAt: tried, why: 'connected-outside-window', connFails: 0 });
+                bump(o.undetermined, 'connected-outside-window');
+              } else { store.patchWatch(w.rulingId, { triedAt: tried, why: 'no-date', connFails: 0 }); bump(o.undetermined, 'no-date'); }
             } else if (r.outcome === OUTCOME_GONE) {
-              if (record(w, OUTCOME_GONE, 'connections')) store.patchWatch(w.rulingId, { state: 'final', triedAt: tried, connFails: 0 });
+              // N1: `gone` is recorded once and the watch stays open (a read a day, until the watch ends) for a later acceptance.
+              record(w, OUTCOME_GONE, 'connections');
+              store.patchWatch(w.rulingId, { triedAt: tried, connFails: 0 });
             } else { store.patchWatch(w.rulingId, { triedAt: tried, why: r.why, connFails: 0 }); bump(o.undetermined, r.why); }
           });
           // Followers: read for free from this load. Recorded, never scored (the manifest gives it no action).

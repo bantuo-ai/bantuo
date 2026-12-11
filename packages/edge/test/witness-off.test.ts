@@ -24,6 +24,10 @@ import { fixedRig, sha, storyApi, storyHappened, threeSweeps, type Fingerprint }
  * printed output are unchanged. The tree just before the rename (code identical) still matched
  * every earlier value, so the chain back to the edge before the witness holds.
  *
+ * 12/10, cutover gap B5 (the do-not-engage list stops drafts): the run record's `draftsSkipped` has one
+ * more counter, `doNotEngage`. It is undone below, byte for byte (one line in each record, always 0
+ * here: drafting is off in this story), before comparing; every pinned value is UNCHANGED.
+ *
  * The story (three sweeps, `threeSweeps`) uses every route the edge posts to: items (with a
  * RETRY after a 503), holds, rulings (with an ERROR ANSWER, a 400, and the kept rulings posted
  * by the next sweep), an OUTCOME, and a baseline REPLAY (its preflight and its report).
@@ -110,8 +114,14 @@ describe('witness.enabled off: the edge it was', () => {
    */
   const pinned = (sweeps: Fingerprint[], undo: { requests: (s: string) => string }) => ({
     requests: sweeps.map((s) => sha(undo.requests(s.requests))), files: sweeps.map((s) => sha(s.files.join('\n'))), schema: sha(oldSchema(sweeps[2]!.schema)),
-    record: sweeps.map((s) => sha(s.record)), printed: sweeps.map((s) => sha(s.printed)),
+    record: sweeps.map((s) => sha(s.record.replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, ''))), printed: sweeps.map((s) => sha(s.printed)),
   });
+  /** B5 (12/10): the one counter the run record gained, as `JSON.stringify(report, null, 2)` writes it. */
+  const DNE_COUNTER = /\n {4}"doNotEngage": 0,(?=\n)/;
+  /** B4 (12/10): the two draft-skip counters (`notes`, `rules`) and the rule-hit counts the run record gained. All 0 with drafting off. */
+  const B4_SKIPS = /,\n {4}"notes": 0,\n {4}"rules": 0(?=\n {2}\})/;
+  const B4_RULE_HITS = /\n {2}"draftRuleHits": \{\n {4}"offer": 0,\n {4}"commitment": 0,\n {4}"date": 0,\n {4}"banned": 0\n {2}\},(?=\n)/;
+  const dneCounterOnce = (sweeps: Fingerprint[]) => expect(sweeps.map((s) => s.record.split('"doNotEngage"').length - 1)).toEqual([1, 1, 1]);
   /** 1: the two new columns, as SQLite holds the item table's SQL; the new table (with the index SQLite makes for its key) and the trigger are rows of their own. */
   const SCHEME_COLUMN = ', hash_scheme integer not null default 1, hash_rev integer not null default 0';
   const NEW_OBJECTS = ['store_meta', 'sqlite_autoindex_store_meta_1', 'item_unkeyed_writer'];
@@ -145,6 +155,7 @@ describe('witness.enabled off: the edge it was', () => {
     const got = pinned(sweeps, { requests: (s) => s.replace(KEYED_WORD, '') });
     if (process.env['BANTUO_PRINT_PINS']) console.log(`PINS ${JSON.stringify(got)}`);
     expect(got).toEqual(MAIN);
+    dneCounterOnce(sweeps);
     // What was undone, counted: the word once on each of the twenty digests (ten items, posted twice: the retry), nowhere else; the columns once.
     expect(digestsOf(r)).toHaveLength(20);
     expect(digestsOf(r).every((d) => d['contentKeyed'] === true)).toBe(true);
@@ -166,6 +177,7 @@ describe('witness.enabled off: the edge it was', () => {
     const sweeps = await threeSweeps(r);
     expect(storyHappened(r)).toEqual({ items: 2, holds: 1, rulings: 2, outcomes: 1, preflights: 1, replays: 1, replayReports: 1, rulingsTaken: 7 });
     expect(pinned(sweeps, { requests: (s) => s })).toEqual(MAIN);
+    dneCounterOnce(sweeps);
     expect(sweeps.map((s) => s.requests).join('\n')).not.toContain('contentKeyed');
     expect(sha(sweeps[2]!.schema)).toBe(KEYED.schema);
     // The hash is keyed all the same: keyed is the only way this build hashes.

@@ -246,8 +246,8 @@ describe('the ruling event: hasContextNote and unsourcedMarks', () => {
   const withPayload = (over: Record<string, unknown>) => ({ ...rec(), payload: { ...rec().payload, ...over } });
 
   it('the vocabulary gained no name in T4 (version 2 is one later name), the payload lints clean, and the draft events stay reserved', () => {
-    expect(VOCABULARY_VERSION).toBe(4);
-    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'] });
+    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
+    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'] });
     expect(lintVocabulary()).toEqual([]);
     for (const t of ['draft.redrafted', 'draft.replaced', 'draft.redraft_requested', 'draft.edited'] as const) {
       expect(EVENTS[t].payload, t).toBeNull();

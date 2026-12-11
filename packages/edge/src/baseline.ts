@@ -372,8 +372,8 @@ export function chooseTurns(store: Store, dueDays: number, doNotEngage: readonly
       if (it.state === 'held' || holdOf(it.body, it.extract) !== null) { out('held'); continue; }
       const th = store.getThread(key);
       if (!th) continue;
-      // The stored hit, and the list as it is now (the item's party, and the conversation's participant by name).
-      if (it.flags.triggerHits.length > 0 || onDoNotEngage({ party: it.party }, doNotEngage) || onDoNotEngage({ party: { name: th.participant } }, doNotEngage)) { out('trigger-hit'); continue; }
+      // The stored hit, and the list as it is now (the item's party, and the conversation's participant by name and profile link).
+      if (it.flags.triggerHits.length > 0 || onDoNotEngage({ party: it.party }, doNotEngage, { names: [th.participant], profiles: [th.participantHref] })) { out('trigger-hit'); continue; }
       // A screen hit on the thread, on any one message of it, or an earlier replay's extractor flag (kept as a screen hit).
       if (th.screenHit !== null || store.threadScreenHits(key).size > 0) { out('screen-hit'); continue; }
       if (th.participantHref === null) { out('unbound'); continue; }

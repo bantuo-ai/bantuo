@@ -4,6 +4,7 @@ import { HEX256, hashCanonical, sha256Hex, type Hex256 } from './hash.ts';
 import { UUID } from './ids.ts';
 import { itemPatternFields, tupleHash, type ItemDigest, type Outcome, type Ruling } from './wire.ts';
 import type { ReplayReport } from './replay.ts';
+import type { SkipsReport } from './skips.ts';
 
 /**
  * The edge as witness: the edge's own record of what it sent and what the ledger answered
@@ -79,9 +80,15 @@ export const RECEIPTS_VERSION = 1;
 /** The version of the digest functions below. On every post row (`dv`), inside its `link`. */
 export const DIGEST_VERSION = 1;
 
-/** The routes a witnessing edge journals: the hello and the five writes that take the person's lock. */
+/**
+ * The routes a witnessing edge journals: the hello and the writes that take the person's lock. `/v1/skips` (12/10, the queue
+ * skip line) is the sixth write. A file that holds a row of it is refused whole by a verifier before 0.18.0 (this list is a
+ * closed enum of the file's schema): "the receipts file is not readable", exit 2, no check run. The verifier is published
+ * before the edge posts it.
+ */
 export const WITNESS_HELLO_ROUTE = '/v1/receipts';
-export const WITNESS_ROUTES = [WITNESS_HELLO_ROUTE, '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays'] as const;
+export const SKIPS_ROUTE = '/v1/skips';
+export const WITNESS_ROUTES = [WITNESS_HELLO_ROUTE, '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays', SKIPS_ROUTE] as const;
 export type WitnessRoute = (typeof WITNESS_ROUTES)[number];
 /**
  * The copy guard's question (F7, piece CG-a): `GET` it with the seat token and the ledger answers `{ post }`, the post id
@@ -160,6 +167,8 @@ export const ReceiptsEntry = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('hold'), digest: hex, itemId: uuid, reason: seg }),
   z.strictObject({ type: z.literal('replay'), digest: hex, runId: uuid }),
+  /** A skips report (12/10): its run id and the digest of what `skips.reported` holds. Counts and closed words only. */
+  z.strictObject({ type: z.literal('skips'), digest: hex, runId: uuid }),
 ]);
 export type ReceiptsEntry = z.infer<typeof ReceiptsEntry>;
 
@@ -492,5 +501,12 @@ export function witnessReplayDigest(r: Omit<ReplayReport, 'tuple'> & { readonly 
     runId: r.runId, channel: r.channel, kind: r.kind, manifestHash: r.manifestHash, tupleHash: r.tupleHash,
     items: r.items, agreeAB: r.agreeAB, started: r.started, incomplete: r.incomplete, flagged: r.flagged, oneSided: r.oneSided,
     agreePersonA: r.agreePersonA, agreePersonB: r.agreePersonB, personReplied: r.personReplied, at: r.at,
+  });
+}
+
+/** A skips report's digest: its run id, time, sections read and not read, and skips, as `skips.reported` holds them (the seat id aside). */
+export function witnessSkipsDigest(r: Pick<SkipsReport, 'runId' | 'at' | 'read' | 'notRead' | 'skips'>): Hex256 {
+  return hashCanonical({
+    runId: r.runId, at: r.at, read: [...r.read], notRead: [...r.notRead], skips: r.skips.map((x) => ({ section: x.section, code: x.code, count: x.count })),
   });
 }

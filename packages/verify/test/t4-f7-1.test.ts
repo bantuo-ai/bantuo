@@ -82,7 +82,8 @@ describe('vocabulary version 4 in the verifier: read and folded', () => {
     for (const v of [1, 2, 3]) {
       expect(verify(export3(witnessed, { vocabularyVersion: v })).problem, String(v)).toBe(`not a readable export: it states vocabulary version ${v} and holds an event of version 4`);
     }
-    expect(verify({ ...export3(witnessed), vocabularyVersion: 5 }).problem).toMatch(/not a readable export/);
+    // 0.18.0: version 5 is read (it holds `skips.reported`); a version beyond it is named as a newer export.
+    expect(verify({ ...export3(witnessed), vocabularyVersion: 6 }).problem).toMatch(/a newer export \(event vocabulary 6\)/);
   });
 
   it('GUARD: check 2 folds both events: a file that leaves a table out, or changes a row, fails there', () => {

@@ -109,7 +109,7 @@ describe('a file this version cannot read is reported, never guessed at', () => 
     ['another format version', JSON.stringify({ ...exportFile(), formatVersion: 5 })],
     ['format 4 without its tables', JSON.stringify({ ...exportFile(), formatVersion: 4 })],
     ['format 3 without its tables', JSON.stringify({ ...exportFile(), formatVersion: 3 })],
-    ['another vocabulary version', JSON.stringify({ ...exportFile(), vocabularyVersion: 5 })],
+    ['another vocabulary version', JSON.stringify({ ...exportFile(), vocabularyVersion: 6 })],
     ['vocabulary version 0', JSON.stringify({ ...exportFile(), vocabularyVersion: 0 })],
     ['an unknown field', JSON.stringify({ ...exportFile(), extra: 1 })],
     ['content in an event', JSON.stringify({ ...exportFile(), events: exportFile().events.map((e, i) => (i === 1 ? { ...e, content: 'hi' } : e)) })],

@@ -16,7 +16,7 @@ import { storeKey } from '../src/secrets.ts';
 import { prepareSettled, readSettled, SETTLED_DIR_MODE, SETTLED_FILE_MODE, SettledLog, settledRoot } from '../src/settled-log.ts';
 import { PER_ITEM_TABLES, Store, type StoredThread } from '../src/store.ts';
 import { DRAFT_REFUSAL_CODES, draftRefusalOf } from '../src/sweep.ts';
-import { rig, type Rig, type Scenario } from './harness.ts';
+import { NO_RULES, rig, type Rig, type Scenario } from './harness.ts';
 
 // The fixes for the security review of the edge drafter (PR #11397): M1 to M5, L1 to L4, the
 // guards that had no test, and the cumulative bound on quoted thread text. Every page is
@@ -62,7 +62,7 @@ const OTTO = pane('Otto Unreal', 2, [
 ]);
 const withMore = (p: Pane, text: string, time = '7:17 AM'): Pane => ({ ...p, messages: [...p.messages, { from: 'other', day: 'TODAY', time, text }] });
 
-const on = (maxThreads: number, draft: object = {}, more: object = {}) => ({ reads: { maxPages: 3, maxThreads }, draft: { enabled: true, ...draft }, ...more });
+const on = (maxThreads: number, draft: object = {}, more: object = {}) => ({ reads: { maxPages: 3, maxThreads }, draft: { enabled: true, rules: NO_RULES, ...draft }, ...more });
 const drafters = (rig: Rig) => rig.log().filter((e) => e.kind === 'drafter');
 type PostedRuling = Ruling & { draft?: string; draftMarks?: DraftMark[]; contextNote?: { stands: string; wants: string } };
 const rulingPosts = (rig: Rig) => rig.api.requests.filter((x) => x.path === '/v1/rulings' && x.raw).map((q) => (JSON.parse(q.raw) as { rulings: PostedRuling[] }).rulings);
@@ -804,7 +804,7 @@ describe('L4 and the guards that had no test', () => {
     expect(rep.screened).toBe(0);
     expect(rep.rulings).toBe(1);
     expect(rulingPosts(r)[0]!.map(hasParts)).toEqual([false]);
-    expect(cliSummary(rep)).toContain('drafts skipped: held 0, input screened 1, list 0,');
+    expect(cliSummary(rep)).toContain('drafts skipped: held 0, do not engage 0, input screened 1, list 0,');
   });
 
   it('`usable`: a stored thread that is not bound to a profile is not drafted from', async () => {

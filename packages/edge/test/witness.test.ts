@@ -1195,9 +1195,13 @@ describe('a ledger restored from a backup', () => {
   it('GUARD: an item that had changed before the restore comes back as observation 1; its ruling has another id, and what was watched for the lost one moves to it; the item counts once', async () => {
     r = await witnessed({ config: { outcomes: { enabled: true } }, api: { outcomes: {} } });
     const x = r;
-    await x.run();
+    // Under 0.3.0 (registered until cutover piece B6), so no sweep watches the ruling by itself and the watch, snapshot and
+    // observation below are the ones planted. Under 0.4.0 the second sweep already watches the lost ruling (an invite: no
+    // draft), the planted snapshot is not written over it, and the move carries the real one (the same rule, other data).
+    const M3 = { ...linkedinPack, manifest: linkedin.LINKEDIN_MANIFEST_0_3_0 };
+    await x.run(M3);
     changeOne(x, 'Glad');
-    const second = await x.run();
+    const second = await x.run(M3);
     expect(second.items.changed).toBe(1);
     const f0 = journalOf(x);
     const changedRow = posts(f0, '/v1/items').at(-1)!;
@@ -1214,7 +1218,7 @@ describe('a ledger restored from a backup', () => {
     s0.close();
     // The ledger forgets everything after its very first receipt: it has never seen the item at all.
     x.api.forget(x.api.receipts.length - 1);
-    const rep = await x.run();
+    const rep = await x.run(M3);
     expect(rep.status).toBe('ok');
     // The item is in two lost rows (first sent, then changed): it is ONE item.
     expect(rep.witness!.recovery).toMatchObject({ items: 10 });

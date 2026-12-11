@@ -376,6 +376,9 @@ describe('V11: a seat\'s event counts only from a seat the log created, unrevoke
     { type: 'outcome.observed', before: [ev.item(1, 'dm'), ev.ruling(1, DM_REPLY), ev.verdict(1)], event: ev.outcome(1, 'replied', 'thread', REPLIED, at(60)) },
     { type: 'replay.run', before: [], event: { person_id: PERSON, actor_kind: 'seat', actor_id: SEAT, content_hash: null, type: 'replay.run', at: at(31), idempotency_key: idem.replay('9a9b9c9d-1e2f-4a3b-8c4d-5e6f7a8b9c01'),
       payload: { runId: '9a9b9c9d-1e2f-4a3b-8c4d-5e6f7a8b9c01', channel: 'linkedin', kind: 'dm', manifestHash: MANIFEST_HASH, tupleHash: TUPLE_HASH, items: 20, agreeAB: 14, agreePersonA: 12, agreePersonB: 13, personReplied: 15, started: 20, incomplete: 0, flagged: 0, oneSided: 0, at: at(30), seatId: SEAT } } },
+    // Vocabulary version 5 (12/10): the queue skip line's report, under the hello's scope.
+    { type: 'skips.reported', before: [], event: { person_id: PERSON, actor_kind: 'seat', actor_id: SEAT, content_hash: null, type: 'skips.reported', at: at(31), idempotency_key: idem.skips('9a9b9c9d-1e2f-4a3b-8c4d-5e6f7a8b9c02'),
+      payload: { runId: '9a9b9c9d-1e2f-4a3b-8c4d-5e6f7a8b9c02', at: at(30), read: ['invitations', 'messaging'], notRead: [], skips: [{ section: 'messaging', code: 'item_shape', count: 1 }], seatId: SEAT } } },
   ];
   const ALL = ['items:write', 'rulings:write', 'holds:write', 'outcomes:write'];
 

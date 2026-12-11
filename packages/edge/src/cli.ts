@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { toWholeSecond } from '@bantuo/core';
 import { linkedinPack } from '@bantuo/packs';
 import { baselineSummary } from './baseline.ts';
+import { NOTES_FIX, NOTES_REFUSAL_WORDS } from './draft-rules.ts';
 import { PlaneClient } from './api.ts';
 import { deleteAllCaptures, deleteExpiredCaptures, formatAge, listCaptures, writePrivate, type BackupExcluder } from './captures.ts';
 import { existsSync, renameSync } from 'node:fs';
@@ -188,9 +189,13 @@ export function summary(r: SweepReport): string {
     ...(r.undetermined.length ? [`  read, not items (could not tell): ${r.undetermined.map((u) => `${u.page} ${u.code} ${u.count}`).join(', ')}`] : []),
     ...(r.duplicateRef.length ? [`  read, not items (two or more items of one read shared a ref; none kept): ${r.duplicateRef.map((d) => `${d.page} ${d.code} ${d.count}`).join(', ')}`] : []),
     ...(r.itemSkipped.length ? [`  items skipped (did not fit; the rest of the section read): ${r.itemSkipped.map((k) => `${k.page} ${k.code} ${k.count}`).join(', ')}`] : []),
+    ...(r.skipLine ? [`  skip line: ${r.skipLine.skipped} skipped, ${r.skipLine.sectionsUnread} section(s) unreadable, ${r.skipLine.notRead} expected section(s) not read; reported to the queue (${r.skipLine.status}${r.skipLine.code ? ` ${r.skipLine.code}` : ''})`] : []),
     ...(r.draftsOn ? [
       `  drafts: made ${r.drafts} (posted with their ruling ${r.draftsPosted}), notes ${r.contextNotes}${r.contextNotesCut ? ` (${r.contextNotesCut} cut or dropped for a link, an address or a number no message has)` : ''}, marks ${r.draftMarks} (no source ${r.draftUnsourcedMarks}), rulings held back for a thread ${r.draftsHeldBack}`,
-      `  drafts skipped: held ${r.draftsSkipped.held}, input screened ${r.draftsSkipped.inputScreened}, list ${r.draftsSkipped.list}, budget ${r.draftsSkipped.budget}, no thread ${r.draftsSkipped.noThread}, given up ${r.draftsSkipped.givenUp}, screened ${r.draftsSkipped.screened}, over cap ${r.draftsSkipped.overCap}, over marks ${r.draftsSkipped.overMarks}, failed ${r.draftsSkipped.failed}`,
+      `  drafts skipped: held ${r.draftsSkipped.held}, do not engage ${r.draftsSkipped.doNotEngage}, input screened ${r.draftsSkipped.inputScreened}, list ${r.draftsSkipped.list}, budget ${r.draftsSkipped.budget}, no thread ${r.draftsSkipped.noThread}, given up ${r.draftsSkipped.givenUp}, screened ${r.draftsSkipped.screened}, over cap ${r.draftsSkipped.overCap}, over marks ${r.draftsSkipped.overMarks}, failed ${r.draftsSkipped.failed}, notes ${r.draftsSkipped.notes}, rules ${r.draftsSkipped.rules}`,
+      ...(r.draftsSkipped.rules ? [`  drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): ${r.draftsSkipped.rules} (offer ${r.draftRuleHits.offer}, commitment ${r.draftRuleHits.commitment}, date or time ${r.draftRuleHits.date}, banned word ${r.draftRuleHits.banned})`] : []),
+      ...(r.draftNotes === 'loaded' ? ['  drafting notes (draft.notesFile): given to every drafter'] : []),
+      ...(r.draftNotes !== undefined && r.draftNotes !== 'loaded' ? [`  WARNING: the drafting notes (draft.notesFile) could not be used (${NOTES_REFUSAL_WORDS[r.draftNotes]}): no draft was made this sweep. ${NOTES_FIX}`] : []),
       ...(r.draftMarksOverBudget || r.draftMarksMerged ? [`  draft marks: ${r.draftMarksOverBudget} sent without their source (the quote budget was used up), ${r.draftMarksMerged} merge(s) of neighbouring marks to keep to 40; no mark was left out`] : []),
       ...(r.draftsStale ? [`  drafts not posted because their thread has a newer message than the one they answer: ${r.draftsStale} (each ruling was posted without one)`] : []),
       ...(Object.keys(r.draftsRefusedByPlane).length ? [`  drafts refused by the plane (taken off; the rulings were posted again without them): ${counts(r.draftsRefusedByPlane)}`] : []),

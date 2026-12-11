@@ -77,13 +77,18 @@ describe('the thread-search page (T4 P2.1)', () => {
     expect(offered([{ name: 'Nia Sample', date: 'Mar 3', preview: 'you there?', unread: true }])).toEqual([]);
   });
 
-  it('is not offered for a sponsored, InMail, draft or group row', () => {
+  it('is not offered for a group row', () => {
+    expect(offered([
+      { name: 'Ria Sample, Sol Sample and 2 others', date: 'Mar 3', preview: 'Ria: shall we meet?', unread: true },
+    ])).toEqual([]);
+  });
+
+  it('B1b (12/10): a row whose preview only SAYS sponsored, InMail or Draft is offered like any 1:1 row', () => {
     expect(offered([
       { name: 'Contoso Example', date: 'Mar 3', preview: 'Sponsored Try our review tool', unread: true },
       { name: 'Pat Recruiter', date: 'Mar 3', preview: 'InMail A role you may like', unread: true },
       { name: 'Quinn Sample', date: 'Mar 3', preview: 'Draft: will reply', unread: true },
-      { name: 'Ria Sample, Sol Sample and 2 others', date: 'Mar 3', preview: 'Ria: shall we meet?', unread: true },
-    ])).toEqual([]);
+    ])).toEqual(['Contoso Example', 'Pat Recruiter', 'Quinn Sample']);
   });
 
   it('is not offered without a usable name, or when two rows share the name (a search could open either)', () => {

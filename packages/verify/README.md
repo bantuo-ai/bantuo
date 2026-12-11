@@ -1276,10 +1276,10 @@ itself was real (see check 7).
 **Which manifest (0.9.0).** The manifest itself is in the file under its own hash, and each
 item's event says whether the ledger "listed" it. Both are the ledger's word: a manifest in
 which one outcome matches every action, marked as listed, made every check a match. So the
-verifier ships the hashes of the published LinkedIn manifests the ledger lists (0.2.0 and
-0.3.0 of `@bantuo/packs`; `src/manifest-list.ts`; 0.4.0, the first that declares outcomes,
-joins this list in the same change that puts it on the ledger's list, never before: a test
-in the ledger's package holds every hash here to its own list), and:
+verifier ships the hashes of the published LinkedIn manifests the ledger lists (0.2.0, 0.3.0
+and, since 0.18.0, 0.4.0 of `@bantuo/packs`; `src/manifest-list.ts`; 0.4.0, the first that
+declares outcomes, joined this list in the same change that put it on the ledger's list, never
+before: a test in the ledger's package holds every hash here to its own list), and:
 
 - a check that was SCORED under any other manifest makes check 8 PARTIAL
   (`SCORED_UNDER_UNLISTED_MANIFEST`), and no rate is printed for that kind;
@@ -1938,9 +1938,45 @@ draw or an epoch fails check 2.
 
 ## Versions
 
-The report's first line names the verifier (`bantuo-verify 0.17.0`). A patch is wording
+The report's first line names the verifier (`bantuo-verify 0.18.0`). A patch is wording
 only; a minor version reads something an earlier one refuses, checks something new, or
 changes a result.
+
+- **0.18.0 (the queue skip line). Update the verifier first.** Before the ledger turns
+  the skip line on, update to this verifier: 0.17.0 and earlier print "result: FAILED" on a
+  log that holds even one skip report (see the end of this entry).
+  A minor version: it reads something every earlier
+  version refuses. It reads event vocabulary 5, whose one new event is `skips.reported`:
+  what one sweep could not make an item of, as the sections it read, the sections it meant
+  to read and did not reach, and, per section and code, a count. The codes are a pack's
+  per-element codes (`item_*`), `section_unread` (a whole section dropped: its page fitted
+  no known layout, or its section did not fit; its count is exactly 1, and any other count
+  is refused, so it cannot carry a hidden number), `speaker_unknown`
+  (rows read but not made items because who spoke last could not be told), `duplicate_ref`
+  (items dropped because two shared a ref) and `other`. Closed words and counts only; no
+  text, no id, no page address. **The counts are your edge's own word:** an edge changed for
+  the purpose can report any counts within the caps, and neither the ledger nor this
+  verifier can check them. The verifier checks only that the ledger kept what your edge
+  sent. Check 2
+  folds it (its seat, its key, its time; no fold row). Check 7 matches it like a replay
+  report, both ways, by run id and digest: an entry the ledger recorded and the log does not
+  hold is `SENT_NOT_IN_LOG`, an event in your edge's name that your edge never sent is
+  `SEAT_EVENT_NOT_SENT`, and a report not taken changes no count. A receipts file may hold
+  rows to `/v1/skips` with a `skips` entry. A newer vocabulary than this verifier reads is
+  named in one line ("a newer export (event vocabulary N)"). A log or file without the
+  event reads as 0.17.0 read it, but for the version line. **0.17.0 and earlier cannot read
+  a log that holds the event:** they print "cannot verify: not a readable export" and
+  "result: FAILED" (exit 1) without running a check, and they refuse a receipts file that
+  holds such a row (exit 2). So this verifier is published before any ledger writes the
+  event.
+  **0.18.0 also accepts LinkedIn manifest 0.4.0** (cutover piece B6, 12/10), the first that
+  declares outcomes, now the manifest the pack registers; it joined this verifier's list in
+  the same change that put it on the ledger's list. Under 0.17.0 a log whose items name 0.4.0
+  prints that manifest as "NOT on this verifier's list"; with no epoch drawing every
+  implemented check still passes, but once the silent tenth draws, check 3 is PARTIAL
+  (`UNLISTED_MANIFEST_IN_DRAWING_EPOCH`) and a check scored under it makes check 8 PARTIAL
+  (`SCORED_UNDER_UNLISTED_MANIFEST`), with no rate for its kind (exit 3). A log under 0.2.0
+  and 0.3.0 only reads as before.
 
 - **0.17.0 (the copy guard's verifier rules).** A minor version: it changes results, and
   only on a log read with a receipts file that holds a `gap` row, or a row the edge closed

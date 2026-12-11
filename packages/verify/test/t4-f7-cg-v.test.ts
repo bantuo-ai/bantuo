@@ -772,7 +772,7 @@ describe('8b, `EDGE_RECORD_BEHIND`: a run stopped at its opening check is one li
 
 describe('the rest: the closed lists, the version, a whole export against a cut one, a log with no gap row', () => {
   it('the version is 0.17.0; GAP_HOLD_DRAWN is in the closed list with fixed words, counted in rulings, and is not one the person cures by exporting again', () => {
-    expect(VERIFIER_VERSION).toBe('0.17.0');
+    expect(VERIFIER_VERSION).toBe('0.18.0');
     expect(WITNESS_PARTIAL_CODES).toContain('GAP_HOLD_DRAWN');
     expect(WITNESS_PARTIAL_MEANING.GAP_HOLD_DRAWN).toBe(GAP_HOLD_DRAWN_MEANING);
     expect(WITNESS_PARTIAL_COUNTS.GAP_HOLD_DRAWN).toBe('ruling');

@@ -13,6 +13,8 @@ const DESIGN_EVENTS = [
   'adapt.started', 'adapt.stopped',
   // Vocabulary version 4 (12/5): the receipt a seat's write ends with, and the restore of a log from a backup.
   'receipt.issued', 'log.restored',
+  // Vocabulary version 5 (12/10): the queue skip line's report.
+  'skips.reported',
   'item.observed', 'item.duplicate', 'outcome.observed', 'hold.raised', 'hold.released',
   'ruling.recorded', 'ruling.voided', 'verdict.issued',
   'card.opened', 'card.updated', 'card.acted', 'card.deferred', 'card.declined', 'card.expired',
@@ -29,11 +31,12 @@ const DESIGN_EVENTS = [
   'draft.redrafted', 'draft.replaced', 'draft.redraft_requested', 'draft.edited',
 ];
 
+
 const rec = (i: number): EventRecord => story()[i]!;
 
 describe('the vocabulary is closed at version 3: version 1, one name (version 2) and two names (version 3)', () => {
   it('lists exactly the design\'s event types, epoch.abandoned, and adapt.started and adapt.stopped', () => {
-    expect(VOCABULARY_VERSION).toBe(4);
+    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
     expect([...EVENT_TYPES].sort()).toEqual([...DESIGN_EVENTS].sort());
   });
 
@@ -43,7 +46,7 @@ describe('the vocabulary is closed at version 3: version 1, one name (version 2)
       'card.acted', 'card.declined', 'card.deferred', 'card.expired', 'card.opened', 'card.updated',
       'check.answered', 'check.drawn', 'check.reread', 'epoch.abandoned', 'epoch.closed', 'epoch.opened',
       'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'log.restored', 'miss.confirmed', 'outcome.observed', 'receipt.issued', 'replay.run', 'ruling.recorded', 'ruling.voided',
-      'seat.created', 'seat.revoked', 'type.created', 'verdict.issued',
+      'seat.created', 'seat.revoked', 'skips.reported', 'type.created', 'verdict.issued',
     ]);
   });
 

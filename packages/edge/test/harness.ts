@@ -16,6 +16,13 @@ import { FakeApi, type FakeApiOptions } from './fake-api.ts';
 /** The made-up pinned browser device id every test sweep is configured with. */
 export const PINNED_DEVICE = 'fake-device-pinned-0001';
 
+/**
+ * B4: every drafting rule off. The drafter tests written before B4 pin the drafter, the fact check and what leaves the
+ * machine with drafts that name days, times and amounts on purpose; they run with this, so the prompt and every draft
+ * are exactly what they were before B4. The rules, on by default, are tested in `drafts-b4.test.ts`.
+ */
+export const NO_RULES = { offers: false, commitments: false, dates: false, bannedWords: [] as string[] };
+
 export const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
 chmodSync(FAKE_CLAUDE, 0o755);
 

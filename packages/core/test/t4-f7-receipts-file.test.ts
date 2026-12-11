@@ -55,7 +55,7 @@ describe('the receipts file', () => {
     const f = file();
     expect(f.rows.map((r) => r.kind)).toEqual(['post', 'post', 'post', 'gap', 'post']);
     expect(receiptsChainBreak(f)).toBeNull();
-    expect(WITNESS_ROUTES).toEqual(['/v1/receipts', '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays']);
+    expect(WITNESS_ROUTES).toEqual(['/v1/receipts', '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays', '/v1/skips']);
     // A restore row (the edge's own note) and a gap that says the journal itself was lost.
     const more = JSON.parse(JSON.stringify(f)) as Record<string, any>;
     more['rows'] = [{ n: 1, kind: 'gap', at: AT, lastReceipt: null, journalLost: true, link: h('x'), answer: null, ackLink: null }, { n: 2, kind: 'restore', at: AT, seen: 4, lost: h('r2'), lastHeld: null, lostReceipts: 3, link: h('y'), answer: null, ackLink: null }];

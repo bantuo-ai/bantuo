@@ -11,6 +11,7 @@ import {
 import { isConfirming, OUTCOME_FUTURE_SLACK_MS, silentResult, tsMicros } from '../outcome.ts';
 import { EPOCHS_MAX, epochMayCloseAt, LATE_RULING_MS, NOT_OBSERVED_DAYS, ONE_TAP_TURN_DAYS, seedHash } from '../sampler.ts';
 import { NOISE_FLOOR_MAX_AGE_MS, REPLAY_AT_MAX_AGE_MS, REPLAY_FUTURE_SLACK_MS, REPLAY_MIN_INTERVAL_MS, REPLAY_RUNS_KEPT, replayKey } from '../replay.ts';
+import { skipsTimeRefusal } from '../skips.ts';
 
 const rulingIdOf = (pl: PayloadOf<'ruling.recorded'>) =>
   rulingId(pl.itemId as ItemId, pl.observation, pl.contentHash as Hex256, pl.tupleHash as Hex256);
@@ -662,6 +663,8 @@ export const SEAT_EVENT_SCOPE: Readonly<Record<string, string>> = {
   'hold.raised': 'holds:write',
   'outcome.observed': 'outcomes:write',
   'replay.run': 'outcomes:write',
+  // Vocabulary version 5 (12/10): the hello's scope. A seat that posts items reports what it could not make items of.
+  'skips.reported': 'items:write',
 };
 
 /**
@@ -1192,6 +1195,17 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
         key, channel: pl.channel, kind: pl.kind, tupleHash: pl.tupleHash,
         runs: [...kept, run].slice(-REPLAY_RUNS_KEPT), count: (prev?.count ?? 0) + 1, lastSeq: seq,
       }) };
+    }
+    case 'skips.reported': {
+      // Vocabulary version 5 (12/10, the queue skip line): what one sweep could not make an item of. The schema holds the
+      // closed lists and the one form; here: who wrote it, its key, and its time against its event's (the replay's rule).
+      // No fold row: nothing is counted from it, and nothing it says touches an item, a ruling, a card or a draw.
+      const pl = valid.payload as PayloadOf<'skips.reported'>;
+      if (pl.seatId !== valid.actor_id) throw new FoldError(seq, `skips reported by ${pl.seatId} but written by ${valid.actor_id}`);
+      if (valid.idempotency_key !== idem.skips(pl.runId)) throw new FoldError(seq, 'skips key does not name its run');
+      const t = skipsTimeRefusal(pl.at, valid.at);
+      if (t !== null) throw new FoldError(seq, `${t}: at ${pl.at} against the event's time ${valid.at}`);
+      return state;
     }
     case 'check.drawn': {
       const pl = valid.payload as PayloadOf<'check.drawn'>;

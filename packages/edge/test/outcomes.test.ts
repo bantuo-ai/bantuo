@@ -10,7 +10,7 @@ import type { PlaneClient } from '../src/api.ts';
 import { summary as cliSummary } from '../src/cli.ts';
 import { CONNECTIONS_NEEDS_OUTCOMES, INVITES_NEED_CONNECTIONS, OUTCOME_READS_NEED_THREADS, outcomeNotes, parseConfig } from '../src/config.ts';
 import {
-  acceptedWindow, anchorDrifted, buildOutcome, checkNoReplyRead, checkOutcomeRead, connectionsDue, EARLY_RETRIES, eligibleWatches, emptyOutcomeReport, noReplyAllowed, orderOutcomeReads, outcomePlan, outcomeReadBackedOff, outcomeReadQuota, outcomeStep, outcomeSummary,
+  acceptedAfterGoneUntil, acceptedWindow, anchorDrifted, buildOutcome, checkNoReplyRead, checkOutcomeRead, connectionsDue, EARLY_RETRIES, eligibleWatches, emptyOutcomeReport, noReplyAllowed, orderOutcomeReads, outcomePlan, outcomeReadBackedOff, outcomeReadQuota, outcomeStep, outcomeSummary,
   DRIFT_READS_MAX, KEPT_MAX, OUTCOMES_ALL_REFUSED, OUTCOMES_ANSWER_UNREADABLE, PARKED_RETRY_MS, patternFieldsAllowed, PENDING_MAX, POST_MAX_TRIES, postOutcomes, readOutcomesAnswer, REPLY_ALLOWANCE_MS, replyClassOf, replyNotBefore, replyOwedCap, shownAt, threadReplies, TOO_EARLY_CODES, watchAcknowledged,
   type OutcomeCtx,
 } from '../src/outcome.ts';
@@ -33,6 +33,8 @@ afterEach(async () => { await r?.close(); r = undefined; });
 
 /** The pack as it will be after THE SWITCH: manifest 0.4.0, the first that declares outcomes. */
 const M4: ChannelPack = { ...linkedinPack, manifest: L.LINKEDIN_MANIFEST_0_4_0 };
+/** The pack as it was registered before THE SWITCH (cutover piece B6): manifest 0.3.0, which declares no outcomes. */
+const M3: ChannelPack = { ...linkedinPack, manifest: L.LINKEDIN_MANIFEST_0_3_0 };
 const only = (pack: ChannelPack, ...pages: number[]): ChannelPack => ({ ...pack, startPages: () => pages.map((i) => L.START_PAGES[i]!) });
 const MSG = only(M4, 2);
 const INV = only(M4, 0);
@@ -329,14 +331,16 @@ describe('`outcomes.enabled` off, and manifests before 0.4.0', () => {
     expect(digests.some((d) => 'patternFields' in d)).toBe(false);
   });
 
-  it('on, under the registered manifest (0.3.0, no outcomes declared): nothing is watched, read or posted', async () => {
-    expect(linkedinPack.manifest.version).toBe('0.3.0');
+  it('on, under a manifest that declares no outcomes (0.3.0, registered until B6): nothing is watched, read or posted', async () => {
+    expect(M3.manifest.version).toBe('0.3.0');
+    // Since B6 the pack registers 0.4.0: the M4 used in this file IS the registered pack.
+    expect(manifestHash(linkedinPack.manifest)).toBe(manifestHash(M4.manifest));
     r = await rig({ scenario: { pages: pagesOf([ADA], [rowOf(ADA)]) }, config: on(), api: { outcomes: {} } });
-    const first = await r.run(only(linkedinPack, 2), at(0));
+    const first = await r.run(only(M3, 2), at(0));
     expect(first.rulings).toBe(1);
     const after = replied(ADA, SENT);
     r.scenario = { ...r.scenario, pages: pagesOf([after], [selfRow(after)]) };
-    const second = await r.run(only(linkedinPack, 2), at(2));
+    const second = await r.run(only(M3, 2), at(2));
     expect(outcomePosts(r)).toEqual([]);
     expect(threadReaders(r)).toHaveLength(1);
     expect(second.outcomes).toMatchObject({ watching: 0, watchesAdded: 0, observed: {} });
@@ -348,8 +352,8 @@ describe('`outcomes.enabled` off, and manifests before 0.4.0', () => {
     await r.run(MSG, at(0));
     const after = replied(ADA, SENT);
     r.scenario = { ...r.scenario, pages: pagesOf([after], [selfRow(after)]) };
-    const second = await r.run(only(linkedinPack, 2), at(2));
-    expect(manifestHash(linkedinPack.manifest)).not.toBe(manifestHash(M4.manifest));
+    const second = await r.run(only(M3, 2), at(2));
+    expect(manifestHash(M3.manifest)).not.toBe(manifestHash(M4.manifest));
     expect(second.outcomes.watching).toBe(0);
     expect(outcomePosts(r)).toEqual([]);
     expect(threadReaders(r)).toHaveLength(1);
@@ -779,12 +783,13 @@ describe('invites: left the manager on a complete read, then the connections pag
     // No name, profile id or date of the connections page is in any request, the settled log or the run record.
     const outs = [...r.api.requests.filter((q) => q.path === '/v1/outcomes').map((q) => q.raw), readFileSync(second.settledLog!, 'utf8').split('\n').filter((l) => l.includes('/v1/outcomes')).join('\n'), readFileSync(join(r.config.dataDir, 'runs', `${second.sweepId}.json`), 'utf8'), cliSummary(second)];
     for (const text of outs) for (const word of ['Noor Placeholder', 'noor-placeholder-2a', 'Perry Testcase', 'December 2, 2026', 'madeup-blake-sample-1b']) expect(text).not.toContain(word);
-    // The first outcome of an invite is final: the connections page is not read again, nothing is posted again.
+    // `accepted` is final. `gone` is not (N1, 12/11): its invite stays watched for a later acceptance, read at most once a
+    // day, so an hour on the connections page is not read again and nothing is posted again.
     const third = await r.run(INV_NOTIF, at(25));
     expect(readersOf(r, CONN)).toHaveLength(1);
     expect(outcomePosts(r)).toHaveLength(1);
-    expect(third.outcomes).toMatchObject({ watching: 1, observed: {} });
-    await withStore(r, (s) => expect(s.watches('all').map((w) => `${w.kind}:${w.state}`).sort()).toEqual(['follower:final', 'invite:final', 'invite:final', 'invite:watching']));
+    expect(third.outcomes).toMatchObject({ watching: 2, observed: {} });
+    await withStore(r, (s) => expect(s.watches('all').map((w) => `${w.kind}:${w.state}`).sort()).toEqual(['follower:final', 'invite:final', 'invite:watching', 'invite:watching']));
     // Piece F: the `mutuals` page fact rides as the digest's `patternFields` (one key, `yes` or `no`), on invites only,
     // and never among the `fields` (the plane prints those as evidence). GUARD: sabotage-checked both ways.
     const digests = r.api.requests.filter((q) => q.path === '/v1/items').flatMap((q) => (JSON.parse(q.raw) as { items: Array<{ kind: string; fields?: Record<string, string>; patternFields?: Record<string, string> }> }).items);
@@ -821,6 +826,95 @@ describe('invites: left the manager on a complete read, then the connections pag
     expect(third.patternFacts).toEqual({ invitesWithoutMutuals: 0, withoutSender: 0 });
     // The ruler is never given it.
     expect(r.log().filter((e) => typeof e.prompt === 'string').some((e) => /mutuals|patternFields/.test(e.prompt!))).toBe(false);
+  });
+
+  it('GUARD (B8, 12/11; I1: no sequence on an accept): an `accepted`, a `gone` and a follower\'s `connected` start nothing: no model step, no draft, no ruling, no page beyond the one connections read; only the outcome post leaves', async () => {
+    // Drafts are on (`on()`), so a drafter COULD run if an outcome started one. Sabotage-checked: a drafter call or a
+    // ruling post added to the outcome path makes this fail.
+    r = await rig({ scenario: { pages: { ...invitePages([BLAKE, GALE, HOLLIS]), [L.URLS.notifications]: L.PLANTED_PAGES[L.URLS.notifications]! } }, config: withConn(), api: { outcomes: {} } });
+    await r.run(INV_NOTIF, at(0));
+    const reqsBefore = r.api.requests.length;
+    const callsBefore = r.log().length;
+    r.scenario = { ...r.scenario, pages: { ...invitePages([HOLLIS]), [L.URLS.notifications]: L.PLANTED_PAGES[L.URLS.notifications]! } };
+    const second = await r.run(INV_NOTIF, at(24));
+    expect(second.outcomes.observed).toEqual({ 'invite:accepted:connections': 1, 'invite:gone:connections': 1, 'follower:connected:connections': 1 });
+    // No model step: the readers of the three pages only.
+    expect(second.callsByStep).toEqual({ reader: 3, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 });
+    expect(r.log().slice(callsBefore).filter((e) => e.kind !== 'pace' && e.kind !== 'reader')).toEqual([]);
+    // Nothing posted but the outcomes (and the sweep's own bookkeeping): no ruling, no draft, no item for the accepted party.
+    const paths = r.api.requests.slice(reqsBefore).map((q) => q.path);
+    expect(paths.filter((x) => x === '/v1/rulings')).toEqual([]);
+    expect(paths.filter((x) => x === '/v1/outcomes')).toHaveLength(1);
+    expect(r.api.requests.slice(reqsBefore).some((q) => /"draft"\s*:/.test(q.raw))).toBe(false);
+  });
+
+  describe('N1 (12/11): an invite moved out of the counted view reads as `gone`; a later acceptance replaces it', () => {
+    const NOOR = connRow('Noor Placeholder', 'noor-placeholder-2a', 'November 30, 2026');
+    const PERRY = connRow('Perry Testcase', 'perry-testcase-2c', 'November 12, 2026');
+    const blakeOn = (date: string) => connRow(BLAKE.name, BLAKE.slug, date);
+    const blake = (rig: Rig) => outcomesSent(rig).filter((o) => o['outcome'] === 'accepted' || o['outcome'] === 'gone').map(label);
+
+    it('GUARD: `gone` first, the watch stays open, and an acceptance read days later (inside the 30 days) is recorded and posted; after it nothing more is read or posted for the invite', async () => {
+      r = await rig({ scenario: { pages: invitePages([BLAKE, HOLLIS], L.plantedConnections([NOOR, PERRY])) }, config: withConn(), api: { outcomes: {} } });
+      await r.run(INV, at(0));
+      // A day on, Blake's invite is out of the counted view (the chip says 1, one card), and the connections page does not hold Blake: `gone`.
+      r.scenario = { ...r.scenario, pages: invitePages([HOLLIS], L.plantedConnections([NOOR, PERRY])) };
+      const second = await r.run(INV, at(24));
+      expect(second.outcomes.observed).toEqual({ 'invite:gone:connections': 1 });
+      expect(blake(r)).toEqual(['gone:connections']);
+      await withStore(r, (s) => expect(s.watches('all').filter((w) => w.kind === 'invite').map((w) => w.state)).toEqual(['watching', 'watching']));
+      // Four days on the person accepted it: the connections page holds Blake, connected that day. Recorded, and final.
+      r.scenario = { ...r.scenario, pages: invitePages([HOLLIS], L.plantedConnections([blakeOn('December 5, 2026'), NOOR, PERRY])) };
+      const third = await r.run(INV, at(24 * 4));
+      expect(third.outcomes.observed).toEqual({ 'invite:accepted:connections': 1 });
+      expect(blake(r)).toEqual(['gone:connections', 'accepted:connections']);
+      expect(readersOf(r, CONN)).toHaveLength(2);
+      await withStore(r, (s) => expect(s.watches('all').filter((w) => w.kind === 'invite').map((w) => w.state).sort()).toEqual(['final', 'watching']));
+      // NEVER the other way: after `accepted`, a connections page without Blake gives no `gone`, and the page is not read for it.
+      r.scenario = { ...r.scenario, pages: invitePages([HOLLIS], L.plantedConnections([NOOR, PERRY])) };
+      const fourth = await r.run(INV, at(24 * 6));
+      expect(fourth.outcomes.observed).toEqual({});
+      expect(readersOf(r, CONN)).toHaveLength(2);
+      expect(blake(r)).toEqual(['gone:connections', 'accepted:connections']);
+    });
+
+    it('GUARD: while `gone` stands, the connections page is read at most once a day for it', async () => {
+      r = await rig({ scenario: { pages: invitePages([BLAKE, HOLLIS], L.plantedConnections([NOOR, PERRY])) }, config: withConn(), api: { outcomes: {} } });
+      await r.run(INV, at(0));
+      r.scenario = { ...r.scenario, pages: invitePages([HOLLIS], L.plantedConnections([NOOR, PERRY])) };
+      await r.run(INV, at(24));
+      await r.run(INV, at(30));
+      expect(readersOf(r, CONN)).toHaveLength(1);
+      await r.run(INV, at(49));
+      expect(readersOf(r, CONN)).toHaveLength(2);
+      expect(blake(r)).toEqual(['gone:connections']);
+      // At the watch's end it closes WITH its outcome: `final`, never counted among rulings with no outcome.
+      const end = await r.run(INV, at(24 * 31));
+      expect(end.outcomes.expired).toBe(1); // Hollis: still pending, no outcome
+      await withStore(r, (s) => expect(s.watches('all').filter((w) => w.kind === 'invite').map((w) => w.state).sort()).toEqual(['expired', 'final']));
+    });
+
+    it('GUARD: an acceptance dated after the watch\'s 30 days does not replace `gone`; the watch ends with `gone`', async () => {
+      r = await rig({ scenario: { pages: invitePages([BLAKE, HOLLIS], L.plantedConnections([NOOR, PERRY])) }, config: withConn(), api: { outcomes: {} } });
+      await r.run(INV, at(0));
+      r.scenario = { ...r.scenario, pages: invitePages([HOLLIS], L.plantedConnections([NOOR, PERRY])) };
+      await r.run(INV, at(24));
+      // A connection dated 40 days after the invite was first seen: outside the window (and the read is made inside the watch).
+      r.scenario = { ...r.scenario, pages: invitePages([HOLLIS], L.plantedConnections([blakeOn('January 10, 2027'), NOOR, PERRY])) };
+      const late = await r.run(INV, at(24 * 3));
+      expect(late.outcomes.observed).toEqual({});
+      expect(late.outcomes.undetermined).toMatchObject({ 'connected-outside-window': 1 });
+      expect(blake(r)).toEqual(['gone:connections']);
+      await withStore(r, (s) => expect(s.watches('all').filter((w) => w.kind === 'invite').map((w) => w.state).sort()).toEqual(['final', 'watching']));
+    });
+
+    it('the window after a `gone` ends where the watch ends', () => {
+      expect(acceptedAfterGoneUntil('2026-12-01T15:00:00.000Z')).toBe('2026-12-31T15:00:00.000Z');
+      expect(acceptedWindow('December 30, 2026', '2026-12-01T15:00:00Z', acceptedAfterGoneUntil('2026-12-01T15:00:00.000Z'))).toBe('in');
+      expect(acceptedWindow('January 3, 2027', '2026-12-01T15:00:00Z', acceptedAfterGoneUntil('2026-12-01T15:00:00.000Z'))).toBe('outside');
+      // Before a `gone` the window is the usual one: an acceptance dated four days after the invite left is outside it.
+      expect(acceptedWindow('December 6, 2026', '2026-12-01T15:00:00Z', '2026-12-02T15:00:00Z')).toBe('outside');
+    });
   });
 
   it('GUARD (A7, D4; 12/5): an invitation posted in a LATER sweep than it was read in goes without its mutual-connections fact (not kept between sweeps): it has no pattern key, and the run report COUNTS it; its sender is still sent', async () => {
@@ -2465,13 +2559,22 @@ describe('E9: guards of the outcome step that no test held', () => {
         expect(store.watches('all').find((x) => x.rulingId === w.rulingId)!.leftAt).toBeNull();
       } finally { store.close(); }
     });
-    it('GUARD: not one that already has an outcome (an invite\'s first outcome is final, also when the watch was not closed with it)', async () => {
+    it('GUARD: not one that already has `accepted` (final, also when the watch was not closed with it)', async () => {
+      const store = new Store(':memory:', KEY);
+      try {
+        const { w, invitationList } = setUp(store);
+        store.addObs({ rulingId: w.rulingId, outcome: 'accepted', basis: 'connections', itemKey: w.itemKey, observedAt: new Date(T0 + 86400e3).toISOString() });
+        expect((await stepOf(store, invitationList)).undetermined).toEqual({});
+        expect(store.watches('all').find((x) => x.rulingId === w.rulingId)!.leftAt).toBeNull();
+        expect(obsOf(store)).toEqual(['accepted:connections']);
+      } finally { store.close(); }
+    });
+    it('GUARD (N1, 12/11): one that has `gone` IS still looked at (a later acceptance may replace it)', async () => {
       const store = new Store(':memory:', KEY);
       try {
         const { w, invitationList } = setUp(store);
         store.addObs({ rulingId: w.rulingId, outcome: 'gone', basis: 'connections', itemKey: w.itemKey, observedAt: new Date(T0 + 86400e3).toISOString() });
-        expect((await stepOf(store, invitationList)).undetermined).toEqual({});
-        expect(store.watches('all').find((x) => x.rulingId === w.rulingId)!.leftAt).toBeNull();
+        expect((await stepOf(store, invitationList)).undetermined).toEqual({ 'connections-off': 1 });
         expect(obsOf(store)).toEqual(['gone:connections']);
       } finally { store.close(); }
     });

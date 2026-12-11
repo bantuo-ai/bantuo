@@ -34,6 +34,8 @@ export const idem = {
   outcome: (ruling: string, outcome: string, basis: string) => `outcome:${ruling}:${outcome}:${basis}`,
   /** T4 P5, piece I: one baseline replay report per run id (a uuid the edge made). A repeat writes nothing. */
   replay: (runId: string) => `replay:${runId}`,
+  /** Vocabulary version 5 (12/10): one skips report per sweep run id (a uuid the edge made). A repeat writes nothing. */
+  skips: (runId: string) => `skips:${runId}`,
   /** @deprecated Never written. A receipt carries no sequence number: `receiptIssued` keys `receipt.issued`. */
   receipt: (seat: SeatId, seq: number) => `receipt:${seat}:${seq}`,
   // Plane-written
