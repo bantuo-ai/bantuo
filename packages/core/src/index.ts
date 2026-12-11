@@ -15,6 +15,7 @@ export * from './act.ts';
 export * from './outcome.ts';
 export * from './sampler.ts';
 export * from './replay.ts';
+export * from './skips.ts';
 export * from './folds/index.ts';
 export * from './folds/measures.ts';
 export * from './adapt.ts';

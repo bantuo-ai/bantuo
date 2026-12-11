@@ -444,14 +444,16 @@ describe('FORGERY: a manifest in which one outcome matches every action, marked 
     expect(verify(export3(none.events())).ok).toBe(true);
   });
 
-  it('the list the verifier SHIPS is the published LinkedIn manifests the ledger lists (0.2.0, 0.3.0), by the hashes `@bantuo/packs` pins', async () => {
+  it('the list the verifier SHIPS is the published LinkedIn manifests the ledger lists (0.2.0, 0.3.0, and 0.4.0 since 0.18.0), by the hashes `@bantuo/packs` pins', async () => {
     const real = await vi.importActual<typeof import('../src/manifest-list.ts')>('../src/manifest-list.ts');
-    // Third round (R5): 0.4.0 is not on it until the ledger lists it (a test in the ledger's package holds the two lists together).
-    expect(real.ACCEPTED_MANIFESTS.map((m) => `${m.id} ${m.version}`)).toEqual(['pack-linkedin 0.2.0', 'pack-linkedin 0.3.0']);
-    // The pack's own pinned hashes, read as text (the verifier does not depend on the packs package).
+    // Third round (R5): 0.4.0 joined it only in the change that put it on the ledger's list (cutover piece B6, 0.18.0; a test
+    // in the ledger's package holds the two lists together).
+    expect(real.ACCEPTED_MANIFESTS.map((m) => `${m.id} ${m.version}`)).toEqual(['pack-linkedin 0.2.0', 'pack-linkedin 0.3.0', 'pack-linkedin 0.4.0']);
+    // The pack's own pinned hashes, read as text (the verifier does not depend on the packs package). Since B6 the plain
+    // constant is 0.4.0's (the manifest the pack registers) and 0.3.0's has its own literal.
     const src = readFileSync(new URL('../../packs/src/linkedin/manifest.ts', import.meta.url), 'utf8');
     const pinned = (name: string) => new RegExp(`export const ${name} = '([0-9a-f]{64})';`).exec(src)![1]!;
-    expect(real.ACCEPTED_MANIFESTS.map((m) => m.hash)).toEqual([pinned('LINKEDIN_MANIFEST_HASH_0_2_0'), pinned('LINKEDIN_MANIFEST_HASH')]);
+    expect(real.ACCEPTED_MANIFESTS.map((m) => m.hash)).toEqual([pinned('LINKEDIN_MANIFEST_HASH_0_2_0'), pinned('LINKEDIN_MANIFEST_HASH_0_3_0'), pinned('LINKEDIN_MANIFEST_HASH')]);
     for (const m of real.ACCEPTED_MANIFESTS) expect(real.isAcceptedManifest(m.hash)).toBe(true);
     // No made-up manifest is on it: the fixture's is accepted only because the test setup adds it.
     expect(real.isAcceptedManifest(MANIFEST_HASH)).toBe(false);

@@ -866,6 +866,18 @@ export class Store {
     return (this.db.prepare('select key from item where state = ? order by first_seen, rowid').all(state) as Array<{ key: string }>).map((r) => r.key);
   }
 
+  /**
+   * B5: a code check that could only fire once more of the party was known (a dm's conversation, read in this sweep or
+   * before) adds its trigger hit to an item that is not yet posted, so it rides on the item's digest and its ruling is
+   * validated against it, as if it had fired at step 4. A no-op for a posted item or a hit already there.
+   */
+  addTriggerHit(key: string, hit: string) {
+    const r = this.db.prepare(`select flags from item where key = ? and item_id is null`).get(key) as { flags: string } | undefined;
+    if (!r) return;
+    const f = JSON.parse(r.flags) as Flags;
+    if (f.triggerHits.includes(hit)) return;
+    this.db.prepare(`update item set flags = ? where key = ? and item_id is null`).run(JSON.stringify({ ...f, triggerHits: [...f.triggerHits, hit] }), key);
+  }
   setExtract(key: string, rec: ExtractRecord) {
     this.db.prepare(`update item set extract_enc = ?, state = 'extracted' where key = ?`).run(this.sealCol(key, 'extract', rec), key);
   }

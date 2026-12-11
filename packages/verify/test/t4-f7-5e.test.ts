@@ -762,7 +762,7 @@ describe('the rule on voids: a ruling is voided by a change of its item, at once
 
   it('the codes are in the closed list, and the version is 0.14.0', () => {
     expect(FINDING_CODES).toEqual(expect.arrayContaining(['VOID_NOT_AT_CHANGE', 'CHANGE_NOT_VOIDED']));
-    expect(VERIFIER_VERSION).toBe('0.17.0');
+    expect(VERIFIER_VERSION).toBe('0.18.0');
   });
 
   it('honest: a change voids every standing ruling at once (then the card is updated); a change of an item with no ruling voids nothing; a change that is the last thing in the log with its void: all pass', () => {

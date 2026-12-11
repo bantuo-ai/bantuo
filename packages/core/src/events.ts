@@ -8,6 +8,7 @@ import {
 import { draftClassRefusal } from './outcome.ts';
 import { EPOCHS_MAX, PER_MILLE_MAX } from './sampler.ts';
 import { REPLAY_ITEMS_MAX, REPLAY_KINDS, REPLAY_STARTED_MAX, replayArithmeticProblem } from './replay.ts';
+import { SKIP_CODES, SKIP_COUNT_MAX, SKIP_SECTIONS, skipsFormProblem } from './skips.ts';
 
 /**
  * The closed event vocabulary, version 1 (design, "Event vocabulary and plane schema",
@@ -79,10 +80,19 @@ import { REPLAY_ITEMS_MAX, REPLAY_KINDS, REPLAY_STARTED_MAX, replayArithmeticPro
  * by name (`unrecognised key(s): contentKeyed`); so that it never gets that far, a ledger
  * exports a log that holds the marker under a format number of its own (4), which that
  * verifier refuses whole: "a newer export".
+ *
+ * VERSION 5 (12/10, the queue skip line; cutover piece B1). One NAME was added:
+ * `skips.reported`, written by a seat at the end of every sweep: per section and code, how many
+ * page elements the sweep could not make an item of. Counts and closed words only. Nothing else
+ * changed: a version-4 log is a version-5 log, and `vocabularyVersionOf` says 5 only for a log
+ * that holds one. A verifier that reads versions 1 to 4 (0.17.0 and before) refuses a version-5
+ * export WHOLE at its header: "cannot verify: not a readable export ... vocabularyVersion", no check run, and its last
+ * line says "result: FAILED" with exit 1 (run 12/10 on a real export of the new build). That reads as a failure to the
+ * person, so the verifier that reads version 5 (0.18.0) is published BEFORE any ledger writes the event.
  */
-export const VOCABULARY_VERSION = 4;
-/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`. */
-export const VOCABULARY_VERSIONS = [1, 2, 3, 4] as const;
+export const VOCABULARY_VERSION = 5;
+/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`. */
+export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5] as const;
 /** The most restores one log may record (`log.restored`). */
 export const LOG_RESTORES_MAX = 1000;
 /** The most times a log may switch adaptation. */
@@ -504,6 +514,27 @@ const payloads = {
     /** The seat that ran it; equal to the event's actor id. */
     seatId: p.uuid(),
   }).refine((r) => replayArithmeticProblem(r) === null, { message: 'the counts do not add up', path: ['items'] })    .refine((r) => WHOLE_SECOND.test(r.at), { message: 'at is in whole seconds', path: ['at'] }),
+  /**
+   * Vocabulary version 5 (12/10, the queue skip line; `skips.ts`): what one sweep could not make
+   * an item of. The sections it read, the sections it meant to read and did not, and per section
+   * and code how many elements (or, for `section_unread`, whole sections) it skipped,
+   * from closed lists, in the one form (`skipsFormProblem`). `runId` is the sweep's (the key is
+   * `skips:<runId>`), `at` the edge's clock when it ended (whole seconds), `seatId` the writer.
+   * No text, no length, no item id, no page address. Written on every sweep, zero skips
+   * included, so its presence says nothing. No fold row: the queue page reads the newest one.
+   */
+  'skips.reported': z.strictObject({
+    runId: p.uuid(),
+    at: p.timestamp(),
+    read: z.array(z.enum(SKIP_SECTIONS)).max(SKIP_SECTIONS.length),
+    // 12/10 (founder; changed in place, before any verifier that reads version 5 was published and before any log held
+    // the event): the sections the sweep meant to read and did not reach. And the codes now hold the edge's own three.
+    notRead: z.array(z.enum(SKIP_SECTIONS)).max(SKIP_SECTIONS.length),
+    skips: z.array(z.strictObject({ section: z.enum(SKIP_SECTIONS), code: z.enum(SKIP_CODES), count: z.int().min(1).max(SKIP_COUNT_MAX) }))
+      .max(SKIP_SECTIONS.length * SKIP_CODES.length),
+    seatId: p.uuid(),
+  }).refine((r) => skipsFormProblem(r) === null, { message: 'not the one form of a skips report', path: ['skips'] })
+    .refine((r) => WHOLE_SECOND.test(r.at), { message: 'at is in whole seconds', path: ['at'] }),
 } as const;
 
 function reserved(group: string, actors: readonly ActorKind[], content: EventSpec['content'] = 'none'): EventSpec {
@@ -588,6 +619,8 @@ export const EVENTS = {
   'receipt.issued': { group: 'witness', actors: ['plane'], payload: payloads['receipt.issued'], content: 'none' },
   // Vocabulary version 4 (12/5): the log was restored from a backup.
   'log.restored': { group: 'witness', actors: ['plane'], payload: payloads['log.restored'], content: 'none' },
+  // Vocabulary version 5 (12/10): the queue skip line. Counts and closed words only, no content.
+  'skips.reported': { group: 'sweeps', actors: ['seat'], payload: payloads['skips.reported'], content: 'none' },
   // Drafts (unit 13)
   'draft.redrafted': reserved('drafts', ['seat'], 'required'),
   'draft.replaced': reserved('drafts', ['seat'], 'required'),
@@ -602,21 +635,24 @@ export const IMPLEMENTED_EVENT_TYPES = Object.keys(payloads) as ImplementedEvent
 export type PayloadOf<T extends ImplementedEventType> = z.infer<(typeof payloads)[T]>;
 
 /** The event types each later vocabulary version added. Version 1 is every other name. */
-export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'] };
+export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'] };
 
 /**
  * The lowest vocabulary version that holds every one of these event types: what an export
  * states for its log. 1 for a log with no `epoch.abandoned`, whatever version wrote it; 4
- * only for a log that holds a `receipt.issued` or a `log.restored`.
+ * only for a log that holds a `receipt.issued` or a `log.restored` (and no `skips.reported`);
+ * 5 only for a log that holds a `skips.reported`.
  */
 export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY_VERSIONS)[number] {
   const v2 = EVENT_TYPES_SINCE[2] as readonly string[];
   const v3 = EVENT_TYPES_SINCE[3] as readonly string[];
   const v4 = EVENT_TYPES_SINCE[4] as readonly string[];
+  const v5 = EVENT_TYPES_SINCE[5] as readonly string[];
   let v: (typeof VOCABULARY_VERSIONS)[number] = 1;
   for (const t of types) {
-    if (v4.includes(t)) return 4;
-    if (v3.includes(t)) v = 3;
+    if (v5.includes(t)) return 5;
+    if (v4.includes(t)) v = 4;
+    else if (v3.includes(t) && v < 3) v = 3;
     else if (v2.includes(t) && v < 2) v = 2;
   }
   return v;

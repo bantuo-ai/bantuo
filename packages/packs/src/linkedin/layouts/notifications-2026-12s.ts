@@ -1,5 +1,5 @@
 import type { RawItem, RefMaker } from '../../types.ts';
-import { deepLink } from '../pages.ts';
+import { deepLink, PARTY_PROFILE_LINK } from '../pages.ts';
 import { ItemSkips, TextCursor, either, exact, isText, nodeText, ownIds, seq, showsNode, structureTree, structureUnusable, type Matcher, type TreeNode } from '../structure.ts';
 import { footerAt, frameOf, normSpace, relativeTime, sectionResult, tally, type Line, type SectionParse } from '../text.ts';
 import type { PageLayout } from './layout.ts';
@@ -25,6 +25,14 @@ import type { PageLayout } from './layout.ts';
 // `replyUrn`, else `commentUrn`), the href matched on its whole path (F9). A follower's ref is
 // keyed from the profile path of its own link. A card with no such own link is skipped
 // (`item_no_link`).
+//
+// B1 (12/10): scheduled sweeps skipped one comment-or-follow card as `item_no_link` for hours
+// at a time; the capture of that day did not hold the card. Two link shapes that the rules above
+// refused, and that the real page makes likely, are now read: a comment link whose query holds
+// only the dash form of the id (`dashCommentUrn`, `dashReplyUrn`; the real page writes it beside
+// the plain one, with the same id), and a follower link with a query or a locale segment (the
+// rule the invitation and connections readers use). A card that still has no such link is still
+// skipped and counted.
 //
 // The body: the head line (`<name> <phrase>`, exactly) and the comment (as its node shows it,
 // or `<mention> <comment>` when the comment opens with a mention: the mention is the comment
@@ -52,8 +60,13 @@ export const NOTIFICATIONS_2026_12S_MARKERS = {
    * its query, and an optional fragment. Whole href.
    */
   commentLink: /^(?:https:\/\/www\.linkedin\.com)?\/feed\/update\/urn:li:(?:activity|ugcPost|share):\d{1,30}\/?\?([^#\s]{1,2000})(?:#[^\s]{0,200})?$/,
-  /** A follower's own link: their profile path. Whole href. */
-  profileLink: /^(?:https:\/\/www\.linkedin\.com)?\/in\/([A-Za-z0-9_%-]{1,100})\/?$/,
+  /**
+   * A follower's own link: their profile address, the WHOLE href; group 1 is the id as written.
+   * B1 (12/10): the rule the invitation and connections readers already use (`PARTY_PROFILE_LINK`):
+   * the id, then at most a locale segment and a query. Before, a query (`?miniProfileUrn=…`) made
+   * the card `item_no_link`. Any other path after the id is still no profile address.
+   */
+  profileLink: PARTY_PROFILE_LINK,
   /** Lines the first card may start after the tabs; after a located card's lines (its post, counts, time); per card passed over. */
   lead: 4,
   slack: 5,
@@ -119,15 +132,37 @@ const pairOf = (n: TreeNode): readonly [string, string] | null => {
 };
 const samePair = (a: readonly [string, string] | null, b: readonly [string, string]) => !!a && a[0] === b[0] && a[1] === b[1];
 
-/** The comment's id from its own link's query: `replyUrn` (a reply's own id), else `commentUrn`. */
-function commentIdOf(href: string): string | undefined {
+const COMMENT_URN = /^urn:li:comment:([A-Za-z0-9(),:_-]{1,200})$/;
+/**
+ * B1 (12/10): the dash form LinkedIn writes beside the plain one: `urn:li:fsd_comment:(<comment
+ * id>,urn:li:<activity|ugcPost|share>:<post id>)`. On the real page of 12/10 the plain form is
+ * `urn:li:comment:<comment id>` and the dash form holds the same id, so a link with only the
+ * dash form keys to exactly what the plain form would.
+ */
+const DASH_COMMENT_URN = /^urn:li:fsd_comment:\((\d{1,30}),urn:li:(?:activity|ugcPost|share):\d{1,30}\)$/;
+
+/**
+ * The comment's id from its own link's query: the reply's own id (`replyUrn`, else
+ * `dashReplyUrn`), else the comment's (`commentUrn`, else `dashCommentUrn`). The plain form
+ * decides when it is there: a plain form that does not fit is no id (never a fall back to the
+ * dash form beside it). A dash form is read only when its plain form is absent (B1: a card
+ * whose link carried only the dash form was skipped as `item_no_link`).
+ */
+export function commentIdOf(href: string): string | undefined {
   const q = M.commentLink.exec(href);
   if (!q) return undefined;
   let params: URLSearchParams;
   try { params = new URLSearchParams(q[1]!); } catch { return undefined; }
-  const v = params.get('replyUrn') ?? params.get('commentUrn');
-  const m = v ? /^urn:li:comment:([A-Za-z0-9(),:_-]{1,200})$/.exec(v) : null;
-  return m ? `urn:li:comment:${m[1]}` : undefined;
+  const one = (plain: string, dash: string): string | undefined | null => {
+    const v = params.get(plain);
+    if (v !== null) { const m = COMMENT_URN.exec(v); return m ? `urn:li:comment:${m[1]}` : undefined; }
+    const d = params.get(dash);
+    if (d !== null) { const m = DASH_COMMENT_URN.exec(d); return m ? `urn:li:comment:${m[1]}` : undefined; }
+    return null;
+  };
+  const reply = one('replyUrn', 'dashReplyUrn');
+  if (reply !== null) return reply;
+  return one('commentUrn', 'dashCommentUrn') ?? undefined;
 }
 
 /** The page text shows a comment node: as the node does, or `<mention> <comment>` when the mention is the node's child. */

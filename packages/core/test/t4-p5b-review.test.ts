@@ -99,9 +99,9 @@ describe('GUARD (finding 2): only a listed manifest makes a ruling eligible, and
 describe('GUARD (finding 4): epoch.abandoned', () => {
   it('is the one name vocabulary version 2 adds; a log without it is a version-1 log', () => {
     // 12/5: version 3 added the two names that say when adaptation is on; `epoch.abandoned` is still the one name of version 2.
-    expect(VOCABULARY_VERSION).toBe(4);
-    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4]);
-    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'] });
+    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
+    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5]);
+    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'] });
     expect(EVENTS['epoch.abandoned']).toMatchObject({ group: 'sampler', actors: ['plane'], content: 'none' });
     expect(vocabularyVersionOf(head().map((r) => r.type))).toBe(1);
     expect(vocabularyVersionOf([...head(), abandoned()].map((r) => r.type))).toBe(2);

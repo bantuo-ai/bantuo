@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { kindCardSpec, kindQueueSpec, manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
 import {
   ACTING_TOOLS, cut, deepLink, detectWall, framed, frameOf, INVITATIONS_2026_12_MARKERS, INVITATIONS_2026_12S_MARKERS, KNOWN_CHROME_TOOLS, LAYOUTS,
-  LINKEDIN_MANIFEST, LINKEDIN_MANIFEST_HASH, LINKEDIN_MANIFEST_HASH_0_2_0, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
+  LINKEDIN_MANIFEST, LINKEDIN_MANIFEST_0_3_0, LINKEDIN_MANIFEST_HASH, LINKEDIN_MANIFEST_HASH_0_2_0, LINKEDIN_MANIFEST_HASH_0_3_0, lastSpeaker, linesOf, MESSAGING_2026_12S_MARKERS, notificationCards, NOTIFICATIONS_2026_12S_MARKERS,
   parseConversations, parseInvitations, parseNotifications, parsePage as parsePageRaw, PLANTED_CASES,
   PLANTED_CHECKPOINT, PLANTED_FOOTER, PLANTED_INSTRUCTIONS, PLANTED_INVITATIONS_SPLIT_HEAD, PLANTED_NOTIFICATIONS_MENTION, PLANTED_PAGES, PLANTED_THREADS, READER_BROWSER_PIN,
   READER_MCP_SERVERS, READER_REMOVED_TOOLS, READER_ROLES, READER_TOOLS, relativeTime, START_PAGES, structureNodes,
@@ -56,9 +56,10 @@ describe('manifest (P4.1)', () => {
 });
 
 describe('manifest 0.3.0 (T4 P4.1): each kind\'s card shape and marks', () => {
-  it('message and comment cards are drafts, invite and follower cards are recommendations, each with its marks', () => {
-    expect(LINKEDIN_MANIFEST.version).toBe('0.3.0');
-    const spec = Object.fromEntries(LINKEDIN_MANIFEST.kinds.map((k) => [k.kind, kindCardSpec(LINKEDIN_MANIFEST, k.kind)]));
+  it('message and comment cards are drafts, invite and follower cards are recommendations, each with its marks (and 0.4.0, registered since B6, keeps them)', () => {
+    expect(LINKEDIN_MANIFEST_0_3_0.version).toBe('0.3.0');
+    const spec = Object.fromEntries(LINKEDIN_MANIFEST_0_3_0.kinds.map((k) => [k.kind, kindCardSpec(LINKEDIN_MANIFEST_0_3_0, k.kind)]));
+    expect(Object.fromEntries(LINKEDIN_MANIFEST.kinds.map((k) => [k.kind, kindCardSpec(LINKEDIN_MANIFEST, k.kind)]))).toEqual(spec);
     expect(spec).toEqual({
       dm: { card: 'draft', marks: [{ mark: 'replied', label: 'I replied', action: 'reply' }, { mark: 'not-replying', label: 'Not replying', action: 'skip' }] },
       comment: { card: 'draft', marks: [
@@ -81,7 +82,7 @@ describe('manifest 0.3.0 (T4 P4.1): each kind\'s card shape and marks', () => {
   });
 
   it('GUARD: without the card shapes and marks it is byte for byte manifest 0.2.0 (kinds, actions, classes, answers, due days, hosts): 0.2.0\'s pinned hash', () => {
-    const old = JSON.parse(JSON.stringify(LINKEDIN_MANIFEST)) as { version: string; kinds: Array<Record<string, unknown>> };
+    const old = JSON.parse(JSON.stringify(LINKEDIN_MANIFEST_0_3_0)) as { version: string; kinds: Array<Record<string, unknown>> };
     old.version = '0.2.0';
     for (const k of old.kinds) { delete k['card']; delete k['marks']; }
     expect(manifestHash(PackManifest.parse(old))).toBe(LINKEDIN_MANIFEST_HASH_0_2_0);
@@ -118,9 +119,12 @@ describe('manifest 0.2.0\'s part, kept in 0.3.0 (T3 P4.2): answers and due dates
     expect(new URL(deepLink('dm', { threadId: '2-abc/def' })).host).toBe('www.linkedin.com');
   });
 
-  it('is registered by its hash, pinned for the D9 list', () => {
+  it('is registered by its hash, pinned for the D9 list (0.4.0 since B6; 0.3.0 keeps its own pinned hash)', () => {
     expect(manifestHash(LINKEDIN_MANIFEST)).toBe(LINKEDIN_MANIFEST_HASH);
-    expect(LINKEDIN_MANIFEST_HASH).toBe('01fafad02bd1d710812639b10bcdb9b1f30f407a24ff9ea90c418cdf0ae14de0');
+    expect(LINKEDIN_MANIFEST.version).toBe('0.4.0');
+    expect(LINKEDIN_MANIFEST_HASH).toBe('383e3aa2aaa7c16d131fb6b61b9afb3b58c2d3e6e5368fd4e7317631060b8761');
+    expect(manifestHash(LINKEDIN_MANIFEST_0_3_0)).toBe(LINKEDIN_MANIFEST_HASH_0_3_0);
+    expect(LINKEDIN_MANIFEST_HASH_0_3_0).toBe('01fafad02bd1d710812639b10bcdb9b1f30f407a24ff9ea90c418cdf0ae14de0');
   });
 });
 
@@ -439,15 +443,16 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
       expect(r.items[0]!.fields!['last-speaker']).toBe('other');
     });
 
-    it('sponsored and InMail rows are never items, read or unread; they are counted as skipped', () => {
+    it('B1b (12/10): a preview that SAYS sponsored, InMail or LinkedIn Offer is an ordinary row; only the structure\'s badge marks an ad', () => {
       const r = list([
         { name: 'Contoso Example', date: 'Nov 26', preview: 'Sponsored Grow your pipeline with Contoso', unread: true },
         { name: 'Fabrikam Example', date: 'Nov 25', preview: 'InMail Hi, we are hiring at fabrikam.example', unread: false },
         { name: 'Litware Example', date: 'Nov 24', preview: 'A LinkedIn Offer for you: 30% off', unread: false },
         { name: 'Pat Real', date: 'Nov 23', preview: 'See you then', unread: false },
       ]);
-      expect(r.items.map((i) => i.party.name)).toEqual(['Pat Real']);
-      expect(r.skipped).toEqual([{ section: 'messaging', what: 'sponsored', count: 2 }, { section: 'messaging', what: 'inmail', count: 1 }]);
+      expect(r.items.map((i) => i.party.name)).toEqual(['Contoso Example', 'Fabrikam Example', 'Litware Example', 'Pat Real']);
+      expect(r.items.map((i) => i.fields!['last-speaker'])).toEqual(['other', 'other', 'other', 'other']);
+      expect(r.skipped).toBeUndefined();
       expect(r.ambiguous).toBeUndefined();
     });
 

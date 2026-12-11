@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { canScore, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OUTCOME_BASES, PackManifest } from '@bantuo/core';
 import {
@@ -85,14 +86,26 @@ describe('manifest 0.4.0 (T4 P5, spec 3.4): each kind\'s outcomes', () => {
     expect(LINKEDIN_MANIFEST_HASH_0_4_0).toBe('383e3aa2aaa7c16d131fb6b61b9afb3b58c2d3e6e5368fd4e7317631060b8761');
   });
 
-  it('THE SWITCH: the pack still registers 0.3.0, the manifest the ledger lists; this test turns in the change that lists 0.4.0 there (every place is listed in manifest.ts)', () => {
-    expect(LINKEDIN_MANIFEST).toBe(LINKEDIN_MANIFEST_0_3_0);
-    // F13: 0.3.0 stays registered, and both stay exported and distinct.
-    expect(LINKEDIN_MANIFEST_HASH).not.toBe(LINKEDIN_MANIFEST_HASH_0_4_0);
-    expect(linkedinPack.manifest.version).toBe('0.3.0');
+  it('THE SWITCH (made at cutover piece B6): the pack registers 0.4.0, in the change that lists it on the ledger\'s and the verifier\'s lists (every place is listed in manifest.ts); 0.3.0 stays exported, with its own hash and no outcomes', () => {
+    expect(LINKEDIN_MANIFEST).toBe(LINKEDIN_MANIFEST_0_4_0);
+    expect(linkedinPack.manifest).toBe(LINKEDIN_MANIFEST_0_4_0);
+    expect(linkedinPack.manifest.version).toBe('0.4.0');
     expect(manifestHash(linkedinPack.manifest)).toBe(LINKEDIN_MANIFEST_HASH);
-    // So no outcome is accepted yet, of any kind.
-    for (const k of LINKEDIN_MANIFEST.kinds) expect(kindOutcomeSpec(LINKEDIN_MANIFEST, k.kind)).toEqual([]);
+    expect(LINKEDIN_MANIFEST_HASH).toBe(LINKEDIN_MANIFEST_HASH_0_4_0);
+    // The earlier one stays exported and distinct: items read under it keep it.
+    expect(LINKEDIN_MANIFEST_HASH_0_3_0).not.toBe(LINKEDIN_MANIFEST_HASH);
+    expect(manifestHash(LINKEDIN_MANIFEST_0_3_0)).toBe(LINKEDIN_MANIFEST_HASH_0_3_0);
+    for (const k of LINKEDIN_MANIFEST_0_3_0.kinds) expect(kindOutcomeSpec(LINKEDIN_MANIFEST_0_3_0, k.kind)).toEqual([]);
+    // The registered manifest declares exactly the outcomes of F1: `dm`, `invite` and `follower`; `comment` none.
+    expect(Object.fromEntries(LINKEDIN_MANIFEST.kinds.map((k) => [k.kind, kindOutcomeSpec(LINKEDIN_MANIFEST, k.kind).map((o) => o.outcome)]))).toEqual({
+      invite: ['accepted', 'gone'], comment: [], dm: ['replied', 'no-reply'], follower: ['connected'],
+    });
+    // Step 4: the ledger's tests read this file as text. The first `version:` literal is still 0.3.0's (that manifest is
+    // defined first), and the registered manifest's version is named by the constant it points at.
+    const src = readFileSync(new URL('../src/linkedin/manifest.ts', import.meta.url), 'utf8');
+    expect(/version: '([0-9.]+)'/.exec(src)![1]).toBe('0.3.0');
+    expect(/export const LINKEDIN_MANIFEST: PackManifest = LINKEDIN_MANIFEST_(\d+)_(\d+)_(\d+);/.exec(src)!.slice(1).join('.')).toBe('0.4.0');
+    expect(/export const LINKEDIN_MANIFEST_HASH = '([0-9a-f]{64})'/.exec(src)![1]).toBe(LINKEDIN_MANIFEST_HASH_0_4_0);
   });
 });
 
@@ -187,14 +200,19 @@ describe('messaging list: outcome rows (spec 1.1; basis `list`, recorded and nev
     expect(rowsOf(r)).toEqual(['dm.replied/list']);
   });
 
-  it('GUARD: only a 1:1 conversation with a person: a sponsored, InMail, draft or group row makes no outcome row, whatever its preview starts with', () => {
+  it('GUARD: only a 1:1 conversation with a person: a group row makes no outcome row, whatever its preview starts with', () => {
+    expect(rowsOf(list([
+      { name: 'Ria Sample, Sol Sample and 2 others', preview: 'You: shall we meet?' },
+      { name: 'Ria Sample, Sol Sample and 3 others', preview: 'Ria: shall we meet?' },
+    ]))).toEqual([]);
+  });
+
+  it('B1b (12/10): a preview that only SAYS sponsored, InMail or Draft is an ordinary 1:1 row and gets its outcome row like any other', () => {
     expect(rowsOf(list([
       { name: 'Contoso Example', preview: 'Sponsored You: try our review tool' },
       { name: 'Pat Recruiter', preview: 'InMail A role you may like' },
       { name: 'Quinn Sample', preview: 'Draft: will reply' },
-      { name: 'Ria Sample, Sol Sample and 2 others', preview: 'You: shall we meet?' },
-      { name: 'Ria Sample, Sol Sample and 3 others', preview: 'Ria: shall we meet?' },
-    ]))).toEqual([]);
+    ]))).toEqual(['dm.no-reply/list', 'dm.no-reply/list', 'dm.no-reply/list']);
   });
 
   it('GUARD: two rows keyed by one name share a ref, so neither gets an outcome row; rows with their own thread link are told apart', () => {

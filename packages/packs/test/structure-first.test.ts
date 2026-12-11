@@ -234,9 +234,11 @@ describe('messaging@2026-12s: rows from the structure, bodies located in the tex
     clean(rs, swapped);
   });
 
-  it('drafts, no-message rows, sponsored and InMail rows are never items; counted', () => {
+  it('no-message rows are never items, counted; B1b (12/10): a `Draft: ` preview is an ordinary row (no structural draft signal is known)', () => {
     const draft = { ...MSG, pageText: MSG.pageText.replace('Thanks for the walkthrough.', 'Draft: Thanks for the walkthrough.'), links: MSG.links!.replace('"Thanks for the walkthrough.', '"Draft: Thanks for the walkthrough.') };
-    expect(parse(MSGP, draft).skipped).toContainEqual({ section: 'messaging', what: 'draft', count: 1 });
+    const rd = parse(MSGP, draft);
+    expect(names(rd)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture']);
+    expect(rd.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 2 }]);
     const noMsg = withLinks(MSG, /\n {5}generic "Thanks for the walkthrough[^\n]*/, '');
     const r = parse(MSGP, noMsg);
     expect(names(r)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture']);

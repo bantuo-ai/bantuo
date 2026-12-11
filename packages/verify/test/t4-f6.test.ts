@@ -656,7 +656,7 @@ describe('`adapt.started` and `adapt.stopped`: check 10 follows the switch both 
     expect(x.vocabularyVersion).toBe(3);
     expect(verify(x).ok).toBe(true);
     expect(check(x, 10).status).toBe('pass');
-    expect(VERIFIER_VERSION).toBe('0.17.0');
+    expect(VERIFIER_VERSION).toBe('0.18.0');
   });
 
   it('GUARD: keys left out WITHOUT `adapt.stopped` still fail (PATTERN_KEY_MISSING): the log cannot tell that from steering a window', () => {

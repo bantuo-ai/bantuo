@@ -42,6 +42,15 @@ export function planTakesKeyed(plan: unknown): boolean {
 }
 
 /**
+ * Whether a sweep plan says its ledger takes the queue skip line's report (`capabilities.skipLine === true`; cutover
+ * piece B1). Only then does the edge post one: a ledger without it has no such route.
+ */
+export function planTakesSkipLine(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { skipLine?: unknown }).skipLine === true;
+}
+
+/**
  * The edge as witness (F7 piece 3; `witness.ts`): what the client asks of the journal. Absent
  * (`witness.enabled` off, or a ledger that issues no receipts), `post` is exactly what it was.
  *   `begin`     journals the request BEFORE it is sent and gives the fields it carries: a new

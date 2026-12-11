@@ -252,8 +252,18 @@ export function screenDraftInput(input: DrafterInput): string | null {
   return hit ?? null;
 }
 
-export function drafterPrompt(input: DrafterInput): string {
-  return `${DRAFTER_PROMPT}${JSON.stringify(input)}\n`;
+/** The line after which the drafter's prompt is the conversation, as data. */
+export const DRAFT_INPUT_FENCE = 'DRAFT INPUT (JSON):\n';
+
+/**
+ * The drafter's prompt: its instructions, then `standing` (B4: the person's drafting notes and
+ * what the code checks, `draft-rules.ts`'s `standingBlock`), then the input as data. Standing
+ * text goes ABOVE the fence, apart from the conversation. With none the prompt is exactly what
+ * it was before B4.
+ */
+export function drafterPrompt(input: DrafterInput, standing = ''): string {
+  if (standing === '') return `${DRAFTER_PROMPT}${JSON.stringify(input)}\n`;
+  return `${DRAFTER_PROMPT.slice(0, -DRAFT_INPUT_FENCE.length)}${standing}${DRAFT_INPUT_FENCE}${JSON.stringify(input)}\n`;
 }
 
 const DrafterOut = z.strictObject({

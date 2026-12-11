@@ -149,59 +149,64 @@ export const LINKEDIN_MANIFEST_0_4_0: PackManifest = PackManifest.parse({
 });
 
 /**
- * The manifest the pack REGISTERS today: still 0.3.0.
+ * The manifest the pack REGISTERS: 0.4.0, since cutover piece B6 (12/10).
  *
- * Why 0.4.0 is defined, pinned and tested here but not yet the registered one: the ledger shows
- * a card's ruling only for a manifest on its accepted list, and its own tests read this file's
- * `LINKEDIN_MANIFEST_HASH` and require that list to carry it. The list is the ledger's (another
- * piece of P5 adds 0.4.0's hash to it). Registering 0.4.0 before the list carries it would turn
- * every shown card into a blind one. Until the switch no outcome of any kind is accepted
- * (`kindOutcomeSpec` of 0.3.0 is empty).
+ * Why it waited. The ledger shows a card's ruling only for a manifest on its accepted list.
+ * Registering 0.4.0 before that list carried it would have turned every shown card into a
+ * blind one. So 0.4.0 was defined, pinned and tested here first, and registered only in the
+ * change that listed it.
  *
- * THE SWITCH. One change, made together with the ledger's list; every place it touches
- * (reworded 12/4: this file is public, and it used to name files of the ledger, which is not):
- *   1. The ledger's accepted list of manifests: the hash pinned below for this version is
- *      added to it. (The value as re-pinned on 12/3 after review: `no-reply` by `list` and
- *      `thread`. An entry copied from before that date is stale.) The two earlier versions
- *      stay listed: items read under them keep them. The verifier's own list
- *      (`verify/src/manifest-list.ts`) already carries all three; a test of this package
- *      (`test/verifier-list.test.ts`) keeps it in step with the manifests defined here.
- *   2. This file: point the registered manifest (the constant right below) at
+ * THE SWITCH, as it was made (B6). One change, together with the ledger's list and the
+ * verifier's list. Every place it touched (this file is public, so it names no file of the
+ * ledger, which is not):
+ *   1. The ledger's accepted list of manifests carries the hash pinned below for this version
+ *      (the value as re-pinned on 12/3 after review: `no-reply` by `list` and `thread`; an
+ *      entry copied from before that date is stale). The two earlier versions stay listed:
+ *      items read under them keep them. The verifier's own list (`verify/src/manifest-list.ts`)
+ *      took the same hash in the same change, in the verifier release that was not yet
+ *      published (0.18.0), so there is one verifier release. Before B6 it carried 0.2.0 and
+ *      0.3.0 only, never 0.4.0: the verifier's list must never run ahead of the ledger's. A
+ *      test of this package (`test/verifier-list.test.ts`) keeps it in step with the
+ *      manifests defined here.
+ *   2. This file: the registered manifest (the constant right below) is
  *      `LINKEDIN_MANIFEST_0_4_0`.
  *   3. This file: the pinned hash of the registered manifest (the constant named
- *      `LINKEDIN_MANIFEST_HASH`, no suffix) takes this version's value, and
- *      `LINKEDIN_MANIFEST_HASH_0_3_0` becomes its own literal (the value the plain constant
- *      holds today). Keep the earlier manifest and its hash exported.
- *   4. The ledger's own tests read THIS FILE AS TEXT: they take the first quoted hash assigned
- *      to the plain hash constant AND the FIRST `version:` literal in this file, and want the
- *      ledger's list to carry that pair. The first `version:` literal is the earlier
- *      version's (in `LINKEDIN_MANIFEST_0_3_0`, which must stay defined first), so after step
- *      3 those tests pair the earlier version with the new hash and fail: whoever makes the
- *      switch changes them in the same change (they are not in this package).
+ *      `LINKEDIN_MANIFEST_HASH`, no suffix) holds this version's value, and
+ *      `LINKEDIN_MANIFEST_HASH_0_3_0` is its own literal. The earlier manifests and their
+ *      hashes stay exported.
+ *   4. The ledger's own tests read THIS FILE AS TEXT. They took the first quoted hash assigned
+ *      to the plain hash constant AND the FIRST `version:` literal in this file. The first
+ *      `version:` literal is the earlier version's (in `LINKEDIN_MANIFEST_0_3_0`, which must
+ *      stay defined first), so after step 3 they would have paired the earlier version with the
+ *      new hash. They now take the version from the name of the constant the registered
+ *      manifest points at (the line right below), and changed in the same change (they are not
+ *      in this package).
  *   5. `test/outcomes.test.ts`, the test named THE SWITCH, and `test/linkedin.test.ts` (the
  *      tests that say which version is registered and pin the registered hash).
  *   6. `README.md` of this package, the Manifest row.
- *   7. The edge needs no change for the switch itself: it registers `linkedinPack.manifest`.
+ *   7. The edge needed no change for the switch itself: it registers `linkedinPack.manifest`.
+ * Nothing is observed until the switches are on: the ledger's door, the edge's outcome step,
+ * and for invites the edge's connections read. All are off by default.
  * Do not write a quoted version or hash literal in a comment above this point: tests that
  * read this file as text would read it.
  */
-export const LINKEDIN_MANIFEST: PackManifest = LINKEDIN_MANIFEST_0_3_0;
+export const LINKEDIN_MANIFEST: PackManifest = LINKEDIN_MANIFEST_0_4_0;
 
 /**
  * The manifests' hashes, pinned (D9: the plane will accept only manifests on a list shipped
  * with its release, built at S1). A test recomputes each, so any change to a manifest must
  * change its line, and the plane's list with it. `LINKEDIN_MANIFEST_HASH` is the hash of the
  * manifest the pack registers (`LINKEDIN_MANIFEST`). 0.2.0's hash stays on the plane's list:
- * items read under it keep it; so will 0.3.0's once 0.4.0 is registered.
+ * items read under it keep it, and 0.3.0's stays for the same reason now that 0.4.0 is registered.
  *
  * 0.4.0's hash was re-pinned on 12/3 after the review of the edge's outcome step (M1): `dm`
  * `no-reply` now lists the bases `list` and `thread`. 0.4.0 was never registered or listed
- * under its earlier hash, so nothing read under it exists. THE SWITCH (above) takes this value.
+ * under its earlier hash, so nothing read under it exists. THE SWITCH (above) took this value.
  */
 export const LINKEDIN_MANIFEST_HASH_0_2_0 = '4ae41fb2d4a7b248c498be998af3d9e70f20339a926e2993d6d27caa14815bcf';
-export const LINKEDIN_MANIFEST_HASH = '01fafad02bd1d710812639b10bcdb9b1f30f407a24ff9ea90c418cdf0ae14de0';
-export const LINKEDIN_MANIFEST_HASH_0_3_0: string = LINKEDIN_MANIFEST_HASH;
-export const LINKEDIN_MANIFEST_HASH_0_4_0 = '383e3aa2aaa7c16d131fb6b61b9afb3b58c2d3e6e5368fd4e7317631060b8761';
+export const LINKEDIN_MANIFEST_HASH = '383e3aa2aaa7c16d131fb6b61b9afb3b58c2d3e6e5368fd4e7317631060b8761';
+export const LINKEDIN_MANIFEST_HASH_0_3_0 = '01fafad02bd1d710812639b10bcdb9b1f30f407a24ff9ea90c418cdf0ae14de0';
+export const LINKEDIN_MANIFEST_HASH_0_4_0: string = LINKEDIN_MANIFEST_HASH;
 
 export const LINKEDIN_KINDS = ['invite', 'comment', 'dm', 'follower'] as const;
 export type LinkedInKind = (typeof LINKEDIN_KINDS)[number];

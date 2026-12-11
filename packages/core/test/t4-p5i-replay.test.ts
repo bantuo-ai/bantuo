@@ -49,7 +49,7 @@ const NOW = at(40);
 
 describe('replay.run: a reserved name gets its payload; no name is added', () => {
   it('the vocabulary version stays 2, a log with a replay.run is still a version-1 log, and the payload lints clean (no free string)', () => {
-    expect(VOCABULARY_VERSION).toBe(4);
+    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
     expect(vocabularyVersionOf(['replay.run', 'item.observed'])).toBe(1);
     expect(EVENTS['replay.run']).toMatchObject({ group: 'replays', actors: ['seat'], content: 'none' });
     expect(lintPayloadSchema(EVENTS['replay.run'].payload)).toEqual([]);

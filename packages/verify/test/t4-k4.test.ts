@@ -38,9 +38,9 @@ function boundary() {
 
 describe('the number on the first line (0.13.0 with this piece; 0.14.0 since the last part of piece 5 of the edge as witness)', () => {
   it('the version is on the first line of every report: one that verified, one that could not be read', () => {
-    expect(VERIFIER_VERSION).toBe('0.17.0');
-    expect(formatReport(verifyText(JSON.stringify(exportFile()))).split('\n')[0]).toBe(`bantuo-verify 0.17.0  person ${PERSON}`);
-    expect(formatReport(verifyText('{')).split('\n')[0]).toBe('bantuo-verify 0.17.0');
+    expect(VERIFIER_VERSION).toBe('0.18.0');
+    expect(formatReport(verifyText(JSON.stringify(exportFile()))).split('\n')[0]).toBe(`bantuo-verify 0.18.0  person ${PERSON}`);
+    expect(formatReport(verifyText('{')).split('\n')[0]).toBe('bantuo-verify 0.18.0');
   });
 });
 

@@ -27,7 +27,12 @@ import { openedThread } from './thread-pane-2026-12s.ts';
 //
 // Per item: a row that is not a conversation row (no date where its shape puts it, more text
 // nodes than a row has, a name or preview shaped like row structure) is skipped (`item_shape`).
-// Rows that are not DMs (sponsored, InMail, drafts, no message yet) are counted in `skipped`.
+// Rows that are not DMs (sponsored, no message yet) are counted in `skipped`. B1b (12/10): a
+// row's kind never comes from its preview text; InMail and `Draft: ` rows are ordinary rows.
+// B1 (12/10): a sponsored row on the real list carries a `Sponsored` badge as its preview
+// node's one child (four text nodes), and the page text shows `Sponsored <preview>` on one
+// line. Before, that row failed the shape check (`item_shape`) on every sweep. Now the badge
+// makes it `sponsored` (counted, never an item); its body is located like any row's.
 // Read rows where the person had the last word are `self_last`; read rows whose last speaker
 // cannot be told are `speaker_unknown`. `last-speaker` stays labelled as INFERRED (F14).
 //
@@ -35,7 +40,7 @@ import { openedThread } from './thread-pane-2026-12s.ts';
 // a line that is not one node), or no `Messaging` heading with a list after it.
 //
 // T4 P5 (12/3): the list also yields OUTCOME ROWS (`outcomeRows`, never items), for a 1:1
-// conversation with a person only (not sponsored, InMail, a draft or a group):
+// conversation with a person only (not sponsored or a group):
 //   - `replied`, basis `list`: the row's preview STARTS with the page's own-word marker (`You: `
 //     or `You sent`). The preview is the page text's lines that show the row's preview node. The masked
 //     capture of 12/3 shows the marker is the start of the preview node's name, not a node of
@@ -62,6 +67,12 @@ export const MESSAGING_2026_12S_MARKERS = {
   unreadCount: /^\d{1,3}\+?$/,
   /** The structure's unread marker inside a row. */
   structureUnread: 'Unread messages',
+  /**
+   * B1 (12/10): a sponsored row's badge. In the structure it is the preview node's ONE child, a
+   * text node named exactly this, with nothing under it; the page text shows it on the preview's
+   * line, before the preview and a space. Seen on the real list of 12/10 (structure only).
+   */
+  sponsoredBadge: 'Sponsored',
   /** A row's own thread link: the WHOLE href (F9). */
   threadLink: /^(?:https:\/\/www\.linkedin\.com)?\/messaging\/thread\/([A-Za-z0-9_=-]{1,128})\/?$/,
   /** Where the list ends in the page text (besides the opened conversation's header and the footer). */
@@ -77,9 +88,10 @@ export const MESSAGING_2026_12S_MARKERS = {
   selfLast: /^(?:You:\s|You sent\b)/,
   /** Any other start with "you": cannot be told. */
   selfOther: /^you\b/i,
-  sponsored: /^Sponsored\b|LinkedIn Offer/i,
-  inmail: /^InMail\b/i,
-  draft: /^Draft:\s/,
+  // B1b (founder decision 12/10): no rule reads a row's kind from its PREVIEW text. The text
+  // rules for sponsored (`^Sponsored`, `LinkedIn Offer`), InMail (`^InMail`) and drafts
+  // (`^Draft: `) are gone: a sender writes the preview, so each let a sender hide a message
+  // before the screen. Only the structure's badge (`sponsoredBadge`) marks an ad.
   group: / and \d+ others?$/i,
 } as const;
 
@@ -87,12 +99,16 @@ const M = MESSAGING_2026_12S_MARKERS;
 
 /** Who wrote a row's last message, INFERRED from its preview's opening words (F14): never a page fact. */
 export type LastSpeaker = 'self' | 'other' | 'unknown';
-export type RowKind = 'dm' | 'sponsored' | 'inmail' | 'draft' | 'group';
+export type RowKind = 'dm' | 'sponsored' | 'group';
 
-export function rowKind(name: string, preview: string): RowKind {
-  if (M.inmail.test(preview)) return 'inmail';
-  if (M.sponsored.test(preview)) return 'sponsored';
-  if (M.draft.test(preview)) return 'draft';
+/**
+ * A row's kind: `sponsored` only from the structure's badge (B1), `group` from the name's
+ * ` and N others` form, else `dm`. Never from the preview (B1b, 12/10): InMail rows, rows whose
+ * preview starts `Draft: ` and rows whose text merely says "Sponsored" or "LinkedIn Offer" are
+ * ordinary rows, read by the same rules as any other, and every item goes through the screen.
+ */
+export function rowKind(name: string, sponsored: boolean): RowKind {
+  if (sponsored) return 'sponsored';
   if (M.group.test(name)) return 'group';
   return 'dm';
 }
@@ -103,7 +119,7 @@ export function lastSpeaker(name: string, preview: string): LastSpeaker {
   if (!p) return 'unknown';
   if (M.selfLast.test(p)) return 'self';
   if (M.selfOther.test(p)) return 'unknown';
-  if (rowKind(name, p) === 'group') return 'unknown';
+  if (rowKind(name, false) === 'group') return 'unknown';
   return 'other';
 }
 
@@ -113,8 +129,36 @@ export interface Conversation {
   readonly preview: string;
   readonly unread: boolean;
   readonly threadId?: string;
+  /** B1: the row carries the structure's sponsored badge (`sponsoredBadge`). Never an item. */
+  readonly sponsored?: true;
   readonly start: number;
   readonly end: number;
+}
+
+/**
+ * B1: the sponsored badge of a row whose third text node is `preview`: that node's one child,
+ * a text node named exactly `Sponsored` with no children. Anything else (a second child, a
+ * badge with children, a badge under the name or beside the preview) is no badge, and the row
+ * keeps its old shape check. Only the structure decides: a person's text is inside one node's
+ * name, so it can never add this child to a preview node.
+ */
+function sponsoredBadge(preview: TreeNode | undefined): TreeNode | undefined {
+  if (!preview || preview.children.length !== 1) return undefined;
+  const b = preview.children[0]!;
+  return isText(b) && b.name === M.sponsoredBadge && b.children.length === 0 ? b : undefined;
+}
+
+const BADGE_LEAD = new RegExp(`^${M.sponsoredBadge}\\s+`);
+/** Where the preview starts on a badged line: after the badge word and its spaces. */
+const afterBadge = (line: string): number => BADGE_LEAD.exec(line)![0].length;
+
+/** A badged row's preview line: the badge word, a space, then the preview as its node shows it (`showsNode`). One line only. */
+function badgedPreview(preview: string): Matcher {
+  return (ls, at) => {
+    const l = ls[at]?.text ?? '';
+    const lead = BADGE_LEAD.exec(l);
+    return lead && showsNode(l.slice(lead[0].length), preview) ? at : -1;
+  };
 }
 
 /** The list container in the structure: the first `list` after the `Messaging` heading. */
@@ -192,7 +236,9 @@ export function parseConversations(text: string, links: string | undefined): Con
     const walk = (x: TreeNode) => { for (const c of x.children) { if (isText(c)) all.push(c); walk(c); } };
     walk(row);
     const unread = all.some((n) => n.name === M.structureUnread);
-    const texts = all.filter((n) => n.name !== M.structureUnread).map((n) => n.name!);
+    // B1 (12/10): a sponsored row's badge is a node of LinkedIn's own, the preview node's one child. Never read from the text.
+    const badge = sponsoredBadge(all.filter((n) => n.name !== M.structureUnread)[2]);
+    const texts = all.filter((n) => n.name !== M.structureUnread && n !== badge).map((n) => n.name!);
     const ids = ownIds(ownLinks(row), M.threadLink);
     const [name, date, preview] = texts;
     // E4: the row is in the list whatever becomes of it below. Its name is its first text when it has a row's shape; else any of its texts may be.
@@ -202,14 +248,18 @@ export function parseConversations(text: string, links: string | undefined): Con
     if (!shaped) { skip('item_shape'); continue; }
     if (preview === undefined) { noMessage++; cursor.pass(); continue; }
     if (texts.length > 3 || M.date.test(preview) || M.unreadCount.test(preview)) { skip('item_shape'); continue; }
-    const parts: Matcher[] = [exact(name), exact(date), nodeText(preview)];
+    const previewText = badge ? badgedPreview(preview) : nodeText(preview);
+    const parts: Matcher[] = [exact(name), exact(date), previewText];
     if (unread) parts.push((l, at) => (M.unreadCount.test(l[at]?.text ?? '') ? at : -1));
     const at = cursor.find(seq(...parts));
     if (typeof at === 'string') { skips.add(at); continue; }
-    const pEnd = nodeText(preview)(ls, at.start + 2);
+    const pEnd = previewText(ls, at.start + 2);
+    // A badged row's preview is its line after the badge word and the space after it (the line starts with both: `badgedPreview`).
+    const pStart = ls[at.start + 2]!.start + (badge ? afterBadge(ls[at.start + 2]!.text) : 0);
     out.push({
-      name, date, preview: text.slice(ls[at.start + 2]!.start, ls[pEnd]!.end), unread, start: ls[at.start]!.start, end: ls[at.end]!.end,
+      name, date, preview: text.slice(pStart, ls[pEnd]!.end), unread, start: ls[at.start]!.start, end: ls[at.end]!.end,
       ...(ids[0] !== undefined ? { threadId: ids[0] } : {}),
+      ...(badge ? { sponsored: true } : {}),
     });
   }
   return { conversations: out, rowNames, itemSkips: skips, noMessage };
@@ -217,14 +267,14 @@ export function parseConversations(text: string, links: string | undefined): Con
 
 /**
  * The messaging list, structure-first. A DM item comes from an unread row (whoever wrote last)
- * and from a read row whose preview shows the other person wrote last. Never from a sponsored,
- * InMail or draft row or a row with no message yet (counted in `skipped`). The body is the
+ * and from a read row whose preview shows the other person wrote last. Never from a sponsored
+ * row (the structure's badge) or a row with no message yet (counted in `skipped`). The body is the
  * row's lines (name, date, preview, count), an exact slice of the page text; `changeBasis` is
  * name and preview. No page is offered for a row whose own link names its thread (second look
  * of 12/4, E5: the parser for that page guessed; no row of the live list has such a link). T4
  * P2: for a row with no such link, the
  * conversation's thread-search page is offered when the other person spoke last, the row is a
- * 1:1 conversation with a person (not sponsored, InMail, a draft or a group), its name is
+ * 1:1 conversation with a person (not sponsored or a group), its name is
  * searchable (`searchableName`, checked where the page is built: `threadSearchPage` throws for
  * any other name and the row is then offered nothing) and no other row of the STRUCTURE's list
  * shows that name (E4: `rowNames` counts every row, also a skipped one and one with no message
@@ -245,8 +295,8 @@ export function parseMessagingList(text: string, links: string | undefined, navi
   // E4: a name stands for one conversation only when ONE row of the structure's list shows it, parsed or not.
   const nameUnique = (name: string) => rowNames.get(name) === 1;
   for (const c of convs) {
-    const kind = rowKind(c.name, c.preview);
-    if (kind === 'sponsored' || kind === 'inmail' || kind === 'draft') { skipped.set(kind, (skipped.get(kind) ?? 0) + 1); continue; }
+    const kind = rowKind(c.name, c.sponsored === true);
+    if (kind === 'sponsored') { skipped.set(kind, (skipped.get(kind) ?? 0) + 1); continue; }
     const speaker = lastSpeaker(c.name, c.preview);
     const outcome = listOutcome(c, kind, speaker, nameUnique(c.name), refOf(c));
     if (outcome) {

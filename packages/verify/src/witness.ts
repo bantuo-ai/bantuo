@@ -1,6 +1,6 @@
 import {
   actionOf, canScore, drawU, EDGE_NEVER_SENT, EDGE_RECORD_BEHIND, epochTaint, epochWeekStart, foldAll, isConfirming, isDrawn, itemIdOf2, kindNoReplyDays, kindOutcomeSpec, manifestDecisionTypes, noReplyDueOf, outcomeRefusal, parseDecisionType, receiptsChainBreak, rulingId as rulingIdOf, silentResult,
-  witnessHoldDigest, witnessItemDigest, witnessOutcomeDigest, witnessReplayDigest, witnessRulingDigest,
+  witnessHoldDigest, witnessItemDigest, witnessOutcomeDigest, witnessReplayDigest, witnessRulingDigest, witnessSkipsDigest,
   type ChainedEvent, type FoldState, type GapScore, type PackManifest, type ReceiptsAck, type ReceiptsEntry, type ReceiptsFile, type ReceiptsRow, type WitnessMiss, type WitnessPricing,
 } from '@bantuo/core';
 import type { CheckResult } from './checks.ts';
@@ -333,7 +333,7 @@ export interface WitnessSent {
   waiting: number;
   /** Not rightly refused, and the ledger DID answer this edge more than 24 hours after it was first sent (`SENT_NOT_TAKEN`). */
   notTaken: number;
-  notTakenByKind: Record<EntryKind, number>;
+  notTakenByKind: KindCounts;
   /** Things whose every request was sent after this log ends (a stale export, `RECEIPT_AFTER_HEAD`): in none of the three, and not in `unrecorded`. */
   afterLogEnd: number;
   /**
@@ -361,6 +361,8 @@ export interface WitnessSent {
     cannotTell: number;
     /** Replay reports not taken: no rate changes; a floor run may be missing. */
     replays: number;
+    /** 0.18.0, present only above 0: skips reports (the queue skip line) not taken. No count changes. */
+    skips?: number;
     /** Rulings that rest on something no given file vouches for: a match on a check of one is not a match (`unvouchedMatches`). */
     unvouchedRulings: number;
     /** Piece 5d, each present only above 0. ITEMS not taken when first sent and recorded in a later week, whose ruling the first week's seed draws: one miss each (`DRAW_DODGED`). */
@@ -483,9 +485,9 @@ export interface WitnessRestore {
   keptUntil?: string;
   metAt?: string;
   /** Lost things by kind; those of them the log holds again (sent again after the marker); and those it does not. */
-  lost: Record<EntryKind, number>;
+  lost: KindCounts;
   back: number;
-  notBack: Record<EntryKind, number>;
+  notBack: KindCounts;
   priced: {
     /** Lost rulings (back or not) and lost items not back, counted as ONE MISS in the rate each: the seed of the week it was first sent in draws it, or that seed cannot be had. */
     misses: number;
@@ -511,6 +513,8 @@ export interface WitnessRestore {
     holds: number;
     /** Replay reports lost and not back: a run of the noise floor may be missing. */
     replays: number;
+    /** 0.18.0, present only above 0: skips reports lost and not back. No count changes. */
+    skips?: number;
   };
 }
 
@@ -548,8 +552,18 @@ export interface WitnessFileReport {
   retired?: true;
 }
 
-export const ENTRY_KINDS = ['item', 'ruling', 'outcome', 'hold', 'replay'] as const;
+export const ENTRY_KINDS = ['item', 'ruling', 'outcome', 'hold', 'replay', 'skips'] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
+/** How a report line names a kind: its own word, and `skips report` for the queue skip line's (0.18.0). */
+const kindWord = (k: EntryKind): string => (k === 'skips' ? 'skips report' : k);
+/**
+ * A count per kind of thing sent. `skips` (0.18.0) is there only above 0, so a report on a log or file without the queue
+ * skip line is, key for key, what 0.17.0 wrote.
+ */
+export type KindCounts = Record<Exclude<EntryKind, 'skips'>, number> & { skips?: number };
+const kindZero = (): KindCounts => ({ item: 0, ruling: 0, outcome: 0, hold: 0, replay: 0 });
+const kindOf = (n: KindCounts, k: EntryKind): number => n[k] ?? 0;
+const kindAdd = (n: KindCounts, k: EntryKind): void => { n[k] = kindOf(n, k) + 1; };
 
 export interface WitnessCounts {
   /** Rows of the file that are requests, and those whose receipt (answered, or found by the request's own id) is in the log. */
@@ -567,7 +581,7 @@ export interface WitnessCounts {
    * request with no receipt in the log. Each thing once, however many requests carried it; a thing a later request got
    * recorded is not here, nor is one whose every request was sent after the log ends. Step 7i sorts them (`WitnessSent`).
    */
-  unrecorded: Record<EntryKind, number>;
+  unrecorded: KindCounts;
   /**
    * "Already held" answers (`known`, `duplicate`, `stale`) that rest on an event NO given file sent (another install's whose
    * file was not given, or one from before the record); and holds raised by a seat no file knows. Judged after every file
@@ -609,6 +623,8 @@ interface LogView {
   outcomes: Map<string, SeatEvent[]>;
   holds: Map<string, SeatEvent[]>;
   replays: Map<string, SeatEvent[]>;
+  /** 0.18.0: the queue skip line's reports, by run id. */
+  skips: Map<string, SeatEvent[]>;
   duplicates: Map<string, SeatEvent[]>;
   nonceItems: number;
   firstWitnessSeq: number | null;
@@ -622,7 +638,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 export function readLog(events: readonly ChainedEvent[]): LogView {
   const v: LogView = {
     receipts: new Map(), byPost: new Map(), ofSeat: new Map(), restores: [], voids: new Map(), seatEvents: [], observed: new Map(), rulings: new Map(), outcomes: new Map(), holds: new Map(),
-    replays: new Map(), duplicates: new Map(), nonceItems: 0, firstWitnessSeq: null, firstReceiptIdx: null,
+    replays: new Map(), skips: new Map(), duplicates: new Map(), nonceItems: 0, firstWitnessSeq: null, firstReceiptIdx: null,
   };
   events.forEach((ev, idx) => {
     const p = ev.payload;
@@ -653,6 +669,7 @@ export function readLog(events: readonly ChainedEvent[]): LogView {
     else if (ev.type === 'outcome.observed' && rid !== null) push(v.outcomes, rid, se);
     else if (ev.type === 'hold.raised' && itemId !== null) push(v.holds, itemId, se);
     else if (ev.type === 'replay.run' && str(p['runId']) !== null) push(v.replays, p['runId'] as string, se);
+    else if (ev.type === 'skips.reported' && str(p['runId']) !== null) push(v.skips, p['runId'] as string, se);
   });
   return v;
 }
@@ -877,6 +894,7 @@ function thingKey(e: ReceiptsEntry): string {
   if (e.type === 'ruling') return `ruling\n${e.rulingId ?? `${e.itemId}\n${e.contentHash}\n${e.tupleHash}`}`;
   if (e.type === 'outcome') return `outcome\n${e.rulingId}\n${e.outcome}\n${e.basis}`;
   if (e.type === 'hold') return `hold\n${e.itemId}\n${e.reason}`;
+  if (e.type === 'skips') return `skips\n${e.runId}`;
   return `replay\n${e.runId}`;
 }
 
@@ -1104,7 +1122,7 @@ function stepFlags(c: Ctx): void {
 }
 
 const safe = (f: () => string): string | null => { try { return f(); } catch { return null; } };
-const WORD: Record<string, string> = { 'item.observed': 'item', 'item.duplicate': 'duplicate', 'ruling.recorded': 'ruling', 'outcome.observed': 'outcome', 'hold.raised': 'hold', 'replay.run': 'replay' };
+const WORD: Record<string, string> = { 'item.observed': 'item', 'item.duplicate': 'duplicate', 'ruling.recorded': 'ruling', 'outcome.observed': 'outcome', 'hold.raised': 'hold', 'replay.run': 'replay', 'skips.reported': 'skips' };
 /** A seat's event says in its payload which seat wrote it (`seatId`; a hold: `raisedBy`). It is the event's own actor, or the event is not that seat's sending. */
 const saysItsOwnSeat = (ev: SeatEvent): boolean => { const s = ev.payload['seatId'] ?? ev.payload['raisedBy']; return s === undefined || s === ev.seatId; };
 
@@ -1209,6 +1227,7 @@ function matchWrite(c: Ctx, v: RowView, w: LogReceipt): void {
     if (e.type === 'hold') {
       return free('hold.raised').find((ev) => saysItsOwnSeat(ev) && ev.payload['itemId'] === e.itemId && safe(() => witnessHoldDigest({ itemId: String(ev.payload['itemId']), reason: String(ev.payload['reason']) })) === e.digest) ?? null;
     }
+    if (e.type === 'skips') return free('skips.reported').find((ev) => saysItsOwnSeat(ev) && ev.payload['runId'] === e.runId && safe(() => witnessSkipsDigest(ev.payload as never)) === e.digest) ?? null;
     return free('replay.run').find((ev) => saysItsOwnSeat(ev) && ev.payload['runId'] === e.runId && safe(() => witnessReplayDigest(ev.payload as never)) === e.digest) ?? null;
   }
 
@@ -1227,6 +1246,7 @@ function matchWrite(c: Ctx, v: RowView, w: LogReceipt): void {
       return of.find((x) => x.payload['outcome'] === e.outcome && x.payload['basis'] === e.basis) ?? of[0] ?? null;
     }
     if (e.type === 'hold') return free('hold.raised').find((x) => x.payload['itemId'] === e.itemId) ?? null;
+    if (e.type === 'skips') return free('skips.reported').find((x) => x.payload['runId'] === e.runId) ?? null;
     return free('replay.run').find((x) => x.payload['runId'] === e.runId) ?? null;
   }
 
@@ -1284,6 +1304,7 @@ function matchWrite(c: Ctx, v: RowView, w: LogReceipt): void {
         : ids.flatMap((id) => before(c.log.rulings.get(id)))[0];
     } else if (e.type === 'outcome') by = before(c.log.outcomes.get(e.rulingId)).find((x) => x.payload['outcome'] === e.outcome && x.payload['basis'] === e.basis);
     else if (e.type === 'hold') by = before(c.log.holds.get(e.itemId))[0];
+    else if (e.type === 'skips') by = before(c.log.skips.get(e.runId))[0];
     else by = before(c.log.replays.get(e.runId))[0];
     if (by === undefined) { fail(c, 'SENT_NOT_IN_LOG', { ...at, seq: w.seq, why: `${a.ack}-${e.type}` }); return; }
     c.counts.entriesKnown++;
@@ -1406,7 +1427,7 @@ const before = (list: readonly SeatEvent[] | undefined, idx: number) => (list ??
  * clear), a refusal of a whole request, and anything about an item or a replay report.
  */
 function refusalAt(c: Shared, o: PricingInput, e: ReceiptsEntry, sentAt: string, at: number, rulingMs: number | null = null): string | null {
-  if (e.type === 'item' || e.type === 'replay') return null;
+  if (e.type === 'item' || e.type === 'replay' || e.type === 'skips') return null;
   const item = before(c.log.observed.get(e.itemId), at).at(-1);
   // Not "right" for an item a restore lost and the log does not hold again (piece 5c): the ledger had told the edge it
   // held the item. Refusing what rests on it would otherwise cost nothing, since the refusal follows from the ledger's own loss.
@@ -1644,7 +1665,7 @@ function lostDrawAt(cs: readonly Ctx[], c: Shared, state: FoldState, weeks: read
 function stepRestore(cs: readonly Ctx[], c: Shared, o: PricingInput): void {
   const { log } = c;
   if (log.restores.length === 0) return;
-  const zero = (): Record<EntryKind, number> => ({ item: 0, ruling: 0, outcome: 0, hold: 0, replay: 0 });
+  const zero = kindZero;
   const r: WitnessRestore = c.restore = {
     markers: log.restores.length, receiptsLost: 0, lost: zero(), back: 0, notBack: zero(),
     notYetMet: 0,
@@ -1701,8 +1722,8 @@ function stepRestore(cs: readonly Ctx[], c: Shared, o: PricingInput): void {
     // The log holds it from before the marker (a later request only said "already held"): the restore did not lose it.
     if (at !== undefined && at < marker) continue;
     c.lost.set(key, { thing, first, marker, sentMs: Date.parse(first.v.row.sentAt), back: at !== undefined });
-    r.lost[thing.kind]++;
-    if (at !== undefined) r.back++; else r.notBack[thing.kind]++;
+    kindAdd(r.lost, thing.kind);
+    if (at !== undefined) r.back++; else kindAdd(r.notBack, thing.kind);
   }
 
   const idOfItem = (k: Carry): string | null => {
@@ -1717,6 +1738,7 @@ function stepRestore(cs: readonly Ctx[], c: Shared, o: PricingInput): void {
   const all = [...c.lost.values()];
   const notBack = (kind: EntryKind) => all.filter((l) => l.thing.kind === kind && !l.back);
   pr.replays = notBack('replay').length;
+  if (notBack('skips').length > 0) pr.skips = notBack('skips').length;
   const { state } = o;
   if (state === undefined) { pr.cannotTell += all.filter((l) => l.thing.kind === 'ruling').length + notBack('item').length + notBack('outcome').length + notBack('hold').length; return; }
   const weeks = weeksOf(c.events, c.countAt < 0 ? Infinity : c.countAt);
@@ -2024,14 +2046,14 @@ function stepUnrecorded(c: Shared, o: PricingInput): void {
     // Held where a receipt binds it: not here. Held ONLY in the tail (piece 5e): read as not held yet, and counted (`inTail`).
     if (c.held.has(key)) { if (boundAt(c, key) !== undefined) continue; r.onlyInTail = (r.onlyInTail ?? 0) + 1; }
     if (thing.carries.every((k) => k.c.afterHead.has(k.v))) { r.afterLogEnd++; continue; }
-    c.counts.unrecorded[thing.kind]++;
+    kindAdd(c.counts.unrecorded, thing.kind);
     if (thing.carries.some((k) => rightlyRefused(c, o, k))) { r.rightlyRefused++; continue; }
     const firstMs = Math.min(...thing.carries.map((k) => Date.parse(k.v.row.sentAt)));
     // "This edge": a file that carried the thing. Its record holds a receipt, in the log, of a request sent more than a day later.
     const answeredLater = thing.carries.some((k) => k.c.rows.some((v) => v.writes.length > 0 && Date.parse(v.row.sentAt) > firstMs + SENT_NOT_TAKEN_AFTER_MS));
     if (!answeredLater) { r.waiting++; continue; }
     r.notTaken++;
-    r.notTakenByKind[thing.kind]++;
+    kindAdd(r.notTakenByKind, thing.kind);
     notTaken.push({ thing, firstMs, led: Math.min(...thing.carries.map(ledMs)) });
   }
   if (r.waiting > 0) note(c, 'SENT_WAITING', r.waiting);
@@ -2126,7 +2148,8 @@ function priceNotTaken(c: Shared, o: PricingInput, notTaken: ReadonlyArray<{ thi
   const pr = c.sentReport.priced;
   const of = (k: EntryKind) => notTaken.filter((x) => x.thing.kind === k);
   pr.replays += of('replay').length;
-  if (state === undefined) { pr.cannotTell += notTaken.length - of('replay').length; return; }
+  if (of('skips').length > 0) pr.skips = (pr.skips ?? 0) + of('skips').length;
+  if (state === undefined) { pr.cannotTell += notTaken.length - of('replay').length - of('skips').length; return; }
   const weeks = weeksOf(c.events, c.countAt < 0 ? Infinity : c.countAt);
   const onItem = rulingsOn(c);
   const charge = (word: Redrawn, miss: WitnessMiss): boolean => { if (word === 'drawn') { c.extraMisses.push(miss); pr.misses++; } else if (word === 'not-yet') pr.notYet++; else pr.notDrawn++; return word === 'drawn'; };
@@ -3082,7 +3105,7 @@ export function witnessHoldings(receipts: number, restores: number, nonceItems: 
 /** What was looked at, as short lines. `several`: more than one file was given, or `--all-installs` was (the words then speak of files). */
 function lookedLines(n: WitnessCounts, several = false, restingInOwnRange = 0, sent?: WitnessSent, more: readonly string[] = [], cutFile = false): string[] {
   const u = n.unrecorded;
-  const unrecorded = ENTRY_KINDS.reduce((s, k) => s + u[k], 0);
+  const unrecorded = ENTRY_KINDS.reduce((s, k) => s + kindOf(u, k), 0);
   const resting = n.restOnUnwitnessed > 0 || n.holdsByUnwitnessedSeats > 0;
   const pr = sent?.priced;
   const states = sent === undefined || unrecorded === 0 ? '' : ` Of them: ${sent.rightlyRefused} rightly refused (this verifier worked the ledger's refusal out again from the log and got the same: not a finding), ${sent.waiting} waiting (SENT_WAITING), ${sent.notTaken} not taken by a ledger that went on answering (SENT_NOT_TAKEN).`;
@@ -3094,7 +3117,7 @@ function lookedLines(n: WitnessCounts, several = false, restingInOwnRange = 0, s
     `What was not taken costs the ledger this, in the counts below: ${pr.misses + pr.drawDodged} counted as missed in the rate (${plural(pr.misses, 'ruling or item', 'rulings or items')} the week's seed draws, or sent in a week the ledger then abandoned${pr.drawDodged > 0 ? `; and ${plural(pr.drawDodged, 'ruling')} not taken when first sent and recorded a week later, that the first week's seed draws` : ''}); `
     + `${plural(pr.withheldDifferences, 'silent check')} counted as missed because the outcome your edge sent differs from the ruling; ${plural(pr.outcomesAgree, 'outcome')} that agree${pr.outcomesAgree === 1 ? 's' : ''} (no credit); `
     + `${plural(pr.holds, 'hold')} (a match on a check of that item is not counted as a match). `
-    + `No charge: ${pr.notDrawn} the seed does not draw or that could not have been drawn, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.notYet} whose week has not closed or is in no rate, ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} (a run of the noise floor may be missing)` : ''}.`,
+    + `No charge: ${pr.notDrawn} the seed does not draw or that could not have been drawn, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.notYet} whose week has not closed or is in no rate, ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} (a run of the noise floor may be missing)` : ''}${(pr.skips ?? 0) > 0 ? `, ${plural(pr.skips ?? 0, 'skips report')} (no count changes)` : ''}.`,
   ];
   const unvouched = pr === undefined || pr.unvouchedRulings === 0 ? [] : [
     `Rulings that rest on something no receipts file given here vouches for (written by a seat no file knows or before a file's record began, on an item such a seat sent first, or under a hold that was not vouched for): ${pr.unvouchedRulings}. A match on a silent check of one is not counted as a match in the counts below; it stays in the lower bound as a miss.`,
@@ -3102,7 +3125,7 @@ function lookedLines(n: WitnessCounts, several = false, restingInOwnRange = 0, s
   return [
     `Requests in the receipts file${several ? 's' : ''}: ${n.rows}. With a receipt in this log: ${n.rowsInLog}${n.landedUnanswered > 0 ? ` (${n.landedUnanswered} of them your edge saw no answer to: they had landed)` : ''}. Receipts of the file${several ? 's' : ''} not in this log: ${n.receiptsMissing}.`,
     `Things your edge sent that stand in the log as sent: ${n.entriesMatched}. That the ledger said it already held, and the log bears out: ${n.entriesKnown}.`,
-    `Things your edge sent that this log does not hold (refused, not named, or never answered): ${unrecorded}${unrecorded > 0 ? ` (${ENTRY_KINDS.filter((k) => u[k] > 0).map((k) => plural(u[k], k)).join(', ')})` : ''}.${states}${tailOnly}${late}`,
+    `Things your edge sent that this log does not hold (refused, not named, or never answered): ${unrecorded}${unrecorded > 0 ? ` (${ENTRY_KINDS.filter((k) => kindOf(u, k) > 0).map((k) => plural(kindOf(u, k), kindWord(k))).join(', ')})` : ''}.${states}${tailOnly}${late}`,
     ...priced, ...unvouched, ...more,
     several
       ? `Events written by a seat, from the first receipt to the newest of a file that names the seat: ${n.seatEventsCovered}, each one sent by your edge.`
@@ -3173,8 +3196,8 @@ function dodgedMeaning(sent: WitnessSent, t: WitnessTimes): string {
 
 /** The restore's own line (`LOG_RESTORED`): what happened, what is back, the person's own answers, and what they can do. Counts, and times this verifier wrote again. */
 function restoreMeaning(r: WitnessRestore): string {
-  const sum = (n: Record<EntryKind, number>) => ENTRY_KINDS.reduce((s, k) => s + n[k], 0);
-  const kinds = (n: Record<EntryKind, number>) => ENTRY_KINDS.filter((k) => n[k] > 0).map((k) => plural(n[k], k)).join(', ');
+  const sum = (n: KindCounts) => ENTRY_KINDS.reduce((s, k) => s + kindOf(n, k), 0);
+  const kinds = (n: KindCounts) => ENTRY_KINDS.filter((k) => kindOf(n, k) > 0).map((k) => plural(kindOf(n, k), kindWord(k))).join(', ');
   const lost = sum(r.lost);
   const notBack = sum(r.notBack);
   const head = 'this log says it was put back from a backup.';
@@ -3199,7 +3222,7 @@ function restoreMeaning(r: WitnessRestore): string {
 /** What the restore costs, as one line among what was looked at. Only when something was lost. */
 function restoreCostLines(r: WitnessRestore): string[] {
   const pr = r.priced;
-  if (ENTRY_KINDS.every((k) => r.lost[k] === 0)) return [];
+  if (ENTRY_KINDS.every((k) => kindOf(r.lost, k) === 0)) return [];
   const drawn = pr.misses - pr.seedGone;
   return [
     `What the restore costs the ledger, in the counts below: ${pr.misses} counted as missed in the rate (${plural(drawn, 'lost ruling or item', 'lost rulings or items')} that the seed of the week it was first sent in draws`
@@ -3208,7 +3231,7 @@ function restoreCostLines(r: WitnessRestore): string[] {
     + `${plural(pr.holds, 'hold')} not back (a match on a check of that item is not counted as a match). `
     + `Counted once: ${plural(pr.countedOnce, 'lost ruling')} recorded again (the week it was FIRST sent in decides; what the log itself would charge for the second recording is left out). `
     + `No charge: ${pr.notDrawn} the seed does not draw or that could never have been drawn, ${pr.notYet} whose week has not closed (its seed is not in the log yet), ${pr.noRate} in a week that was in no rate before the backup (or in a log that has never opened a week), `
-    + `${pr.hasCheck} recorded again with a silent check of its own, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} not back (a run of the noise floor may be missing)` : ''}.`,
+    + `${pr.hasCheck} recorded again with a silent check of its own, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} not back (a run of the noise floor may be missing)` : ''}${(pr.skips ?? 0) > 0 ? `, ${plural(pr.skips ?? 0, 'skips report')} not back (no count changes)` : ''}.`,
   ];
 }
 
@@ -3508,11 +3531,11 @@ export function runWitness(x: { readonly personId: string; readonly events: read
     times: { offsetMinutes: 0, outside: 0, largestStepMinutes: 0, outsideAlone: 0, outsideRulings: 0, datedLate: 0, datedOnTime: 0, turnRequests: 0, earlyRequests: 0, turn: { misses: 0, unvouched: 0, notYet: 0, noCharge: 0 }, tooFast: 0, tooFastChecks: 0, lateOutcomes: { differ: 0, agree: 0, cannotTell: 0 } },
     gapReport: { rows: 0, sites: 0, events: 0, receipts: 0 },
     sentReport: {
-      rightlyRefused: 0, waiting: 0, notTaken: 0, notTakenByKind: { item: 0, ruling: 0, outcome: 0, hold: 0, replay: 0 }, afterLogEnd: 0,
+      rightlyRefused: 0, waiting: 0, notTaken: 0, notTakenByKind: kindZero(), afterLogEnd: 0,
       priced: { misses: 0, drawDodged: 0, withheldDifferences: 0, outcomesAgree: 0, outcomesNoCheck: 0, holds: 0, notDrawn: 0, notYet: 0, cannotTell: 0, replays: 0, unvouchedRulings: 0 },
     },
     counts: {
-      rows: 0, rowsInLog: 0, landedUnanswered: 0, receiptsMissing: 0, entriesMatched: 0, entriesKnown: 0, unrecorded: { item: 0, ruling: 0, outcome: 0, hold: 0, replay: 0 },
+      rows: 0, rowsInLog: 0, landedUnanswered: 0, receiptsMissing: 0, entriesMatched: 0, entriesKnown: 0, unrecorded: kindZero(),
       restOnUnwitnessed: 0, holdsByUnwitnessedSeats: 0,
       seatEventsBeforeWitness: 0, seatEventsOtherSeats: 0, seatEventsBeforeRecord: 0, seatEventsCovered: 0, seatEventsInGap: 0, seatEventsAfterNewest: 0,
     },

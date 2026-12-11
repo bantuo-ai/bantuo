@@ -4,16 +4,16 @@ import { join } from 'node:path';
 import { CAPS, checkContextNote, checkDraft, checkDraftMarks, unsourcedClaims, type DraftMark, type Ruling } from '@bantuo/core';
 import { linkedin, linkedinPack, type ChannelPack, type PageRead } from '@bantuo/packs';
 import { summary as cliSummary } from '../src/cli.ts';
-import { configNotes, DRAFT_DM_NEEDS_THREADS, parseConfig } from '../src/config.ts';
+import { configNotes, DEFAULT_BANNED_WORDS, DRAFT_DM_NEEDS_THREADS, parseConfig } from '../src/config.ts';
 import {
-  claimTokens, corpusOf, cutAtSentence, draftFromAnswer, DRAFTER_PROMPT, DRAFTER_PROMPT_HASH, factCheck, findToken, loadSkipList, MARK_MERGE_GAP, MARK_SOURCE_BUDGET, mergedSource, MIN_SOURCE_CHARS,
+  claimTokens, corpusOf, cutAtSentence, draftFromAnswer, DRAFT_INPUT_FENCE, DRAFTER_PROMPT, DRAFTER_PROMPT_HASH, factCheck, findToken, loadSkipList, MARK_MERGE_GAP, MARK_SOURCE_BUDGET, mergedSource, MIN_SOURCE_CHARS,
   newestOf, noteFrom, onSkipList, parseDrafterAnswer, profileSlugOf, rulingWantsDraft, screenDraftInput, SKIP_FILE_MAX_BYTES, skipNameKey, threadDraftInput, threadFitsWhole, type DrafterInput, type FactCorpus,
 } from '../src/draft.ts';
 import { storeKey } from '../src/secrets.ts';
 import { readSettled } from '../src/settled-log.ts';
 import { DRAFT_WAIT_SWEEPS, Store, type StoredThread } from '../src/store.ts';
 import { draftPartsAllowed, type SweepReport } from '../src/sweep.ts';
-import { rig, type Rig, type Scenario } from './harness.ts';
+import { NO_RULES, rig, type Rig, type Scenario } from './harness.ts';
 
 // T4 P3b: the edge drafter, end to end with the fake claude, and its code checks as units.
 // Every page is synthetic; every name, time, date, address and number is made up. Each guard
@@ -59,9 +59,10 @@ const CAM = pane('Cam Fictional', 3, [
   { from: 'other', day: 'TODAY', time: '1:11 AM', text: 'CAM-NEW Could we move the walkthrough to next week?' },
 ]);
 
-const on = (maxThreads: number, draft: object = {}, more: object = {}) => ({ reads: { maxPages: 3, maxThreads }, draft: { enabled: true, ...draft }, ...more });
+const on = (maxThreads: number, draft: object = {}, more: object = {}) => ({ reads: { maxPages: 3, maxThreads }, draft: { enabled: true, rules: NO_RULES, ...draft }, ...more });
 const drafters = (rig: Rig) => rig.log().filter((e) => e.kind === 'drafter');
-const inputOf = (prompt: string) => JSON.parse(prompt.slice(DRAFTER_PROMPT.length)) as DrafterInput;
+// The input is what follows the fence (B4: standing text, when any, stands above it).
+const inputOf = (prompt: string) => JSON.parse(prompt.slice(prompt.indexOf(DRAFT_INPUT_FENCE) + DRAFT_INPUT_FENCE.length)) as DrafterInput;
 const threadReaders = (rig: Rig) => rig.log().filter((e) => e.kind === 'reader' && e.prompt!.includes('searchTerm='));
 const urlOf = (prompt: string) => /exactly this url: (\S+)/.exec(prompt)![1]!;
 type PostedRuling = Ruling & { draft?: string; draftMarks?: DraftMark[]; contextNote?: { stands: string; wants: string } };
@@ -151,7 +152,7 @@ describe('which items get a draft (P3.2, P3.4)', () => {
     expect(input.typicalReplyChars).toBe(ADA.messages[1]!.text.length);
     expect(input.fields['summary']).toMatch(/^A dm of \d+ characters\.$/);
     expect(cliSummary(rep)).toContain('drafts: made 1 (posted with their ruling 1), notes 1, marks 0 (no source 0), rulings held back for a thread 0');
-    expect(cliSummary(rep)).toContain('drafts skipped: held 0, input screened 0, list 0, budget 0, no thread 0, given up 0, screened 0, over cap 0, over marks 0, failed 0');
+    expect(cliSummary(rep)).toContain('drafts skipped: held 0, do not engage 0, input screened 0, list 0, budget 0, no thread 0, given up 0, screened 0, over cap 0, over marks 0, failed 0');
     expect(cliSummary(rep)).toContain('summarizer 1, drafter 1)');
     expect(rep.drafterPromptHash).toBe(DRAFTER_PROMPT_HASH);
   });
@@ -162,7 +163,7 @@ describe('which items get a draft (P3.2, P3.4)', () => {
     const rep = await r.run();
     expect(rep.rulings).toBeGreaterThan(3);
     expect(drafters(r)).toEqual([]);
-    expect(rep.draftsSkipped).toEqual({ held: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0 });
+    expect(rep.draftsSkipped).toEqual({ held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0 });
     for (const x of rulingsPosted(r)) { expect(x.draft).toBeUndefined(); expect(x.contextNote).toBeUndefined(); expect(x.draftMarks).toBeUndefined(); }
     await r.close();
     // A ruler whose answer is not valid: the ruling is `null` (its would-be action is still `reply`), and nothing is drafted.
@@ -420,7 +421,7 @@ describe('the skip list (founder decision 12/3)', () => {
       for (const secret of [...UNMATCHED, BEN.slug, BEN.slug.toUpperCase(), 'cam   FICTIONAL']) expect(o).not.toContain(secret);
       expect(o).not.toContain('skip.json');
     }
-    expect(cliSummary(rep)).toContain('drafts skipped: held 0, input screened 0, list 2,');
+    expect(cliSummary(rep)).toContain('drafts skipped: held 0, do not engage 0, input screened 0, list 2,');
   });
 
   for (const [what, content] of [['missing', null], ['not JSON', 'SKIPFILE-RAW-MARKER {"names": ['], ['of another shape', JSON.stringify({ names: ['SKIPFILE-RAW-MARKER'], people: [] })], ['holding an entry that is no profile id', JSON.stringify({ profiles: ['https://profiles.example/in/SKIPFILE-RAW-MARKER/'] })]] as const) {
@@ -1000,7 +1001,7 @@ describe('the config (P3b item 7)', () => {
   const base = { planeUrl: 'http://127.0.0.1:1', pacing: { command: ['a'], threadCommand: ['b'] }, checkpointStopFile: '/x/stop', checkpointReportCommand: ['c'], budget: { maxModelCalls: 5 } };
   it('drafting is off by default; its defaults; `~` in the skip file\'s path is expanded', () => {
     const c = parseConfig(base);
-    expect(c.draft).toEqual({ enabled: false, maxPerSweep: 6, recentChars: 6000 });
+    expect(c.draft).toEqual({ enabled: false, maxPerSweep: 6, recentChars: 6000, rules: { offers: true, commitments: true, dates: true, bannedWords: [...DEFAULT_BANNED_WORDS] } });
     expect(c.models.drafter).toBe('claude-sonnet-5-5');
     expect(configNotes(c)).toEqual([]);
     const d = parseConfig({ ...base, draft: { enabled: true, skipFile: '~/private/skip.json' } });

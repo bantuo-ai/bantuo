@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   COPY_GUARD_ROUTE, EDGE_RECORD_BEHIND, HEX256, itemIdOf2, rulingId as makeRulingId, toWholeSecond, tupleHash, UUID, WITNESS_HELLO_ROUTE, WITNESS_ROUTES,
-  witnessHoldDigest, witnessItemEntry, witnessOutcomeDigest, witnessReplayDigest, witnessRulingDigest, witnessRulingFacts,
+  witnessHoldDigest, witnessItemEntry, witnessOutcomeDigest, witnessReplayDigest, witnessRulingDigest, witnessRulingFacts, witnessSkipsDigest, SKIPS_ROUTE, type SkipsReport,
   type Hex256, type Hold, type ItemDigest, type ItemId, type Outcome, type ReceiptsAck, type ReceiptsEntry, type ReceiptsRow, type ReplayReport, type Ruling, type WitnessRoute,
 } from '@bantuo/core';
 import { planTakesKeyed, replyCode, WITNESS_POST_REUSED, type PlaneClient, type Reply, type WitnessPort, type WitnessSend } from './api.ts';
@@ -325,6 +325,11 @@ export class WitnessSession implements WitnessPort {
       const { tuple, ...r } = b['replay'] as ReplayReport;
       return [{ type: 'replay' as const, digest: witnessReplayDigest({ ...r, tupleHash: tupleHash(tuple) }), runId: r.runId }];
     }
+    if (path === SKIPS_ROUTE) {
+      // Cutover piece B1: the queue skip line's report. Its digest is over what `skips.reported` holds (the seat aside).
+      const r = b['skips'] as SkipsReport;
+      return [{ type: 'skips' as const, digest: witnessSkipsDigest(r), runId: r.runId }];
+    }
     return [];
   }
 
@@ -402,6 +407,10 @@ export class WitnessSession implements WitnessPort {
     if (row.route === '/v1/replays') {
       const r = typeof body['replay'] === 'object' && body['replay'] !== null ? body['replay'] as Record<string, unknown> : undefined;
       return row.entries.map((e) => (e.type !== 'replay' || r?.['runId'] !== e.runId ? { ack: 'none' as const } : std(r, 'recorded', ['replayed'])));
+    }
+    if (row.route === SKIPS_ROUTE) {
+      const r = typeof body['skips'] === 'object' && body['skips'] !== null ? body['skips'] as Record<string, unknown> : undefined;
+      return row.entries.map((e) => (e.type !== 'skips' || r?.['runId'] !== e.runId ? { ack: 'none' as const } : std(r, 'recorded', ['replayed'])));
     }
     return [];
   }

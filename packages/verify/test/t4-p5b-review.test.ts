@@ -378,9 +378,10 @@ describe('vocabulary versions 1 and 2', () => {
     expect(r.problem).toBe('not a readable export: it states vocabulary version 1 and holds an event of version 2');
     // 12/5: version 3 (the two names that say when adaptation is on) IS read; a log that needs only version 2 may state it.
     expect(verify(export3(s.events(), { vocabularyVersion: 3 })).checks.length).toBeGreaterThan(0);
-    // 12/5: version 4 (`receipt.issued`, `log.restored`) is read too; the one after it is not.
+    // 12/5: version 4 (`receipt.issued`, `log.restored`) is read too; 12/10 (0.18.0): version 5 (`skips.reported`) as well; the one after it is not.
     expect(verify(export3(s.events(), { vocabularyVersion: 4 })).checks.length).toBeGreaterThan(0);
-    expect(verify(export3(s.events(), { vocabularyVersion: 5 }))).toMatchObject({ ok: false, checks: [] });
+    expect(verify(export3(s.events(), { vocabularyVersion: 5 })).checks.length).toBeGreaterThan(0);
+    expect(verify(export3(s.events(), { vocabularyVersion: 6 }))).toMatchObject({ ok: false, checks: [] });
     // Read at its own version, no check fails. (An abandonment makes check 3 PARTIAL since the second round of 12/4, A1.)
     expect(verify(export3(s.events()))).toMatchObject({ ok: false, partial: true });
     expect(verify(export3(s.events())).checks.filter((c) => c.status === 'fail')).toEqual([]);

@@ -69,6 +69,27 @@ export function planeUrlAllowed(url: string): boolean {
   return u.protocol === 'http:' && LOOPBACK_HOSTS.includes(u.hostname.toLowerCase());
 }
 
+/**
+ * The banned vocabulary a draft may not hold (B4, cutover 2027-01-04), as the config takes it
+ * when `draft.rules.bannedWords` is not set. Seeded on 2026-12-10 from the banned list of the
+ * voice profile the founder's earlier drafting tools used, and their house list (transform,
+ * paradigm, unlock value, game-changer).
+ * Each entry is a plain word or phrase, never a pattern: matched whole, case aside, with a
+ * hyphen and a space taken as the same and every kind of apostrophe as `'`.
+ */
+export const DEFAULT_BANNED_WORDS: readonly string[] = [
+  '10x', 'revolutionary', 'transformative', 'AI-powered', 'next-generation', 'best-in-class', 'synergies', 'synergy',
+  'robust', 'innovative', "I trust you're doing well", 'circling back', 'touching base',
+  'transform', 'paradigm', 'unlock value', 'game-changer',
+];
+
+/** A banned word or phrase as the config takes it: one line of plain text (no control or invisible character), at most 80 characters. */
+const bannedWord = z.string().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u, { message: 'a banned word is one line of plain text' })
+  .refine((w) => w.trim() !== '', { message: 'a banned word is not only white space' });
+
+/** The drafting rules' defaults (B4): every check on, the seeded banned vocabulary. */
+const draftRulesDefault = () => ({ offers: true, commitments: true, dates: true, bannedWords: [...DEFAULT_BANNED_WORDS] });
+
 export const EdgeConfig = z.strictObject({
   /** The plane's base URL: https, or http on a loopback host (e.g. http://127.0.0.1:8787 for a local plane). */
   planeUrl: z.url().refine(planeUrlAllowed, { message: 'planeUrl must be https, or http on 127.0.0.1, [::1] or localhost' }),
@@ -182,7 +203,38 @@ export const EdgeConfig = z.strictObject({
     maxPerSweep: z.int().min(0).max(100).default(6),
     /** The most characters of recent messages (or of a comment's body) the drafter is given. */
     recentChars: z.int().min(500).max(24_000).default(6_000),
-  }).default({ enabled: false, maxPerSweep: 6, recentChars: 6_000 }),
+    /**
+     * B4 (cutover): a local plain-text file of drafting notes that the person writes and owns,
+     * outside the repo (e.g. `~/.bantuo/drafting-notes.txt`; the edge README has a starter
+     * template). The drafter is given it as standing instructions, above and apart from the
+     * conversation, which stays data. Never posted, never logged, never in a run record: it
+     * reaches the ledger only through the drafts the drafter writes. Set and missing,
+     * unreadable, not a regular file, over `DRAFT_NOTES_MAX_BYTES`, not UTF-8, empty, or holding
+     * a control or invisible character or a line the prompt uses as a fence: no draft at all
+     * that sweep (fail closed), reported. Not set: the drafter runs on its own instructions.
+     */
+    notesFile: path.optional(),
+    /**
+     * B4 (cutover): the drafting rules, checked IN CODE on every draft after the drafter ran
+     * (`draft-rules.ts`). A draft that breaks one is DROPPED (no draft; the ruling and the note
+     * still go), and the sweep counts why. Each check is on by default.
+     *   - `offers`: an offer, a perk, a price or an amount, a discount, a free trial or pilot;
+     *   - `commitments`: "I'll send", "let's meet", "I can set you up"...;
+     *   - `dates`: a date or a time ("Tuesday", "next week", "3/14", "2 PM");
+     * each allowed only when the same words stand in one of the person's OWN earlier messages
+     * of that conversation (the sentence rests on that message, and holds no date, time or
+     * amount the message does not); a date or a time also when it only repeats one of the
+     * other person's latest message (founder 2026-12-10);
+     *   - `bannedWords`: words and phrases a draft may never hold, sourced or not. `[]` turns
+     *     this check off.
+     */
+    rules: z.strictObject({
+      offers: z.boolean().default(true),
+      commitments: z.boolean().default(true),
+      dates: z.boolean().default(true),
+      bannedWords: z.array(bannedWord).max(500).default(() => [...DEFAULT_BANNED_WORDS]),
+    }).default(draftRulesDefault),
+  }).default(() => ({ enabled: false, maxPerSweep: 6, recentChars: 6_000, rules: draftRulesDefault() })),
   /**
    * Observed outcomes (T4 P5). Off by default: no outcome step, no post, no extra page read,
    * nothing written to the outcome tables. On, the sweep watches each ruling the plane
@@ -252,6 +304,16 @@ export const EdgeConfig = z.strictObject({
      */
     copyGuard: z.boolean().default(false),
   }).default({ enabled: false, startWithUnkeyedOwed: false, copyGuard: false }),
+  /**
+   * The queue skip line (cutover piece B1, 12/10). Off by default: nothing is posted, and every request, file and line of
+   * output is what it was. On, AND only when the ledger's sweep plan says `capabilities.skipLine`, the edge posts at the end
+   * of EVERY sweep (zero skips included) what the sweep could not make an item of: the sections it read and, per section
+   * and code, how many page elements it skipped (`POST /v1/skips`; closed words and counts, never text, names, ids or page
+   * addresses). The queue page shows the newest. With witnessing on, it is journaled first and the copy guard asks before
+   * it, like every witnessed request. Publish verifier 0.18.0 or later first: older verifiers refuse a log that holds it
+   * ("result: FAILED", exit 1, no check run) and a receipts file that holds it (exit 2).
+   */
+  skipLine: z.strictObject({ enabled: z.boolean().default(false) }).default({ enabled: false }),
   /** Names or handles never to engage with: an item from one carries the `do-not-engage` trigger hit. */
   doNotEngage: z.array(z.string().min(1)).default([]),
   /** Local item history, in days; 90 at most (design, "Data lifecycle"). */
@@ -279,7 +341,11 @@ export function parseConfig(raw: unknown): EdgeConfig {
     dataDir: expand(c.dataDir),
     checkpointStopFile: expand(c.checkpointStopFile),
     claudeBin: expand(c.claudeBin),
-    draft: { ...c.draft, ...(c.draft.skipFile !== undefined ? { skipFile: expand(c.draft.skipFile) } : {}) },
+    draft: {
+      ...c.draft,
+      ...(c.draft.skipFile !== undefined ? { skipFile: expand(c.draft.skipFile) } : {}),
+      ...(c.draft.notesFile !== undefined ? { notesFile: expand(c.draft.notesFile) } : {}),
+    },
   };
 }
 

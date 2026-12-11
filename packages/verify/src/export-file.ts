@@ -68,7 +68,8 @@ const Header = {
   // Vocabulary 1, or 2 (12/3: version 1 and the one name `epoch.abandoned`). An export states the
   // lowest version that holds its events, so a log with no such event still says 1.
   // 3 (12/5: `adapt.started`, `adapt.stopped`) and 4 (12/5: `receipt.issued`, `log.restored`) likewise.
-  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3])]),
+  // 5 (12/10, 0.18.0: `skips.reported`, the queue skip line) likewise.
+  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4])]),
   chainVersion: z.literal(CHAIN_VERSION),
   personId: z.string().regex(UUID),
   genesis: hex,
@@ -282,6 +283,13 @@ export function parseExport(text: string): ParseResult {
     ? (json as { formatVersion?: unknown }).formatVersion : undefined;
   if (typeof fv === 'number' && Number.isInteger(fv) && fv > Math.max(...SUPPORTED_FORMAT_VERSIONS)) {
     return { ok: false, problem: `a newer export (format ${fv}): this verifier reads formats ${SUPPORTED_FORMAT_VERSIONS.join(', ')}. Update the verifier` };
+  }
+  // The same for a NEWER VOCABULARY (0.18.0): named as that, in one line, before the schema's own complaint. Before 0.18.0
+  // a version-5 file got "not a readable export ... vocabularyVersion: Invalid input": the same refusal (no check run, exit 1), in other words.
+  const vv = json !== null && typeof json === 'object' && !Array.isArray(json) && (json as { format?: unknown }).format === EXPORT_FORMAT
+    ? (json as { vocabularyVersion?: unknown }).vocabularyVersion : undefined;
+  if (typeof vv === 'number' && Number.isInteger(vv) && vv > Math.max(...VOCABULARY_VERSIONS)) {
+    return { ok: false, problem: `a newer export (event vocabulary ${vv}): this verifier reads vocabularies ${VOCABULARY_VERSIONS.join(', ')}. Update the verifier` };
   }
   const r = ExportFile.safeParse(json);
   if (!r.success) {

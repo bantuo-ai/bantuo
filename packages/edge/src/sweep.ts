@@ -1,14 +1,14 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, Ruling, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
+import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, Ruling, SKIPS_ROUTE, skipsReportOf, toWholeSecond, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
 import { keyedRef, type BrowserPin, type ChannelPack, type InvitationListRead, type LayoutDrift, type MarkedRead, type OutcomeRow, type PageRead, type PageSpec, type ParseResult, type RawItem, type ReaderToolRoles, type ThreadRefusalCode } from '@bantuo/packs';
-import { PlaneClient, planTakesKeyed, replyCode, type Reply } from './api.ts';
+import { PlaneClient, planTakesKeyed, planTakesSkipLine, replyCode, type Reply } from './api.ts';
 import { baselineStep, type BaselineReport } from './baseline.ts';
 import { acquireSweepLock, LOCK_LOST_MESSAGE, lockedMessage, type SweepLock } from './lock.ts';
 import { Capture, deleteExpiredCaptures, mkdirPrivate, type BackupExcluder } from './captures.ts';
-import { codeChecks } from './checks.ts';
+import { codeChecks, dneDeadEntries, DO_NOT_ENGAGE, onDoNotEngage, onDoNotEngageHold } from './checks.ts';
 import { pace, runCommand } from './commands.ts';
 import { configNotes, outcomeNotes, type EdgeConfig } from './config.ts';
 import { refKey } from './crypto.ts';
@@ -16,6 +16,7 @@ import {
   commentDraftInput, draftFromAnswer, drafterPrompt, DRAFTER_PROMPT_HASH, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, newestOf, onSkipList, parseDrafterAnswer,
   rulingWantsDraft, screenDraftInput, threadDraftInput, threadFitsWhole, type DrafterInput, type DrafterOut, type FactCorpus, type SkipList,
 } from './draft.ts';
+import { loadDraftNotes, NOTES_FIX, NOTES_REFUSAL_WORDS, RULE_KINDS, ruleKindsOf, standingBlock, unsourcedRuleHits, type NotesRefusal, type RuleKind } from './draft-rules.ts';
 import { checkedSpans, extractorPrompt, holdOf, parseExtract, type ExtractRecord } from './extract.ts';
 import { cutExcerpt, partyDigest } from './excerpt.ts';
 import { emptyOutcomeReport, outcomePlan, outcomeReadBackedOff, outcomeStep, patternFieldsAllowed, postOutcomes, replyOwedCap, watchAcknowledged, type ItemMeta, type OutcomeCtx, type OutcomePlan, type OutcomeReport } from './outcome.ts';
@@ -304,6 +305,14 @@ export interface SweepReport {
   settledBackupError?: string;
   /** `draft.skipFile` is set and could not be used: no draft was made this sweep (fail closed). Never the file's content. */
   draftSkipListUnreadable: boolean;
+  /**
+   * B4: the drafting notes (`draft.notesFile`) this sweep. Absent: not set (or drafting off). `loaded`: given to every
+   * drafter. Otherwise why the file was refused: then no draft was made this sweep (fail closed). Never the file's text,
+   * its length or its hash.
+   */
+  draftNotes?: 'loaded' | NotesRefusal;
+  /** B4: drafts dropped by the rules check (`draftsSkipped.rules`), by what they held. One draft may count under several kinds. Counts, never words. */
+  readonly draftRuleHits: Record<RuleKind, number>;
   /** T4 P5: `outcomes.enabled` was on for this sweep. With it off `outcomes` stays all zero and no outcome step runs. */
   outcomesOn: boolean;
   /** The outcome step's counts and codes (never a name, a text or a length). */
@@ -318,6 +327,12 @@ export interface SweepReport {
   readonly patternFacts: { invitesWithoutMutuals: number; withoutSender: number };
   /** T4 P5, piece I: what the baseline replay did this sweep. Present only with `baseline.enabled`. Counts and codes. */
   baseline?: BaselineReport;
+  /**
+   * Cutover piece B1, the queue skip line: the report this sweep posted (`POST /v1/skips`), present only when it was
+   * posted (`skipLine.enabled` and the plan's `capabilities.skipLine`). `skipped`: the elements it said were skipped;
+   * `status`: the ledger's word (`recorded`, `replayed`, `rejected`), or `failed` with the reply's code.
+   */
+  skipLine?: { skipped: number; sectionsUnread: number; notRead: number; status: string; code?: string };
   /** Notes on the config (e.g. drafting on with threads off). */
   readonly notices: string[];
   /** The drafter's prompt hash, when drafting was on. */
@@ -402,6 +417,8 @@ export interface SweepReport {
 /**
  * Why a ruling that asked for a reply got no draft (T4 P3b):
  *   - `held`: the item is held on this machine;
+ *   - `doNotEngage`: the party is on `doNotEngage` (B5), the list AS IT IS NOW, matched against the item's party line
+ *     and (a dm) its stored conversation's name and profile link;
  *   - `inputScreened`: the instruction screen hit what the drafter would have been given (its thread carries a
  *     screen hit, or the input itself did). Nothing is held by this: the ruling is posted, without a draft;
  *   - `list`: the party is on the skip list (also found so just before a kept draft's post), or the skip list could not be read (then every candidate);
@@ -411,12 +428,28 @@ export interface SweepReport {
  *   - `screened`: the instruction screen hit the draft or the note (both dropped);
  *   - `overCap`: the draft was over 2,000 characters (dropped, never cut);
  *   - `overMarks`: the draft had more than 40 marks that could not be merged (dropped: a mark is never left out);
- *   - `failed`: the drafter failed or answered unusably twice, agent steps had stopped, or nothing was left of the draft.
+ *   - `failed`: the drafter failed or answered unusably twice, agent steps had stopped, or nothing was left of the draft;
+ *   - `notes` (B4): `draft.notesFile` is set and could not be used (then every candidate, this sweep);
+ *   - `rules` (B4): the draft broke a drafting rule (an offer, a commitment, a date or a banned word its sentence does
+ *     not take from the person's own messages: `draft-rules.ts`). The draft is dropped; the ruling and its note go.
  */
-export type DraftSkip = 'held' | 'inputScreened' | 'list' | 'budget' | 'noThread' | 'givenUp' | 'screened' | 'overCap' | 'overMarks' | 'failed';
+export type DraftSkip = 'held' | 'doNotEngage' | 'inputScreened' | 'list' | 'budget' | 'noThread' | 'givenUp' | 'screened' | 'overCap' | 'overMarks' | 'failed' | 'notes' | 'rules';
 
 /** The draft parts of a ruling. */
 interface DraftParts { draft?: string; draftMarks?: DraftMark[]; contextNote?: ContextNote }
+
+/**
+ * B5: the span of a do-not-engage hold. A hold must quote a slice of the item's body; this one quotes the party's
+ * display name where the row shows it (the party line already carries the name), else the body's first character:
+ * none of the person's words leave the machine with the hold.
+ */
+export function dneHoldSpan(it: Pick<StoredItem, 'body' | 'party'>): { text: string; start: number; end: number } {
+  const name = it.party.name?.trim();
+  const at = name ? it.body.indexOf(name) : -1;
+  if (name && at >= 0) { const text = Array.from(name).slice(0, CAPS.span).join(''); return { text, start: at, end: at + text.length }; }
+  const text = Array.from(it.body)[0] ?? ' ';
+  return { text, start: 0, end: text.length };
+}
 
 /**
  * Whether a stored ruling's draft, marks and note may be posted (the last check before the
@@ -678,8 +711,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     sweepId, startedAt: t0.toISOString(), finishedAt: '', status: 'ok', mode: 'online', stops: [], refusals: [],
     pagesRead: [], pagesLoadedThenDropped: [], threadsOpened: [], threadsWaiting: 0, threadsRead: 0, threadMessagesAdded: 0, threadRefused: {}, threadsBackedOff: 0, threadPageFailures: 0, threadPossibleWall: 0, threadScreened: 0, threadSummaries: 0, threadSummariesSkipped: 0, threadSummaryInvalid: 0,
     draftsOn: cfg.draft.enabled, drafts: 0, draftsPosted: 0, contextNotes: 0, contextNotesCut: 0, draftMarks: 0, draftUnsourcedMarks: 0, draftsHeldBack: 0,
-    draftsSkipped: { held: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0 },
-    draftMarksOverBudget: 0, draftMarksMerged: 0, draftsStale: 0, draftsRefusedByPlane: {}, settledPurged: 0, draftSkipListUnreadable: false, outcomesOn: cfg.outcomes.enabled, outcomes: emptyOutcomeReport(), patternFacts: { invitesWithoutMutuals: 0, withoutSender: 0 }, notices: [],
+    draftsSkipped: { held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0 },
+    draftMarksOverBudget: 0, draftMarksMerged: 0, draftsStale: 0, draftsRefusedByPlane: {}, settledPurged: 0, draftSkipListUnreadable: false,
+    draftRuleHits: Object.fromEntries(RULE_KINDS.map((k) => [k, 0])) as Record<RuleKind, number>, outcomesOn: cfg.outcomes.enabled, outcomes: emptyOutcomeReport(), patternFacts: { invitesWithoutMutuals: 0, withoutSender: 0 }, notices: [],
     items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], itemSkipped: [], duplicateRef: [], capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0, holdsLocal: 0, holdsRequeued: 0,
     rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 }, budgetHit: false, claudeCodeVersions: [], newBuiltins: [], unknownVersions: [], allowedPlugins: [],
     purged: 0, rejections: [], holdSummary: '', mayMarkRead: [],
@@ -924,6 +958,8 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // ── 2. Read ───────────────────────────────────────────────────────────────────────
     const raws: RawItem[] = [];
     const queue: PageSpec[] = pack.startPages().slice(0, cfg.reads.maxPages);
+    // The queue skip line (12/10): the pages this sweep MEANT to read, so a planned section it never reached is said.
+    const plannedPages = queue.map((p) => p.id);
     let threads = 0;
     // F3: any reader failure other than a startup refusal stops LinkedIn reading for the sweep.
     const stopReading = (pageId: string, code: string, detail: string, isThread = false) => {
@@ -1082,7 +1118,33 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // The instruction screen (F5) is code and runs on every new body first: a hit is held
     // (`trigger`) whatever a model would say, and the item never reaches the extractor or
     // the ruler. It needs no model call, so it runs even when agent steps have stopped.
+    // B5 (founder decision 2026-12-10): a party on the list by a `hold:` entry is held in code here too, by the row's
+    // name or by a conversation stored before, so its thread is not opened and nothing of it reaches a model.
+    const deadEntries = dneDeadEntries(cfg.doNotEngage);
+    if (deadEntries > 0) report.notices.push(`doNotEngage: ${deadEntries} entr${deadEntries === 1 ? 'y' : 'ies'} can match nothing (a sub-page, an app or company link, or a member-id link): write the profile's own address, /in/<id>/`);
+    let dneHeld = 0;
+    /**
+     * Hold the item for the do-not-engage hold list, if its party is on it. Checked BEFORE the instruction screen (fix
+     * round 2): a listed person's hold always quotes their name only, never their words, even when the screen would
+     * also have fired. An item the screen already held (on its row, or on a message of its thread) and whose hold is
+     * not yet posted is held again the list's way: the screen's record, and its quote, are replaced.
+     */
+    const holdIfDneHold = (key: string): boolean => {
+      const it = store.get(key)!;
+      const th = store.getThread(key);
+      if (!onDoNotEngageHold({ party: it.party }, cfg.doNotEngage, { names: [th?.participant], profiles: [th?.participantHref] })) return false;
+      const ex = it.extract;
+      if (ex && !ex.ok && ex.screened?.pattern === DO_NOT_ENGAGE) return true;
+      const screenHeld = holdOf(it.body, ex) !== null;
+      store.addTriggerHit(key, DO_NOT_ENGAGE);
+      const rec: ExtractRecord = { ok: false, reason: 'held: the party is on the do-not-engage hold list', screened: { pattern: DO_NOT_ENGAGE, span: dneHoldSpan(it) } };
+      if (it.state === 'new') store.setExtract(key, rec); else store.holdByScreen(key, rec);
+      if (!screenHeld) report.screened++;
+      dneHeld++;
+      return true;
+    };
     for (const key of store.keysInState('new')) {
+      if (holdIfDneHold(key)) continue;
       const it = store.get(key)!;
       // D5f: as written and as it reads (zero-width characters out, full-width letters made plain).
       const hit = screenIncoming(it.body);
@@ -1244,6 +1306,22 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       // Backed off by this sweep's failures: counted with the ones skipped above.
       report.threadsBackedOff += failed.filter((key) => backedOff(key)).length;
     }
+
+    // B5: now that a dm's conversation may be known (read in this sweep or stored before), the list is matched again,
+    // by its participant's name and profile link: a `hold:` entry holds the item; any other entry adds the trigger hit,
+    // exactly as a match on the row's name does at step 4 (a settle turns null, the card names the hit). Code only.
+    // An item the screen held (row or thread) whose hold is still to be posted: the list's hold, with its name-only quote, wins.
+    for (const key of [...store.keysInState('extracted'), ...store.keysInState('posted')]) {
+      const it = store.get(key)!;
+      if (holdOf(it.body, it.extract) !== null) holdIfDneHold(key);
+    }
+    for (const key of store.keysInState('new')) {
+      if (holdIfDneHold(key)) continue;
+      const it = store.get(key)!;
+      const th = store.getThread(key);
+      if (onDoNotEngage({ party: it.party }, cfg.doNotEngage, { names: [th?.participant], profiles: [th?.participantHref] })) store.addTriggerHit(key, DO_NOT_ENGAGE);
+    }
+    if (dneHeld > 0) report.notices.push(`${dneHeld} item(s) held: the party is on the do-not-engage hold list`);
 
     for (const key of store.keysInState('new')) {
       if (agentsStopped || !budgetLeft()) break;
@@ -1471,6 +1549,14 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
      */
     const listed = (it: StoredItem, th: Pick<StoredThread, 'participant' | 'participantHref'> | null): boolean =>
       skipBroken || (skip !== null && onSkipList(skip, { names: [it.party.name, th?.participant], profiles: [it.party.profileUrl, th?.participantHref] }));
+    /**
+     * B5: whether the party is on `doNotEngage`, the list AS IT IS NOW (as the baseline reads it, L6), against the item's
+     * party line and (a dm) its stored conversation's name and profile link: a name added since the item was read, or a
+     * profile address the row itself never shows. Asked before a drafter runs and again before a kept draft is posted.
+     * A listed party's ruling is posted as usual, never with a draft.
+     */
+    const doNotEngage = (it: StoredItem, th: Pick<StoredThread, 'participant' | 'participantHref'> | null): boolean =>
+      onDoNotEngage({ party: it.party }, cfg.doNotEngage, { names: [th?.participant], profiles: [th?.participantHref] });
     if (cfg.draft.enabled) {
       report.drafterPromptHash = DRAFTER_PROMPT_HASH;
       report.notices.push(...configNotes(cfg));
@@ -1482,6 +1568,19 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
           report.stops.push('draft.skipFile is set, but the file is missing, unreadable or not of the shape { "profiles": [...], "names": [...] }: no draft is made this sweep');
         }
       }
+      // B4: the drafting notes, read once. Set and unusable: nobody is drafted for (fail closed). Their text is never
+      // reported, logged or posted: it goes only into each drafter's prompt, above the input fence.
+      let notes: string | null = null;
+      let notesBroken = false;
+      if (cfg.draft.notesFile !== undefined) {
+        const n = loadDraftNotes(cfg.draft.notesFile);
+        if (n.ok) { notes = n.text; report.draftNotes = 'loaded'; } else {
+          notesBroken = true;
+          report.draftNotes = n.why;
+          report.stops.push(`draft.notesFile is set, but the file is ${NOTES_REFUSAL_WORDS[n.why]}: no draft is made this sweep. ${NOTES_FIX}`);
+        }
+      }
+      const standing = standingBlock(notes, cfg.draft.rules);
       let runs = 0;
       for (const key of store.keysInState('ruled')) {
         const it = store.get(key)!;
@@ -1497,9 +1596,13 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (!rulingWantsDraft(it.kind, rec.ruling)) { decide({}); continue; }
         // P3.4: never for an item this machine holds. (A held item is not `ruled`; this is the second check.)
         if (it.state !== 'ruled' || holdOf(it.body, it.extract) !== null) { skipFor('held'); continue; }
+        // B5: never for a party on the do-not-engage list, and never held back waiting for one.
+        if (doNotEngage(it, it.kind === 'dm' ? store.getThread(key) : null)) { skipFor('doNotEngage'); continue; }
         // L2: the skip list comes before everything that could delay the ruling. A dm is matched by its stored
         // conversation too (the row has no profile link), whether or not that conversation is usable for a draft now.
         if (listed(it, it.kind === 'dm' ? store.getThread(key) : null)) { skipFor('list'); continue; }
+        // B4: notes set and unusable: no draft, and no ruling held back waiting for one.
+        if (notesBroken) { skipFor('notes'); continue; }
         const extract = it.extract?.ok ? it.extract.out : null;
         let prep: { input: DrafterInput; corpus: FactCorpus };
         let draftFor: { hash: string; time: string } | null = null;
@@ -1552,7 +1655,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         for (let attempt = 1; attempt <= 2 && !out; attempt++) {
           // The budget check before every drafter run, the first one too: with the budget spent no drafter starts.
           if (agentsStopped || !budgetLeft()) { cut = true; break; }
-          const r = await step('drafter', drafterStep(cfg.models.drafter), drafterPrompt(prep.input));
+          const r = await step('drafter', drafterStep(cfg.models.drafter), drafterPrompt(prep.input, standing));
           if (!r.ok) { if (agentsStopped) { cut = true; break; } continue; }
           out = parseDrafterAnswer(r.resultText);
           version = r.claudeCodeVersion;
@@ -1565,8 +1668,12 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         const res = (deps.draftFromAnswer ?? draftFromAnswer)(out, prep.corpus, Math.max(0, MARK_SOURCE_BUDGET - store.markSourceCharsSince(key, since)));
         if (res.dropped === 'screened') { skipFor('screened'); continue; }
         if (res.noteSentencesRemoved) report.contextNotesCut++;
+        // B4: the drafting rules, in code, on the draft as it will be posted. A hit its sentence does not take from the
+        // person's own messages drops the draft (never the ruling, never the note). Counted by kind; the words stay here.
+        const ruleHits = res.draft !== undefined ? unsourcedRuleHits(res.draft, prep.corpus, cfg.draft.rules) : [];
+        const keepDraft = res.draft !== undefined && ruleHits.length === 0;
         const parts: DraftParts = {
-          ...(res.draft !== undefined ? { draft: res.draft, draftMarks: res.draftMarks ?? [] } : {}),
+          ...(keepDraft ? { draft: res.draft!, draftMarks: res.draftMarks ?? [] } : {}),
           ...(res.contextNote ? { contextNote: res.contextNote } : {}),
         };
         // The wire's own schema is the last word: one ruling the plane refuses would refuse its whole post.
@@ -1574,7 +1681,11 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (res.dropped === 'overCap') report.draftsSkipped.overCap++;
         else if (res.dropped === 'overMarks') report.draftsSkipped.overMarks++;
         else if (res.dropped === 'empty') report.draftsSkipped.failed++;
-        else {
+        else if (!keepDraft) {
+          report.draftsSkipped.rules++;
+          const kinds = ruleKindsOf(ruleHits);
+          for (const k of RULE_KINDS) report.draftRuleHits[k] += kinds[k];
+        } else {
           report.drafts++;
           report.draftMarks += res.check?.marks.length ?? 0;
           report.draftUnsourcedMarks += res.check?.unsourced ?? 0;
@@ -1623,13 +1734,15 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     };
     /**
      * The checks on a KEPT draft just before its post (made in this sweep or an earlier one whose post failed):
-     *   L2  the skip list, again: a person listed since the draft was made gets none (and with an unreadable list, nobody);
+     *   B5  the do-not-engage list, again (as it is now): a party listed since the draft was made gets none;
+ *   L2  the skip list, again: a person listed since the draft was made gets none (and with an unreadable list, nobody);
      *   L1  a dm's draft answers the newest message its thread had when it was written. If the stored thread ends on
      *       another message now, the draft answers an older one: it is dropped and the ruling goes bare.
      */
     const beforePost = (it: StoredItem): StoredItem => {
       if (!cfg.draft.enabled || !hasDraftParts(it.ruling!.ruling)) return it;
       const th = it.kind === 'dm' ? store.getThread(it.key) : null;
+      if (doNotEngage(it, th)) { report.draftsSkipped.doNotEngage++; return strip(it, 'doNotEngage'); }
       if (listed(it, th)) { report.draftsSkipped.list++; return strip(it, 'list'); }
       if (it.kind === 'dm') {
         const forMsg = it.ruling!.draftFor;
@@ -1722,6 +1835,26 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         agentsStopped: () => agentsStopped,
         sweepShort: () => report.budgetHit || !posting,
       });
+    }
+
+    // ── Cutover piece B1. The queue skip line: last of all, on every sweep that got this far, zero skips included ──
+    // Only with `skipLine.enabled` AND a ledger that offers it. Codes and counts only (core's `skipsReportOf` maps every
+    // page id to a closed section, so a thread page's id, which holds an item ref, never leaves; and every code to a
+    // closed code). Through `plane.post`: the lock first, then (with witnessing) journaled first and asked of the copy
+    // guard, like every new request. Its answer changes nothing in this sweep.
+    if (cfg.skipLine.enabled && planTakesSkipLine(planBody)) {
+      // 12/10 (founder): also the rows read that made no item (who spoke last unknown; a shared ref), and every section
+      // dropped whole (no layout fitted its page, or its section did not fit). Page ids and codes go in; core maps them.
+      const dropped = [...report.parseAmbiguous.map((x) => x.page), ...report.layoutDrift.filter((d) => d.reason === 'no-layout-matched' || d.reason === 'parse-ambiguous').map((d) => d.page)];
+      const skips = skipsReportOf(randomUUID(), toWholeSecond(now().toISOString()), {
+        planned: plannedPages, read: report.pagesRead, itemSkipped: report.itemSkipped, undetermined: report.undetermined,
+        duplicateRef: report.duplicateRef, sectionsDropped: dropped,
+      });
+      const res = await plane.post(SKIPS_ROUTE, { skips }, { skips: 'codes and counts only: no text, no item' }, [404, 501]);
+      const said = res.ok && res.body && typeof res.body === 'object' ? (res.body as { skips?: { status?: unknown; code?: unknown } }).skips : undefined;
+      const status = typeof said?.status === 'string' && /^[a-z]{1,20}$/.test(said.status) ? said.status : 'failed';
+      const code = status === 'failed' ? (replyCode(res.body) || (res.status === null ? 'NO_ANSWER' : `HTTP_${res.status}`)) : replyCode(said);
+      report.skipLine = { skipped: skips.skips.filter((s) => s.code !== 'section_unread').reduce((t, s) => t + s.count, 0), sectionsUnread: skips.skips.filter((s) => s.code === 'section_unread').length, notRead: skips.notRead.length, status, ...(code ? { code } : {}) };
     }
 
     report.holdSummary = `${report.holds ? `holds today: ${report.holds} (${[...new Set(flagged.filter((f) => store.get(f.key)!.state === 'held').map((f) => f.kind))].join(', ')})` : 'holds today: 0'}${report.holdsLocal ? `; held on this machine only, the plane did not take the hold: ${report.holdsLocal}` : ''}${report.holdsRequeued ? `; hold refused because the plane did not know the item, posted again by the next sweep: ${report.holdsRequeued}` : ''}`;

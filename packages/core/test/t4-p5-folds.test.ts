@@ -49,9 +49,9 @@ const preP5 = (s: FoldState) => Object.fromEntries(PRE_P5_FOLD_NAMES.map((f) => 
 
 describe('GUARD: every event written before P5 validates, hashes and folds exactly as it did', () => {
   it('P5 gave payloads to four reserved names; the one name added after it (epoch.abandoned) is vocabulary version 2, and a log without it is still version 1', () => {
-    expect(VOCABULARY_VERSION).toBe(4);
-    expect(EVENT_TYPES).toHaveLength(58);
-    expect(EVENT_TYPES.filter((t) => t !== 'epoch.abandoned' && t !== 'adapt.started' && t !== 'adapt.stopped' && t !== 'receipt.issued' && t !== 'log.restored')).toHaveLength(53);
+    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
+    expect(EVENT_TYPES).toHaveLength(59);
+    expect(EVENT_TYPES.filter((t) => t !== 'epoch.abandoned' && t !== 'adapt.started' && t !== 'adapt.stopped' && t !== 'receipt.issued' && t !== 'log.restored' && t !== 'skips.reported')).toHaveLength(53);
     expect(vocabularyVersionOf([...t3Story(), ...p4Story()].map((r) => r.type))).toBe(1);
     for (const t of ['outcome.observed', 'check.drawn', 'epoch.opened', 'epoch.closed'] as const) expect(EVENTS[t].payload, t).not.toBeNull();
     expect(EVENTS['outcome.observed'].actors).toEqual(['seat']);

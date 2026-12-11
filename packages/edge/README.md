@@ -203,8 +203,11 @@ the marks' quoted sources of each ruling that carried them, and nothing else of 
 **Threads.** Opening a thread marks it read on LinkedIn, so `reads.maxThreads` is 0 by default
 and the sweep opens no thread: a DM item is its row on the messaging list. A row is an item
 when it is unread, or when it is read and its preview shows the other person wrote last (a
-preview starting `You: ` or `You sent` is your own last word, and is not). Sponsored and
-InMail rows are never items. A read row whose last speaker cannot be told from its preview
+preview starting `You: ` or `You sent` is your own last word, and is not). A sponsored row is
+never an item; it is known only by the `Sponsored` badge node LinkedIn puts in the row's
+structure, never by its text. InMail rows, and rows whose preview starts `Draft: ` or mentions
+"Sponsored" or "LinkedIn Offer", are ordinary rows (founder decision 12/10: a sender writes the
+preview, so a text rule let a sender hide a message from the screen). A read row whose last speaker cannot be told from its preview
 (`You reacted …`, a group conversation) is not an item either; the run record counts it as
 `speaker_unknown`. Each DM item carries the fields `unread` (`yes`/`no`) and `last-speaker`,
 which go to the plane as digest fields and to the ruler. Loading the list
@@ -606,26 +609,191 @@ How it works:
   not of that shape (a `profiles` entry must be an id, not an address), **no draft is made or
   posted at all that sweep**, and the summary says so. The file's contents are never posted,
   logged or written to the settled log or the run record.
+- **The do-not-engage list.** A party on `doNotEngage` (see "Configuration") never gets a
+  draft. Its ruling is posted as usual, without one, and the summary counts it
+  (`do not engage`). The list is checked as it is now: before a drafter runs (a listed
+  person's ruling is never held back for a thread) and again before a kept draft is posted.
+  A message matches by its row's display name or by its stored conversation's name and
+  profile link; a comment by its display name. A `hold:` entry holds the item instead
+  (see "Configuration").
 - **Budget.** A drafter run counts in `budget.maxModelCalls`. With the budget spent, or after
   `draft.maxPerSweep` drafter runs (default 6), the ruling is posted without a draft. A
   drafter answer that is not usable is asked for once more.
 - **The summary line** reads
   `drafts: made N (posted with their ruling N), notes N, marks N (no source N), rulings held back for a thread N`,
-  then `drafts skipped: held N, input screened N, list N, budget N, no thread N, given up N, screened N, over cap N, over marks N, failed N`,
+  then `drafts skipped: held N, input screened N, list N, budget N, no thread N, given up N, screened N, over cap N, over marks N, failed N, notes N, rules N`,
   and the model-call line gains `drafter N`. `input screened` is a draft not made because the
   instruction screen hit what the drafter would have been given; nothing is held by it.
   Further lines appear only when they have something to say: marks sent without their source
   because the quote budget was used up and merges of neighbouring marks; drafts not posted
   because their thread has a newer message; drafts refused by the plane, by code.
 
+### Your drafting notes and the drafting rules
+
+Two things hold a draft to how you write. Neither is a learned rule: you write the first, and
+the second is code.
+
+**Your drafting notes (`draft.notesFile`).** A plain-text file you write and keep on your own
+machine, outside any repository (for example `~/.bantuo/drafting-notes.txt`). Every drafter is
+given it as standing instructions, above the conversation and apart from it: the conversation
+is data, your notes are instructions, and nothing in a message changes them. The notes never
+loosen the drafter's own rules (it still invents no fact and uses no placeholder).
+
+- **It never leaves your machine** except through the drafts the drafter writes from it: it is
+  in no request to the ledger, no run record, no settled log and no summary, and not even its
+  hash is sent.
+- **It must be plain text:** a regular file of at most 16,384 bytes, UTF-8, with no control
+  character other than a line break or a tab and no invisible character (a zero-width or a
+  bidi control could hide words from you when you read your own file), and no line that reads
+  `END OF STANDING NOTES` or holds `DRAFT INPUT (JSON):` (the prompt's own fences). An empty
+  file is refused too, and so is a file other users of the machine can write to (group or
+  world write permission: another local user could rewrite your instructions; `chmod 600` it).
+- **If the option is set and the file is not usable, no draft is made at all that sweep**
+  (fail closed), and the summary says why in a few words, never the file's text:
+  `WARNING: the drafting notes (draft.notesFile) could not be used (over 16384 bytes): no draft was made this sweep. Correct the file, or remove draft.notesFile.`
+  Rulings are posted as usual, without a draft, and counted as `notes`.
+- With it set and usable, the summary says `drafting notes (draft.notesFile): given to every drafter`.
+  The drafter's prompt hash (in the settled log's local note) stays the hash of the drafter's
+  own instructions: neither your notes nor the rules block below are hashed into it.
+- Not set: the drafter runs on its own instructions and the drafting rules below.
+
+A starter template follows. Copy it to your own file and make it yours: the rules in it are
+the standing rules that drafts for one person had to follow before Bantuo drafted for him,
+written as general rules. Nothing in this repository reads or writes your copy.
+
+```text
+Who I am in these replies: one person writing to one person, in a conversation already under way.
+Not a vendor, not a newsletter, not an assistant writing on my behalf.
+
+Answer their last message first, and specifically: name the thing they said or asked. Then add
+one thing at most: an answer, a detail of my own work their message invites, a concession, or a
+next step. Ask a question only when there is a real one, and then only one.
+
+Length: match theirs. Usually two to five sentences, under about 700 characters. A one-line
+message gets one or two lines back, never a paragraph. A reply to a public comment: one to
+three sentences, under about 450 characters, and it does not start with their name.
+
+Opening: their first name and a comma. No "Hope you're well", no "Thanks for reaching out",
+no "Great point", no "Great to hear from you".
+
+Offer nothing. No free anything, no trial, no pilot, no early access, no discount, no perk, no
+price, no "happy to set you up". If they asked about pay or compensation: thank them, and say
+plainly it is not on the table.
+
+Commit to nothing. No dates, no times, no "I'll send it", no "let's meet", no "I'll follow up".
+If they ask to call, to test, for a date, or to collaborate: decline warmly and keep the
+conversation in writing. If they said yes to hearing more: point them to the list we keep
+people posted through, never "I'll send it when it's ready".
+
+No pitch unless they pulled for it (asked what I do, asked for the thing I mentioned, asked to
+talk). On a pull: one plain sentence on what it is, and a link only if they asked for one.
+
+If the conversation has never said what the product is and the reply mentions it, say what it
+is first, in two sentences, and that it is early and not finished. Never promise how well it
+works; say how it is holding up.
+
+If they ask whether they are talking to an AI: answer honestly. An AI drafts, I read every
+reply and send it myself.
+
+If they say their own setup already covers it: concede what it covers, then name the one thing
+it does not show, in my own words. If they say they would build it but do not have the time,
+that is the problem I work on: do not concede it.
+
+Never invent: availability, prices, customers, numbers, a shared connection, a prior
+conversation, or that I read something I did not.
+
+House style: American English. No emphasis characters. An em-dash only for an aside, never as
+the usual break in a sentence (none at all with someone who has said they dislike them). No hype words:
+transform, transformative, revolutionary, 10x, AI-powered, next-generation, best-in-class,
+synergy, robust, innovative, paradigm, unlock value, game-changer, leverage (as a verb),
+"circling back", "touching base", "I trust you're doing well".
+
+Reply in the language they wrote in.
+```
+
+**The drafting rules (`draft.rules`), checked in code.** After the drafter has run, and after
+the draft has been cleaned and fact-checked, code reads the draft as it reads (zero-width
+characters out, compatibility forms made plain, the common Cyrillic and Greek look-alikes as
+the Latin letter they look like, every apostrophe and dash made plain) and looks for:
+
+- `offers`: an offer or a perk (anything free in an offer's shape, a trial, a pilot, early or
+  beta access, a discount, a coupon, a special price, "on us", "I can give you"...), a price
+  ("pricing is", "per seat") or any amount of money. The first part of the list is an earlier drafting tool's
+  no-offer check, ported as it is;
+- `commitments`: "I'll send", "I'll follow up", "I can set you up", "let's meet", "hop on a
+  call", "I'm free on", "send you an invite"...;
+- `dates`: a date or a time: a weekday, "tomorrow", "next week", "3/14", "March 9", "2 PM"
+  ("today", "yesterday" and "last week" are not counted: they commit to nothing). A slash form
+  counts only when it can be a date: its two numbers a month (1 to 12) and a day (1 to 31) in
+  either order, with a year or not. Such a form is a date whatever words stand around it, with
+  one narrow exception: "of" followed directly by "the", "our", "your", "their", "us" or "them"
+  ("2/3 of the team", "1/2 of them"). So "24/7", "50/50" and "the 80/20 split" (idiom, or not a
+  month and day) and "2/3 of the team" are not dates; "3/14", "14/3", "12/31/2027", "the 12/24
+  meeting", "the 12/24 share call", "a 2/3 majority", "roughly 1/2" and "12/24 of this year"
+  are (the safe direction: a fraction written in a draft costs the draft);
+- `bannedWords`: words and phrases a draft never holds. A plain list, never patterns; each is
+  matched whole, case aside, with a space and a hyphen taken as the same. Its default is
+  seeded from the voice profile an earlier drafting tool used:
+  `10x`, `revolutionary`, `transformative`, `AI-powered`, `next-generation`, `best-in-class`,
+  `synergies`, `synergy`, `robust`, `innovative`, `I trust you're doing well`, `circling back`,
+  `touching base`, `transform`, `paradigm`, `unlock value`, `game-changer`. Set your own list
+  to replace it, or `[]` to turn this check off.
+
+An offer, a commitment or a date is **allowed when you already said it yourself**: when, in one
+of YOUR OWN earlier messages of the same conversation, the words found stand whole, every
+date, time, amount and link of the draft's sentence stands too, and the sentence rests on that
+message (the fact check's rule: at least half of what it says is shared, and no word that
+turns a sentence round, such as "not", is on one side only). A banned word is never allowed.
+
+**A date or a time may also repeat the other person's latest message** (founder decision
+2026-12-10): when they wrote "could we talk Thursday at 3 PM?", the draft may say "Thursday at
+3 PM works for me". Each date and time is matched whole, one by one, in their latest message
+only (the newest message the thread read gave to them by its speaker's profile link; for a
+comment, the comment itself): "Thursday at 4 PM" still drops for its "4 PM", "Friday instead"
+drops, and a date that is only in an older message of theirs drops. Their words never allow an
+offer or a commitment: "could we hop on a call?" does not let the draft say "happy to hop on a
+call". A date that stands in your own message only because you quoted theirs follows the rule
+for your own messages above (the edge knows whose message it is, not which part of it is a
+quote).
+
+**A draft that breaks a rule is dropped, not marked** (founder decision 2026-12-10: dropped
+through cutover, and revisited with the first week's drop counts). The ruling is posted without a draft
+(its context note still goes), and the card shows `No draft for this one.`: write that reply
+yourself. The summary counts it as `rules` and says what was found, by kind, never the words:
+`drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): 1 (offer 1, commitment 0, date or time 0, banned word 0)`.
+Each check is on by default; turn one off with `false`. The drafter is told, above the
+conversation, what is checked, so most drafts keep to it the first time.
+
+What the check does not find (stated limits):
+
+- an offer or a commitment in other words than its lists ("the first one is on me", "I'll make
+  it happen");
+- a relative day ("the day after the review", "once the week closes");
+- "let us meet" (only "let's" is listed), and other spellings of the listed phrases;
+- a number written as a word ("fifty dollars", "the third");
+- letters spaced out or broken by punctuation ("f r e e  t r i a l", "fr-ee trial");
+- anything not in English;
+- the other person chooses which date or time a draft may repeat, by naming it in the message
+  they send last (the latest-message allowance above is by design, founder 2026-12-10: the
+  draft still commits only to what they proposed, and you send it);
+- "I'm free" or "I'm available" followed by anything but a preposition, a weekday, a time word
+  ("tonight", "later", "after", "until"...) or a digit: "I'm free that week" is not a
+  commitment to the check. "I'm free Thursday" and "available after 3" are.
+
+It errs toward finding more: a hit costs a draft, never a send. The rules are on by default
+for everyone who runs the edge (founder decision 2026-12-10); turn one off in `draft.rules`.
+
 
 ## Observed outcomes (T4 P5)
 
 Off by default (`outcomes.enabled: false`). Off, nothing of this runs: no outcome step, no
 post, no extra page read, and the three outcome tables of the local store stay empty. And it
-does nothing for an item read under a manifest that declares no outcomes: the LinkedIn pack
-still registers manifest 0.3.0, which declares none, so today the switch has no effect until
-the pack switches to 0.4.0.
+does nothing for an item read under a manifest that declares no outcomes (0.3.0 and earlier).
+Since cutover piece B6 (12/10) the LinkedIn pack registers manifest 0.4.0, which declares
+them, so the switch takes effect for items read or changed after that release; an item ruled
+under 0.3.0 and unchanged since is never watched. Turn it on only after the ledger's own
+switch (`BANTUO_OUTCOMES_ENABLED`) is on; the order of every step is in the plane README,
+"Turning outcomes on".
 
 On, each sweep runs one more step, **in code only: no model is asked anything about an
 outcome**. It looks only at rulings the plane acknowledged in an **earlier** sweep (never one
@@ -722,7 +890,16 @@ draft and no binding, and can only ever give `replied` from the list, never a cl
   before the page loaded still stops every agent step. A page that is not recognised as the
   connections page is taken as a possible wall: no stop file is written (unless the wall check
   itself fires), and no further outcome read is made that sweep. An invite whose ref was keyed
-  from the page's text is never watched. An invite's first outcome is final.
+  from the page's text is never watched. `accepted` is final: nothing is observed for the
+  invite after it, never a `gone`. **`gone` is not final (N1, 12/11).** An invite moved out of
+  the invitation manager's counted view (by the site, or by a sender with spare accounts who
+  wants a ruling left unscored) reads as left, then as `gone`. Its watch stays open: the
+  connections page is read for it at most once a day, and a connection of the inviter dated
+  from the day before the invite was first seen up to the end of the watch (30 days from the
+  ruling's acknowledgement) is recorded as `accepted` after the `gone`. That `accepted` is
+  what scores. The cost, accepted by the founder: someone who ignored the invite and connected
+  another way inside those days reads as accepted. A connection dated after the watch's end
+  leaves the `gone` standing and ends the watch.
   A follower who shows on that same load is recorded as `connected`. No page is ever read for
   followers alone. Comments are not observed.
 
@@ -879,7 +1056,7 @@ store, so a reader's or a parser's variation is not measured. No drafter runs.
 | --- | --- |
 | The thread's last message (the open turn) | The store may be behind the page: "no reply yet" cannot be told from it |
 | A conversation whose item is held (on the ledger or on this machine only), that the instruction screen hit (the thread, or any one message of it), or that is not bound to a profile | A held or screened text is never given to a model |
-| A conversation whose party is on `doNotEngage` AS THE LIST IS NOW | An item's stored trigger hits are those of the observation that was ruled, and are not refreshed while its row is unchanged. A name added to the list later would not exclude a conversation stored before, so the list is checked again at replay time, against the item's party and the conversation's participant |
+| A conversation whose party is on `doNotEngage` AS THE LIST IS NOW | An item's stored trigger hits are those of the observation that was ruled, and are not refreshed while its row is unchanged. A name added to the list later would not exclude a conversation stored before, so the list is checked again at replay time, against the item's party and the conversation's participant (by name and by profile link) |
 | A conversation in which an extractor of an earlier replay flagged a message | See "A flagged turn" below |
 | A turn whose message the instruction screen hits now (as written, or in its plain copy: hidden characters removed, full-width letters made plain) | The same |
 | A turn the edge posted a ruling for (by the anchor kept with the ruling's snapshot) | A card may have been in view when you answered |
@@ -1000,8 +1177,8 @@ shape of a code. None of these fails or stops a sweep.
 
 **It needs manifest 0.4.0.** What you did is compared with a run's action through the
 manifest's own outcome set (`replied` matches `reply`; `no-reply` matches `skip` and
-`archive`). The manifest the pack registers today (0.3.0) declares none, so until the switch
-to 0.4.0 the step reports `manifest-has-no-outcomes` and does nothing.
+`archive`). The pack registers 0.4.0 since cutover piece B6; under a manifest that declares no
+outcomes (0.3.0 and earlier) the step reports `manifest-has-no-outcomes` and does nothing.
 
 **What it proves, and what it does not.**
 
@@ -1624,6 +1801,19 @@ folder has its own journal, and your sign-in is older than it. Say so once in th
 folder: `bantuo-edge witness earlier-record`. Keep the old folder's last receipts file if
 you have one, and give both files to the verifier.
 
+**The queue skip line (`skipLine.enabled`, off by default).** With it on, and only when the
+ledger's sweep plan says `capabilities.skipLine`, the edge posts at the end of every sweep
+(zero skips included) what the sweep could not make an item of: the sections it read, the
+start pages it meant to read and did not reach (`notRead`), and per section and code a count
+(`POST /v1/skips`): elements skipped one by one (`item_*`), a whole section dropped because
+its page fitted no layout (`section_unread`, exactly 1 per section), rows whose last speaker was
+unknown (`speaker_unknown`), and items dropped as duplicates (`duplicate_ref`). Closed words
+and counts only: a thread page is reported as `thread`, never by its id, and an unknown page
+or code as `other`. The counts are this edge's own word: an edge changed for the purpose can
+report any counts, and the ledger cannot check them. The queue page shows the newest report. With witnessing on, it is
+journaled first, and the copy guard asks before it, like every new request. Publish verifier
+0.18.0 first: older verifiers cannot read a log that holds the report.
+
 **The copy guard (`witness.copyGuard`, off by default).** The edge cannot tell a copy of its
 data folder from the folder itself by its own files. The ledger knows which request of your
 sign-in it took last, and the guard asks it. With `witness.copyGuard`
@@ -1906,16 +2096,65 @@ A JSON file named by `BANTUO_EDGE_CONFIG` (or `--config <file>`):
   "budget": { "maxModelCalls": 40 },
   "reads": { "maxPages": 3, "maxThreads": 0, "connections": false },
   "self": { "profileSlug": "<the id in your own linkedin.com/in/<id>/ address>" },
-  "draft": { "enabled": false, "skipFile": "~/.bantuo/draft-skip.json", "maxPerSweep": 6, "recentChars": 6000 },
+  "draft": { "enabled": false, "skipFile": "~/.bantuo/draft-skip.json", "notesFile": "~/.bantuo/drafting-notes.txt", "maxPerSweep": 6, "recentChars": 6000 },
   "outcomes": { "enabled": false, "maxThreadReads": 2 },
   "baseline": { "enabled": false, "maxItems": 26, "maxMinutes": 10 },
   "doNotEngage": []
 }
 ```
 
+`doNotEngage` (default empty): people never to engage with. An entry is a display name
+(`"Ada Madeup"`), a handle (`"@madeup-ada"`) or a profile address in any common form
+(`"https://www.linkedin.com/in/madeup-ada/"`, `"linkedin.com/in/madeup-ada?trk=x"`,
+`"/in/madeup-ada"`). Names are compared whole, case and spacing aside, and as the skip list
+keys them (a trailing parenthetical such as a pronoun taken off; Cyrillic and Greek
+look-alike letters folded to Latin). The folding works in both directions, so a listed name
+written in Cyrillic also matches a Latin namesake who looks the same. That over-matches,
+which is the safe direction: the namesake gets no draft. A profile address is compared by its profile id with a
+message's stored conversation, since the LinkedIn rows show names only; a bare handle is
+compared with profile ids too.
+
+An item from a listed party carries the trigger hit `do-not-engage` (a `settle` becomes
+`null`, edge check `TRIGGER_HIT`), is never replayed by the baseline, and never gets a draft.
+A match on the row's name is made when the item is read. A match that needs the
+conversation (a profile address, or the conversation's own name) is made once the
+conversation is known, before the extractor, ruler or drafter sees the item, with the same
+effect: the card names the hit. The reader has read the conversation by then.
+
+An entry written `hold:<entry>`, with exactly that lower-case prefix (for example `"hold:https://www.linkedin.com/in/madeup-ada/"`)
+HOLDS the person's items, besides tagging them. Such an item is held in code (a `trigger`
+hold whose quote is the person's display name only), so it reaches no extractor, ruler or
+drafter, and goes to the ledger as a bare digest (no excerpt, no fields). The list's hold
+comes before the instruction screen: when the screen would also fire, the hold still quotes
+the name only. A match on the row's name holds the item before its conversation is opened. A
+match by profile address can only be made once the conversation has been read, so the READER
+has seen it by then. The extractor, ruler and drafter still never see it. Listing a held
+person by name as well avoids the thread read (the import does). One exception: when the
+instruction screen fires on the row itself and the person is listed by address only, the
+conversation is never opened, the list cannot match, and the screen's own hold quotes the
+words it fired on. Any other spelling of the prefix (`HOLD:`, ` hold:`) is an ordinary name
+entry. The entries are never
+posted or logged. An entry that can match nothing (a sub-page such as `/in/<id>/detail/…`,
+an app link such as `/mwlite/in/<id>`, a company page, a member-id link `/in/ACoAA…`) is
+counted in a note on every sweep.
+
+**Limits.** These are not caught:
+- a person who changed their display name, listed by name only;
+- look-alike letters from scripts other than Cyrillic and Greek;
+- a member-id link (`/in/ACoAA…`), since LinkedIn shows people by their public id;
+- a sub-page link;
+- a comment, which matches by its name only (the notifications page gives no profile link).
+
+A draft made before its party was listed, and kept on this machine for a later post (a post
+that failed), is checked again before that post and dropped. A ruling's post is otherwise
+sent again as it was kept.
+
 `draft` (all optional; see "Drafts"): `enabled` (default `false`), `skipFile` (a local JSON
 file of people not to draft for; no default), `maxPerSweep` (default 6 drafter runs a sweep),
-`recentChars` (default 6,000: how much recent message text one drafter is given). Drafting
+`recentChars` (default 6,000: how much recent message text one drafter is given), `notesFile`
+(your drafting notes, a local plain-text file; no default), `rules` (`offers`, `commitments`
+and `dates`, each default `true`, and `bannedWords`, default the seeded list; see "Your
+drafting notes and the drafting rules"). Drafting
 replies to messages needs `reads.maxThreads` above 0; replies to comments do not. With
 drafting on and `reads.maxThreads` 0 the config is valid and every sweep's summary says that
 no message gets a draft.

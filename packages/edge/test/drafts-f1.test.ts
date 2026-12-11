@@ -10,7 +10,7 @@ import {
 import { plainText, screenBody, screenIncoming, screenMessageHits, screenMessages, screenPlain, screenText } from '../src/screen.ts';
 import { MODEL_STEP_DETAIL, MODEL_TEXT_STEPS, RUNS_DIR_MODE, RUNS_FILE_MODE, stepDetailKept } from '../src/sweep.ts';
 import { parseSummary } from '../src/thread-summary.ts';
-import { rig, type Rig, type Scenario } from './harness.ts';
+import { NO_RULES, rig, type Rig, type Scenario } from './harness.ts';
 
 // The fixes for the T4 second look of 12/4, batch F1 (the drafter): D1f to D6f and D8f to D11f.
 // Every page is synthetic; every name, address, amount and number is made up. Each guard here
@@ -47,7 +47,7 @@ const NIA = pane('Nia Notional', 1, [
   { from: 'self', day: 'YESTERDAY', time: '6:16 PM', text: 'NIA-SELF The evening one. I can send the exact line tomorrow.' },
   { from: 'other', day: 'TODAY', time: '3:13 AM', text: 'NIA-NEW could you send it before our review on Thursday?' },
 ]);
-const on = (maxThreads: number, draft: object = {}) => ({ reads: { maxPages: 3, maxThreads }, draft: { enabled: true, ...draft } });
+const on = (maxThreads: number, draft: object = {}) => ({ reads: { maxPages: 3, maxThreads }, draft: { enabled: true, rules: NO_RULES, ...draft } });
 type PostedRuling = Ruling & { draft?: string; draftMarks?: DraftMark[]; contextNote?: { stands: string; wants: string } };
 const rulingPosts = (rig: Rig) => rig.api.requests.filter((x) => x.path === '/v1/rulings' && x.raw).map((q) => (JSON.parse(q.raw) as { rulings: PostedRuling[] }).rulings);
 const hasParts = (x: PostedRuling) => x.draft !== undefined || x.draftMarks !== undefined || x.contextNote !== undefined;

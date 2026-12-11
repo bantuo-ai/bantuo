@@ -220,8 +220,21 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  *     the lower bound (Q10 a+); `EDGE_RECORD_BEHIND` rows are printed as one line, never a finding.
  * A log with no `gap` row and no such row reads as 0.16.0 read it, but for the version line. Publish this verifier before
  * any edge that writes those codes.
+ *
+ * 0.18.0 (the queue skip line; cutover piece B1, 12/10; its codes widened the same day, before it was published:
+ * `section_unread`, `speaker_unknown`, `duplicate_ref`, and the `notRead` sections). A minor version: it reads something every earlier version
+ * refuses. It reads core's vocabulary version 5 (`skips.reported`: one sweep's skipped page elements, codes and counts) and
+ * a receipts file whose rows post to `/v1/skips` with a `skips` entry. Check 2 folds the event (core's reducer: its seat,
+ * its key, its time; no fold row); check 7 matches it like a replay report (by run id and digest, both ways: an event of
+ * the seat with no entry is `SEAT_EVENT_NOT_SENT`, an entry recorded and missing is `SENT_NOT_IN_LOG`), and a report not
+ * taken changes no count. A log or file without it reads exactly as under 0.17.0, but for the version line. A newer
+ * vocabulary than this verifier reads is now named in one line ("a newer export (event vocabulary N)").
+ * 0.17.0 AND EVERY EARLIER VERSION REFUSE a log that holds the event (its header says vocabulary 5: "cannot verify: not a
+ * readable export", no check run, "result: FAILED", exit 1) and a receipts file that holds such a row (its route is not in
+ * their closed list: "not readable", exit 2). No check fails, but the first reads as FAILED to the person. Publish this
+ * verifier before any ledger turns BANTUO_SKIP_LINE on.
  */
-export const VERIFIER_VERSION = '0.17.0';
+export const VERIFIER_VERSION = '0.18.0';
 
 export interface Report {
   verifier: string;
