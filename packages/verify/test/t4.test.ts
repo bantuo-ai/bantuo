@@ -76,7 +76,7 @@ describe('a payload key this verifier does not know (review of 12/3, L5)', () =>
     const r = verify(x);
     expect(r.ok).toBe(false);
     expect(r.verifier).toBe(VERIFIER_VERSION);
-    expect(VERIFIER_VERSION).toBe('0.19.0');
+    expect(VERIFIER_VERSION).toBe('0.20.0');
     const c2 = r.checks.find((c) => c.id === 2)!;
     expect(c2).toMatchObject({ status: 'fail', seq });
     expect(c2.detail).toContain('BAD_PAYLOAD: ruling.recorded');

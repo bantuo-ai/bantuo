@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { UUID } from './ids.ts';
 import { HEX256, hashCanonical, type Hex256 } from './hash.ts';
 import { TIMESTAMP } from './wire.ts';
+import { KILL_SWITCH_SCOPES } from './killswitch.ts';
 
 /**
  * An act a person approves with one passkey touch (I9 machinery, T3 D3/D5): the exact
@@ -10,7 +11,7 @@ import { TIMESTAMP } from './wire.ts';
  * an assertion made for another hold, another item or another person carries another
  * challenge. The event that records the act stores this hash.
  */
-export const ACT_TYPES = ['hold.release', 'passkey.remove', 'passkey.add'] as const;
+export const ACT_TYPES = ['hold.release', 'passkey.remove', 'passkey.add', 'killswitch.off'] as const;
 
 const common = {
   person: z.string().regex(UUID),
@@ -26,6 +27,8 @@ export const Act = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('passkey.remove'), ids: z.strictObject({ credentialId: z.string().regex(/^[A-Za-z0-9_-]{1,1366}$/) }), ...common }),
   /** Add a passkey while the person already has one (GAP-203): approved with a passkey they already hold. Names no id: the nonce makes it one act. */
   z.strictObject({ type: z.literal('passkey.add'), ids: z.strictObject({}), ...common }),
+  /** Turn the kill switch for `scope` off again (GAP-193(e), I5: a stop is free, lifting it takes a passkey). */
+  z.strictObject({ type: z.literal('killswitch.off'), ids: z.strictObject({ scope: z.enum(KILL_SWITCH_SCOPES) }), ...common }),
 ]);
 export type Act = z.infer<typeof Act>;
 

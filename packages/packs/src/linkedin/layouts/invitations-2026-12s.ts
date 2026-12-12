@@ -64,6 +64,12 @@ import type { PageLayout } from './layout.ts';
 //     cards, and no card was skipped; the empty state only with its chip saying zero. See
 //     `invitesLeftManager`.
 //
+// Capture of 12/11 (parser-only fix, same layout id): a newsletter invitation card puts a type
+// label (`Newsletter • <cadence>`) before its `invited you to subscribe to` head, so the head was
+// not the card's first text node and the card was skipped as `item_shape` on every sweep. The
+// head may now follow one such label for page invitations only (see `headOf`); the card is
+// counted as `invite-to-subscribe`, never read as an item.
+//
 // The older text-first `invitations@2026-12` stays registered behind this layout (fallback):
 // when this one does not recognize the structure, it reads the page and the drift line says so.
 
@@ -164,6 +170,25 @@ function inviterLinks(card: TreeNode, head: TreeNode, name: string): TreeNode[] 
   return [...candidates].filter((l) => names.includes(l.name ?? '') || descendants(l).some((d) => names.includes(d.name ?? '')));
 }
 
+/**
+ * A card's head (capture of 12/11). The card's first text node, as always, EXCEPT for an
+ * invitation to a page, newsletter, event or group, whose head may follow one type label (the
+ * real newsletter card: a `generic "Newsletter • <cadence>"` before `generic "invited you to
+ * subscribe to"`). That second node is the head only when ALL hold: the first is a childless
+ * own child of the card (the label); the second is an own child of the card in the other-invite
+ * form; and the second holds a link (the page's head carries the inviter's and the target's
+ * links). An inviter-written headline is a childless node, so a headline reading "invited you
+ * to follow …" never turns a connect card into a counted page invitation. A `wants to connect`
+ * head must still be the first text node: no label is ever skipped for it.
+ */
+function headOf(card: TreeNode, texts: readonly TreeNode[]): TreeNode | undefined {
+  const [first, second] = texts;
+  if (!first || first.name === M.connectPhrase || M.otherPhrase.test(first.name!)) return first;
+  if (second && first.parent === card && first.children.length === 0 && second.parent === card
+    && M.otherPhrase.test(second.name!) && descendants(second).some((n) => n.role === 'link')) return second;
+  return first;
+}
+
 /** Whether the structure-first layout can read this page: a structure (usable or not) that shows the received section or its empty state. */
 export function recognizeInvitationsStructure(read: PageRead): boolean {
   if (structureUnusable(read.links)) return true; // the section must fail (F10), never fall back around it
@@ -202,7 +227,7 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
     if (ignore.length !== 1 || accept.length !== 1 || accept[0]!.index < ignore[0]!.index) { skip('item_shape'); continue; }
     // The card's text nodes, not inside a button or a link (their names are the button's or the link's).
     const texts = all.filter((n) => isText(n) && !under(n, card, (a) => a.role === 'button' || a.role === 'link'));
-    const head = texts[0];
+    const head = headOf(card, texts);
     const nameNode = head ? descendants(head).find(isText) : undefined;
     if (!head || !nameNode) { skip('item_shape'); continue; }
     const other = M.otherPhrase.exec(head.name!);

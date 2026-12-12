@@ -9,6 +9,7 @@ import { draftClassRefusal } from './outcome.ts';
 import { EPOCHS_MAX, PER_MILLE_MAX } from './sampler.ts';
 import { REPLAY_ITEMS_MAX, REPLAY_KINDS, REPLAY_STARTED_MAX, replayArithmeticProblem } from './replay.ts';
 import { SKIP_CODES, SKIP_COUNT_MAX, SKIP_SECTIONS, skipsFormProblem } from './skips.ts';
+import { KILL_SWITCH_FLIPS_MAX, KILL_SWITCH_SCOPES } from './killswitch.ts';
 
 /**
  * The closed event vocabulary, version 1 (design, "Event vocabulary and plane schema",
@@ -89,10 +90,20 @@ import { SKIP_CODES, SKIP_COUNT_MAX, SKIP_SECTIONS, skipsFormProblem } from './s
  * export WHOLE at its header: "cannot verify: not a readable export ... vocabularyVersion", no check run, and its last
  * line says "result: FAILED" with exit 1 (run 12/10 on a real export of the new build). That reads as a failure to the
  * person, so the verifier that reads version 5 (0.18.0) is published BEFORE any ledger writes the event.
+ *
+ * VERSION 6 (12/11, GAP-193(e), the kill switch; `killswitch.ts`). Two names that were RESERVED since version 1 get
+ * payloads: `killswitch.on` and `killswitch.off`. Under the first rule above that would not be a bump (piece I did it for
+ * `replay.run`), but a verifier that reads versions 1 to 5 would then fold such a log and stop mid-way at "killswitch.on
+ * is reserved", a failed check that reads as a dishonest ledger. So a log that holds either event states version 6, and
+ * every verifier from 0.18.0 on refuses it whole in one line ("a newer export (event vocabulary 6)"). Nothing else
+ * changed: a version-5 log is a version-6 log, and `vocabularyVersionOf` says 6 only for a log that holds one. Both are
+ * PERSON events only (narrower than the design's D6, which lets a seat raise the switch: nothing in this vocabulary
+ * gives a seat that, so a seat cannot flip it either way). The verifier that reads version 6 (0.20.0) is published
+ * BEFORE any ledger writes either event.
  */
-export const VOCABULARY_VERSION = 5;
-/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`. */
-export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5] as const;
+export const VOCABULARY_VERSION = 6;
+/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`; a version-5 log has no `killswitch.on` or `killswitch.off`. */
+export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6] as const;
 /** The most restores one log may record (`log.restored`). */
 export const LOG_RESTORES_MAX = 1000;
 /** The most times a log may switch adaptation. */
@@ -289,6 +300,26 @@ const payloads = {
   'hold.released': z.strictObject({
     holdId: p.uuid(),
     itemId: p.uuid(),
+    actHash: p.hex256(),
+    assertionHash: p.hex256(),
+  }),
+  /**
+   * Vocabulary version 6 (GAP-193(e)): the person turned a kill switch on, for `scope` (`person`: every channel; or one
+   * channel). `n` is the scope's switch count after this one (odd: on; the key is `killswitch:<scope>:<n>`). A stop is
+   * free: no passkey. No content.
+   */
+  'killswitch.on': z.strictObject({
+    scope: z.enum(KILL_SWITCH_SCOPES),
+    n: z.int().min(1).max(KILL_SWITCH_FLIPS_MAX),
+  }),
+  /**
+   * Vocabulary version 6 (GAP-193(e)): the person turned the switch for `scope` off again (`n` even). Widening what Bantuo
+   * may do, so it is an act approved with a passkey (I5), recorded as `hold.released` records its release: the act's hash
+   * and the assertion's hash. No content.
+   */
+  'killswitch.off': z.strictObject({
+    scope: z.enum(KILL_SWITCH_SCOPES),
+    n: z.int().min(2).max(KILL_SWITCH_FLIPS_MAX),
     actHash: p.hex256(),
     assertionHash: p.hex256(),
   }),
@@ -594,8 +625,9 @@ export const EVENTS = {
   'execution.reported': reserved('execution', ['seat']),
   'execution.mismatch': reserved('execution', ['seat', 'plane']),
   // Safety
-  'killswitch.on': reserved('safety', ['seat', 'person']),
-  'killswitch.off': reserved('safety', ['person']),
+  // Vocabulary version 6 (GAP-193(e)): reserved since version 1, given payloads. Person only, both ways.
+  'killswitch.on': { group: 'safety', actors: ['person'], payload: payloads['killswitch.on'], content: 'none' },
+  'killswitch.off': { group: 'safety', actors: ['person'], payload: payloads['killswitch.off'], content: 'none' },
   // Identity
   'seat.created': { group: 'identity', actors: ['plane'], payload: payloads['seat.created'], content: 'optional' },
   'seat.revoked': { group: 'identity', actors: ['plane', 'person'], payload: payloads['seat.revoked'], content: 'none' },
@@ -635,23 +667,26 @@ export const IMPLEMENTED_EVENT_TYPES = Object.keys(payloads) as ImplementedEvent
 export type PayloadOf<T extends ImplementedEventType> = z.infer<(typeof payloads)[T]>;
 
 /** The event types each later vocabulary version added. Version 1 is every other name. */
-export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'] };
+export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'] };
 
 /**
  * The lowest vocabulary version that holds every one of these event types: what an export
  * states for its log. 1 for a log with no `epoch.abandoned`, whatever version wrote it; 4
  * only for a log that holds a `receipt.issued` or a `log.restored` (and no `skips.reported`);
- * 5 only for a log that holds a `skips.reported`.
+ * 5 only for a log that holds a `skips.reported` (and no `killswitch.*`); 6 only for a log that holds a `killswitch.on` or
+ * a `killswitch.off`.
  */
 export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY_VERSIONS)[number] {
   const v2 = EVENT_TYPES_SINCE[2] as readonly string[];
   const v3 = EVENT_TYPES_SINCE[3] as readonly string[];
   const v4 = EVENT_TYPES_SINCE[4] as readonly string[];
   const v5 = EVENT_TYPES_SINCE[5] as readonly string[];
+  const v6 = EVENT_TYPES_SINCE[6] as readonly string[];
   let v: (typeof VOCABULARY_VERSIONS)[number] = 1;
   for (const t of types) {
-    if (v5.includes(t)) return 5;
-    if (v4.includes(t)) v = 4;
+    if (v6.includes(t)) return 6;
+    if (v5.includes(t)) v = 5;
+    else if (v4.includes(t) && v < 4) v = 4;
     else if (v3.includes(t) && v < 3) v = 3;
     else if (v2.includes(t) && v < 2) v = 2;
   }

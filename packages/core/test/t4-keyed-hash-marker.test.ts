@@ -66,7 +66,7 @@ describe('the wire: `ItemDigest.contentKeyed`', () => {
 
 describe('the payload: `item.observed.contentKeyed`', () => {
   it('GUARD: optional, only ever `true`, on `item.observed` and on no other event; the vocabulary is still version 4', () => {
-    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
+    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
     expect(lintPayloadSchema(EVENTS['item.observed'].payload)).toEqual([]);
     const marked = withPayload(ev.item(1, 'dm'), { contentKeyed: true });
     expect(validateEvent(marked).payload['contentKeyed']).toBe(true);

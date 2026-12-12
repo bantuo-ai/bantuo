@@ -16,7 +16,9 @@ import {
 } from '../src/outcome.ts';
 import { storeKey } from '../src/secrets.ts';
 import { readSettled } from '../src/settled-log.ts';
-import { OUTCOME_TABLES, Store, THREAD_BACKOFF_MS, type NewWatch, type OutcomeWatch } from '../src/store.ts';
+import { OUTCOME_TABLES, registerStoreBuild, Store, THREAD_BACKOFF_MS, type NewWatch, type OutcomeWatch } from '../src/store.ts';
+// GAP-198(e) fix round 1: a raw connection that writes a sealed column of a scheme-2 store must say it is this build
+// (`registerStoreBuild`); the tests here tamper with or stand in for rows on purpose, behind that guard.
 import type { SweepReport } from '../src/sweep.ts';
 import { rig, type Rig, type Scenario } from './harness.ts';
 
@@ -101,7 +103,7 @@ const SENT = `${MARK} Thanks for writing. I will come back to you on Friday with
 const T0 = Date.UTC(2026, 11, 1, 15, 0, 0, 250);
 /** Change the store's file directly, as nothing in the edge does: for states a sweep cannot reach by itself. */
 function sql(rig: Rig, ...statements: string[]) {
-  const db = new DatabaseSync(join(rig.config.dataDir, 'store.sqlite'));
+  const db = new DatabaseSync(join(rig.config.dataDir, 'store.sqlite')); registerStoreBuild(db);
   try { for (const st of statements) db.exec(st); } finally { db.close(); }
 }
 const at = (h: number) => ({ now: () => new Date(T0 + h * 3600e3) });
@@ -952,7 +954,7 @@ describe('invites: left the manager on a complete read, then the connections pag
     await r.run(INV, at(0));
     // One stored row loses its party key (a store row from before the key was kept, or a damaged one).
     const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(join(r.config.dataDir, 'store.sqlite'));
+    const db = new DatabaseSync(join(r.config.dataDir, 'store.sqlite')); registerStoreBuild(db);
     const changed = db.prepare("update item set party_key = '' where key = (select key from item where kind = 'invite' order by key limit 1)").run();
     db.close();
     expect(Number(changed.changes)).toBe(1);
@@ -1311,7 +1313,7 @@ describe('the store: the plane\'s ruling id, a snapshot per ruling, the watch, p
     await r.run(MSG, at(0));
     const file = join(r.config.dataDir, 'store.sqlite');
     // A store from before P5: without the three tables.
-    const db = new DatabaseSync(file);
+    const db = new DatabaseSync(file); registerStoreBuild(db);
     for (const t of OUTCOME_TABLES) db.exec(`drop table ${t}`);
     db.close();
     await withStore(r, (s) => {
@@ -2656,7 +2658,7 @@ describe('E9: guards of the outcome step that no test held', () => {
         rmSync(dir, { recursive: true, force: true });
         store = open(dir);
         store.close();
-        const db = new DatabaseSync(join(dir, 'store.sqlite'));
+        const db = new DatabaseSync(join(dir, 'store.sqlite')); registerStoreBuild(db);
         try { db.exec('update thread set href_enc = null'); } finally { db.close(); }
         store = new Store(join(dir, 'store.sqlite'), KEY);
         try {
@@ -2678,7 +2680,7 @@ describe('E9: the thread store and a conversation held WITHOUT a profile link (s
     const first = new Store(join(dir, 'store.sqlite'), KEY);
     first.mergeThread('k', { ...base, messages: [msg('one', '3:31 AM')] }, new Date(T0));
     first.close();
-    const db = new DatabaseSync(join(dir, 'store.sqlite'));
+    const db = new DatabaseSync(join(dir, 'store.sqlite')); registerStoreBuild(db);
     try { db.exec('update thread set href_enc = null'); } finally { db.close(); }
     return new Store(join(dir, 'store.sqlite'), KEY);
   };
@@ -3033,10 +3035,10 @@ describe('review of #11524', () => {
     it('GUARD (third round, E): a store made WITHOUT `outcome_obs.kept`, `outcome_obs.kept_at` and `outcome_watch.drift_reads` (the schema as it was, written out by hand) gets them when it is opened, keeps its rows, and opening it again changes nothing', () => {
       const dir = mkdtempSync(join(tmpdir(), 'bantuo-edge-f2-'));
       const file = join(dir, 'store.sqlite');
-      const colsOf = (table: string) => { const db = new DatabaseSync(file); try { return (db.prepare(`pragma table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name); } finally { db.close(); } };
+      const colsOf = (table: string) => { const db = new DatabaseSync(file); registerStoreBuild(db); try { return (db.prepare(`pragma table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name); } finally { db.close(); } };
       try {
         // The two tables as the build before 12/4 made them, with one row each.
-        const db = new DatabaseSync(file);
+        const db = new DatabaseSync(file); registerStoreBuild(db);
         try {
           db.exec(`
             create table outcome_watch (

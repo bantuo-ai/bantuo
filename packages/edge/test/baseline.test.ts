@@ -15,7 +15,9 @@ import { RULER_PROMPT_HASH } from '../src/rule.ts';
 import { FROZEN_EMPTY, handle, LIVE_RESULTS, optionsFromArgv, REPLAY_FLAG, toolResult, type RulesResults } from '../src/rules-mcp.ts';
 import { storeKey } from '../src/secrets.ts';
 import { writeMcpConfigs } from '../src/steps.ts';
-import { Store, type StoredThreadMessage } from '../src/store.ts';
+import { registerStoreBuild, Store, type StoredThreadMessage } from '../src/store.ts';
+// GAP-198(e) fix round 1: a raw connection that writes a sealed column of a scheme-2 store must say it is this build
+// (`registerStoreBuild`); the tests here tamper with rows on purpose, behind that guard.
 import { draftPartsAllowed, REPLAY_STEP_DETAIL, type SweepReport } from '../src/sweep.ts';
 import { rig, type Rig, type Scenario } from './harness.ts';
 
@@ -110,7 +112,7 @@ async function seed(rig: Rig, convs: Conv[]) {
   const unbound = convs.filter((c) => c.unbound);
   if (unbound.length) {
     const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(join(rig.config.dataDir, 'store.sqlite'));
+    const db = new DatabaseSync(join(rig.config.dataDir, 'store.sqlite')); registerStoreBuild(db);
     try { for (const c of unbound) db.prepare('update thread set href_enc = null where item_key = ?').run(keyOf(c.n)); } finally { db.close(); }
   }
 }

@@ -404,8 +404,12 @@ describe('the sweep under the lock', () => {
     expect(locked.code).toBe(EXIT_LOCKED);
     expect(locked.out).toContain('SWEEP_LOCKED');
     expect(locked.out).not.toContain('checkpoint stop file');
-    expect(new Set(Object.values(EXIT)).size).toBe(Object.values(EXIT).length);
-    expect(EXIT).toEqual({ ok: 0, refused: 3, stopped: 2, locked: 75, 'lock-lost': 76 });
+    // GAP-193(e): every status but the person's kill switch has its own code. A stop the person made is not a fault, so it
+    // exits 0 like `ok` (any other code makes a runner report "Sweep failed"); its summary line tells the two apart.
+    const { 'kill-switch': ks, ...faults } = EXIT;
+    expect(ks).toBe(0);
+    expect(new Set(Object.values(faults)).size).toBe(Object.values(faults).length);
+    expect(EXIT).toEqual({ ok: 0, refused: 3, stopped: 2, locked: 75, 'lock-lost': 76, 'kill-switch': 0 });
   });
 
   it('two sweeps started at once over one folder: one runs, the other is refused with the code', async () => {

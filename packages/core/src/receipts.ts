@@ -59,6 +59,13 @@ import type { SkipsReport } from './skips.ts';
  *            own `log.restored` event excuses anything. An edge could write this row at will.
  *   retired  the person's own word (`bantuo-edge witness retire`) that this install is
  *            finished: the last row, and nothing is written after it.
+ *   plan     (GAP-193(e), the kill switch; the verifier from 0.20.0 reads it) one read of the sweep plan, every sweep,
+ *            with what the plan said of the kill switch for the sweep's channel (`saw`) and the newest receipt the
+ *            journal held then (`lastReceipt`), written before the sweep sends anything. It places the read in the
+ *            ledger's log: after that receipt, and before the next one the edge was given. A verifier then knows,
+ *            from the edge's side and not the ledger's, which stops a sweep saw and which writes were already in
+ *            flight when a stop began. No request, no answer. A verifier before 0.20.0 does not read the kind and
+ *            refuses the file ("not readable"): publish it before any edge that writes this row.
  *
  * THE LOCAL CHAINS (they show a damaged file; they prove nothing to anyone else, since
  * nothing in them is secret or signed):
@@ -96,6 +103,10 @@ export type WitnessRoute = (typeof WITNESS_ROUTES)[number];
  * is never journaled. A ledger that does not offer it (no `capabilities.copyGuard` in the plan) answers `404`.
  */
 export const COPY_GUARD_ROUTE = '/v1/receipts/newest';
+
+/** What a `plan` row says the sweep plan said of the kill switch for the sweep's channel. */
+export const PLAN_READ_SAW = ['running', 'stopped', 'unreadable'] as const;
+export type PlanReadSaw = (typeof PLAN_READ_SAW)[number];
 
 /** The link before the first row, and before the first answer. */
 export const JOURNAL_GENESIS = '0'.repeat(64) as Hex256;
@@ -313,6 +324,17 @@ export const ReceiptsRow = z.discriminatedUnion('kind', [
    * and a reader must not take it for one. Like every row, it is the person's own and unsigned.
    */
   z.strictObject({ n: z.int().min(1), kind: z.literal('earlier-record'), at: time, lastReceipt: hex.nullable(), link: hex, answer: z.null(), ackLink: z.null() }),
+  /**
+   * ONE READ OF THE SWEEP PLAN (GAP-193(e), the kill switch; see the header). `channel`: the sweep's. `saw`: what the plan
+   * said for it (`running`: every switch that covers it off; `stopped`: the person's or the channel's switch on;
+   * `unreadable`: the plan's kill switch could not be read, and the sweep stopped). `lastReceipt`: the newest receipt the
+   * journal held when it was read (null: none). The edge's own word, like the whole file: it is what the ledger TOLD the
+   * edge, so a ledger cannot write it, and cannot take it back.
+   */
+  z.strictObject({
+    n: z.int().min(1), kind: z.literal('plan'), at: time, channel: seg, saw: z.enum(PLAN_READ_SAW), lastReceipt: hex.nullable(),
+    link: hex, answer: z.null(), ackLink: z.null(),
+  }),
 ]);
 export type ReceiptsRow = z.infer<typeof ReceiptsRow>;
 

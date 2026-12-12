@@ -69,7 +69,8 @@ const Header = {
   // lowest version that holds its events, so a log with no such event still says 1.
   // 3 (12/5: `adapt.started`, `adapt.stopped`) and 4 (12/5: `receipt.issued`, `log.restored`) likewise.
   // 5 (12/10, 0.18.0: `skips.reported`, the queue skip line) likewise.
-  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4])]),
+  // 6 (12/11, 0.20.0: `killswitch.on`, `killswitch.off`, GAP-193(e)) likewise.
+  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4]), z.literal(VOCABULARY_VERSIONS[5])]),
   chainVersion: z.literal(CHAIN_VERSION),
   personId: z.string().regex(UUID),
   genesis: hex,
@@ -151,6 +152,9 @@ const ExportFileV3 = z.strictObject({
     // either event is PARTIAL on check 7 (`checkWitness`).
     receipts: FoldTable.default({}),
     restores: FoldTable.default({}),
+    // Vocabulary version 6 (0.20.0, GAP-193(e)): the kill switches, one row per scope. Optional and read as empty, like
+    // `replays`: check 2 folds every `killswitch.*`, so a file that leaves the table out while its events hold one fails there.
+    killSwitches: FoldTable.default({}),
   }),
   manifests: Manifests.optional(),
   measures: StatedMeasures.optional(),
@@ -320,7 +324,7 @@ export function parseExport(text: string): ParseResult {
   return { ok: true, file: r.data as unknown as ParsedExport };
 }
 
-const NO_P5 = { outcomes: {}, silentChecks: {}, epochs: {}, replays: {}, receipts: {}, restores: {} };
+const NO_P5 = { outcomes: {}, silentChecks: {}, epochs: {}, replays: {}, receipts: {}, restores: {}, killSwitches: {} };
 
 export type ManifestsResult = { ok: true; manifests: PackManifest[] } | { ok: false; problem: string };
 

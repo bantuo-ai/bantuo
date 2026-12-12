@@ -288,6 +288,30 @@ export interface RawItem {
    * outcome; `invitesLeftManager` and `inviteOutcomes` refuse it either way.
    */
   readonly textKeyed?: true;
+  /**
+   * Same-name DM rows (founder decision 12/11): set when two or more rows of ONE list read show
+   * the same name and none has its own thread link, so the name alone cannot tell them apart.
+   * The group's refs, in slot order; every item of the group carries the same array and its
+   * `externalRef` is one of them (the slot its list position gives). Before this, all such rows
+   * shared one ref and the edge dropped them all (`duplicate_ref`): copying a contact's name
+   * suppressed that contact's DM. Slot 0 is the ref the name had alone, so the conversation the
+   * name stood for keeps its history.
+   *
+   * The edge RE-PAIRS the group before the store sees it: a row whose content is unchanged
+   * against a slot's stored item keeps that slot; the others take the free slots in order. So
+   * when one of the rows changes (a new message moves it up the list) the other keeps its ref.
+   * Each row is kept as its own item either way: no row of the group is ever dropped. The ref
+   * is never made from the preview (which every message changes, and the sender writes).
+   */
+  readonly refSlots?: readonly string[];
+  /**
+   * A read DM row whose preview starts "You:" (12/11 fix round, founder decision "bounded"): every ref under which its
+   * conversation may already be stored, in either family (the conversation's own, and the "You:" family's), slots
+   * included. Present only on such a row. The edge makes it an item (a card) only when no item is stored under any of
+   * these refs or its own, the row is new or changed, the first sweep of the build has passed, and the sweep's cap
+   * allows; otherwise it is counted as `self_last`, as before.
+   */
+  readonly seenUnder?: readonly string[];
 }
 
 export type WallKind = 'checkpoint' | 'login';

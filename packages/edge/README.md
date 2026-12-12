@@ -4,10 +4,15 @@ The part of Bantuo that runs on your machine, as a Claude Code plugin. A sweep r
 LinkedIn invitations, notifications and the conversations owed a reply (unread, or read with
 the other person's message last), extracts and rules each item, and
 posts to the Bantuo ledger only what the ledger needs: item digests, short fields, quoted
-spans of at most 280 characters, rulings and holds. **Message bodies never leave the
-machine** beyond one excerpt per item: the first 280 characters, cut by code (never by a
-model) for the blind card, and never sent for a held item (T3); and, with drafting on, the
-draft, its context note and the short quotes its facts come from ("Drafts", below). The item's party line (the
+spans of at most 280 characters, rulings and holds. **A message longer than 280 characters
+never leaves the machine whole. A shorter one may leave whole, as its excerpt.** Each item
+that is not held sends one excerpt: its first 280 characters, cut by code (never by a model)
+for the blind card (T3). The quoted spans sent with it never overlap the excerpt or each
+other, and the excerpt and spans together never cover all of a longer body; the ledger refuses a digest whose excerpt, spans and fields together are over 1,680
+characters. A held item sends no excerpt and no spans, and its hold quotes the instruction
+only when it has an exact quote of it; otherwise the hold carries a keyed hash and the
+offsets of the stretch it points at, no text. With drafting on, the draft, its context note
+and the short quotes its facts come from leave too ("Drafts", below). The item's party line (the
 sender's display name as the page shows it, and a handle or profile link when the page gives
 one) is sent for the card too, held items included; the ledger stores it encrypted. Every request body the edge
 sends is written to a settled log you can read.
@@ -1554,6 +1559,66 @@ text that is somewhere in the clear.
   message that way for most items. This is a known limit. Padding sealed values to a few
   fixed sizes would close it; it is not built.
 
+## The kill switch (GAP-193(e), 12/11)
+
+You can stop Bantuo per channel, or on every channel, from the queue (`/q/killswitch`). Stopping takes one click; resuming
+takes your passkey. The switch is in your log (`killswitch.on`, `killswitch.off`), and the sweep plan carries it.
+
+- **What the edge does.** Every sweep reads the plan first. If Bantuo is stopped on the sweep's channel (or on every
+  channel), the sweep reads nothing and rules nothing: no pack is registered, no page is opened, no model step runs,
+  nothing is posted and nothing is drafted. Its status is `kill-switch`, its exit code is 0, and its summary says
+  `sweep <id>: stopped (kill switch)` with one `  kill switch: ...` line: never `refused` and never `stop:`, because it is
+  what you asked for. A plan whose switch cannot be read is different: the sweep refuses (exit 3) and says so.
+- **A sweep already running** when you stop finishes its reads; the ledger keeps no draft from it
+  (`DRAFT_UNDER_KILL_SWITCH`: the edge sends the ruling again without its draft), and its cards come without drafts. The
+  next sweep stops at the plan.
+- **The plan reads in the journal.** With witnessing on, the edge writes a `plan` row in its journal whenever what its
+  plan says of the kill switch changes (the first read, then each stop and resume), or the newest receipt it holds has
+  changed since its last plan row (so a sweep after one that sent is placed again), with the newest receipt it held when it
+  read it. At most one a sweep, and never while nothing changes: a silent ledger, which gives no receipt, still adds no row. Give your receipts file to the verifier
+  (`--receipts`): it then knows which of your stops a sweep saw and which writes were already in flight, without guessing.
+  A verifier before 0.20.0 refuses a receipts file that holds a plan row: publish 0.20.0 first.
+- **Release the edge WITH OR BEFORE the ledger.** An edge built before the switch does not read it: against a ledger that
+  has it, that edge keeps reading and ruling on a channel you stopped (the ledger still keeps no draft from it, but the
+  reads happen). And the verifier (0.20.0) counts those writes as `KILL_SWITCH_SEAT_WRITES`, PARTIAL. So the order is:
+  the verifier first (0.20.0), then this edge, then the ledger. This edge against an older ledger is unchanged: that
+  ledger's plan says every switch is off.
+
+## One subkey per job (GAP-198(e), 12/11)
+
+The store key in the keychain does no job directly. Each job has its own key, made from it with
+HKDF-SHA-256 (`src/crypto.ts`, `EDGE_SUBKEY_INFO`): AES-256-GCM for every sealed column, and one
+HMAC key each for the party key, a thread message's key, a superseded watch's stand-in, the seat
+mark and the sender bucket. The ref key and the content key were already derived under labels of
+their own and are not changed: what they make (external refs, content hashes, hold refs) is in
+the ledger's log, the receipts and the journal.
+
+A store made by this build is on **key scheme 2** from its first row. A store made before is on
+scheme 1 (the store key does every job) and keeps working as it did until it is moved, once:
+
+```
+node dist/cli.js store-key status
+node dist/cli.js store-key upgrade --dry-run      # counts only; the store is opened read-only
+node dist/cli.js store-key upgrade                # backup first, then one transaction
+```
+
+The upgrade keeps every item, party and thread: it rebuilds each index from the store's own
+inputs and checks each against the old one first (a thread message's day is recovered the same
+way), and it pins every known party's sender bucket to the one the ledger already holds. The
+journal, the settled logs and everything sent are untouched. **Never open an upgraded store with
+an older build**: nothing in it opens under the store key any more, and the store refuses it: on
+key scheme 2, every write of a sealed value runs a trigger that calls a function only this build
+registers, so an older build stops at its first store write with `no such function:
+bantuo_store_key_scheme_2_build_required` and writes nothing. Three keyed values are **not**
+covered by the guard, and each fails safe if an older build ever wrote one (in practice it stops
+at its first sealed write before it reaches them): a **`thread_screen_hit`** key made under the
+old key matches no message, so that message is screened again and held again, never let through;
+a **seat mark** (`witness_meta.seatMark`) made under the old key matches no token, so the edge
+learns its seat from the ledger's answer, as it does for a new token; an **outcome watch's
+stand-in** for a superseded hash is only ever compared to be found unequal, and any value under
+any key is still unequal to every content hash, so the watch stays superseded. Before the upgrade, back up
+the data folder; the way back is that copy (the upgrade also writes `store.pre-subkeys-<time>.sqlite`), restored before the next sweep.
+
 ## The journal of receipts (the edge as witness)
 
 **Off by default (`witness.enabled`), and off is the edge it was.** With the switch off a
@@ -2188,8 +2253,19 @@ A JSON file named by `BANTUO_EDGE_CONFIG` (or `--config <file>`):
   "draft": { "enabled": false, "skipFile": "~/.bantuo/draft-skip.json", "notesFile": "~/.bantuo/drafting-notes.txt", "maxPerSweep": 6, "recentChars": 6000 },
   "outcomes": { "enabled": false, "maxThreadReads": 2 },
   "baseline": { "enabled": false, "maxItems": 26, "maxMinutes": 10 },
-  "doNotEngage": []
+  "doNotEngage": [],
+  "witness": { "enabled": true }
 }
+```
+
+**For testers (the setup to start from).** Witnessing is ON in this sample, and it is the tester setup: with it your edge
+keeps its own record of what it sent and of every plan read (`receipts export`), which is what lets the verifier check the
+ledger from your side, and the kill switch exactly. (The code's own default is still off, for installs that never set it.)
+When you send your export for a check, send your receipts file WITH it, made at the same sitting:
+
+```sh
+bantuo-edge receipts export --out receipts.json   # on the computer that runs your edge; it says hello to the ledger first
+# then, at once: the export from the queue (Export), and send both files together
 ```
 
 `doNotEngage` (default empty): people never to engage with. An entry is a display name

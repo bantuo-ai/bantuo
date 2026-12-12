@@ -40,8 +40,8 @@ describe('a good format-3 export', () => {
 
   it('passes checks 1, 2, 3, 8, 9 and 10; 4 to 7 are not in this version', () => {
     const r = verify(x);
-    expect(r.verifier).toBe('0.19.0');
-    expect(VERIFIER_VERSION).toBe('0.19.0');
+    expect(r.verifier).toBe('0.20.0');
+    expect(VERIFIER_VERSION).toBe('0.20.0');
     expect(r.checks.map((c) => [c.id, c.status])).toEqual([
       [1, 'pass'], [2, 'pass'], [3, 'pass'],
       [4, 'not-in-this-version'], [5, 'not-in-this-version'], [6, 'not-in-this-version'], [7, 'not-in-this-version'],
@@ -792,7 +792,7 @@ describe('formats: 1 and 2 as before, 3 read, a newer one refused by name', () =
   it('GUARD: a format-2 file cannot hold P5 events: it has no place for their rows, so check 2 fails', () => {
     const { s } = goodStory();
     const events = s.events();
-    const { outcomes: _o, silentChecks: _s, epochs: _e, replays: _r, receipts: _w, restores: _x, ...folds } = foldAll(events);
+    const { outcomes: _o, silentChecks: _s, epochs: _e, replays: _r, receipts: _w, restores: _x, killSwitches: _k, ...folds } = foldAll(events);
     const r = verify({ ...exportFile(), exportedAt: export3(events).exportedAt, events, folds });
     expect(r.ok).toBe(false);
     expect(r.checks.find((c) => c.id === 2)).toMatchObject({ status: 'fail', detail: expect.stringContaining('missing from the export') });

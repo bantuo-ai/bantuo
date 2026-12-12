@@ -62,7 +62,7 @@ describe('a log with a replay report', () => {
   it('verifies: check 2 recomputes the replays table, check 11 passes and says what it did and did not check', () => {
     const x = export3(matched(20, run()));
     const r = verify(x);
-    expect(VERIFIER_VERSION).toBe('0.19.0');
+    expect(VERIFIER_VERSION).toBe('0.20.0');
     expect(r.ok).toBe(true);
     expect(Object.keys(x.folds)).toContain('replays');
     expect(check(x, 2).detail).toContain('1 replays');

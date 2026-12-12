@@ -160,7 +160,11 @@ export function plantedBodies(): string[] {
   return plantedItems().map((i) => i.body);
 }
 
-/** The planted items, as the pack parses them. `refKeyBytes`: the key their refs are made under (a sweep's is derived from its store key). */
+/**
+ * The planted items, as the pack parses them and a FIRST sweep keeps them. `refKeyBytes`: the key their refs are made under (a
+ * sweep's is derived from its store key). 12/11: the pack's two read "You:" rows (`seenUnder`) are left out: a first sweep
+ * counts them and cards none (`boundSelfRows`).
+ */
 export function plantedItems(refKeyBytes: Uint8Array = new Uint8Array(32)): RawItem[] {
   const now = new Date();
   const out: RawItem[] = [];
@@ -170,7 +174,7 @@ export function plantedItems(refKeyBytes: Uint8Array = new Uint8Array(32)): RawI
     const read = linkedin.PLANTED_PAGES[p.url];
     if (!read) continue;
     const res = linkedin.parsePage(p, read, now, keyedRef(refKeyBytes));
-    out.push(...res.items);
+    out.push(...res.items.filter((i) => i.seenUnder === undefined));
     queue.push(...res.follow);
   }
   return out;

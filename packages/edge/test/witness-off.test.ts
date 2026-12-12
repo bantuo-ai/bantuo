@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseConfig } from '../src/config.ts';
 import { unkeyedGuesses } from './guess-attack.ts';
 import { plantedItems, storedBodiesByHash, type Rig } from './harness.ts';
+import { join } from 'node:path';
+import { SENDER_BUCKET_LABEL } from '@bantuo/core';
+import { blindIndex, senderBucket } from '../src/crypto.ts';
+import { storeKey } from '../src/secrets.ts';
+import { partyIndexInput, Store } from '../src/store.ts';
 import { fixedRig, sha, storyApi, storyHappened, threeSweeps, type Fingerprint } from './witness-helpers.ts';
 
 /**
@@ -28,6 +33,19 @@ import { fixedRig, sha, storyApi, storyHappened, threeSweeps, type Fingerprint }
  * more counter, `doNotEngage`. It is undone below, byte for byte (one line in each record, always 0
  * here: drafting is off in this story), before comparing; every pinned value is UNCHANGED.
  *
+ * 12/11, GAP-191 (a span never overlaps the excerpt): ONE pinned value was re-taken, sweep 1's requests, with
+ * `KEYED.requestsWithTheWord` beside it. The only difference from the value before (`884410ca…`), diffed request by
+ * request: four digests (each posted twice, the 503 retry) no longer carry a span that lay inside their excerpt
+ * (`"spans":[{…}]` became `"spans":[]` on the comment of 317 characters and the three DMs). The invite of 505
+ * characters keeps its span (370 to 446, after the excerpt). The files, schema, record and printed output are unchanged.
+ *
+ * 12/11, GAP-191 after review (a ruling's basis quotes only what the digest sent): FOUR values re-taken, the requests
+ * of sweeps 1 and 2 (with `KEYED.requestsWithTheWord`), and sweep 1's record and printed output. Diffed field by
+ * field: the comment of 317 characters was ruled `settle` with a basis quoting its span 249 to 317, a span the digest
+ * withheld (it crosses the excerpt's end), so the ruling sent characters 280 to 317 and, with the excerpt, the WHOLE
+ * comment. The ruler is now given no span for it; it rules `needs-you`, basis null (posted in sweep 1, and again with
+ * the kept rulings in sweep 2), and the record's and output's `SPAN_BY_INDEX` count is 4, not 5. Nothing else moved.
+ *
  * The story (three sweeps, `threeSweeps`) uses every route the edge posts to: items (with a
  * RETRY after a 503), holds, rulings (with an ERROR ANSWER, a 400, and the kept rulings posted
  * by the next sweep), an OUTCOME, and a baseline REPLAY (its preflight and its report).
@@ -39,8 +57,8 @@ afterEach(async () => { await r?.close(); r = undefined; });
 /** Taken from the tree before the witness was built (see the header). */
 const MAIN = {
   requests: [
-    '884410ca7e89b73e22272ee0291c786ac6e8969498e17bb82c4a3155aff70329',
-    '628794206de2aada055618c9197d2853d01718a0676bb0dc0d10f162252d337c',
+    'ec66921622022ddc4793368294b6563240fde50bb550cedb16bb865354c0afaf',
+    '58a48fd4405d1d2e166c86e0cd2ee446804d67bc7873199dd292611f91b89a6e',
     'e9a3cb939534ed13b59fccebfce16829550b5605590764018631867e7a394b39',
   ],
   files: [
@@ -50,19 +68,19 @@ const MAIN = {
   ],
   schema: '2ab08df8b28d28df54126940c703b9e449e69c47ccb86cf355ac63d5de3db1da',
   record: [
-    'cc61152633a748f30660380b96a5ff48a3a37fe4c91676e143e5a12185af5f4a',
+    '549414d61ee5c10335c5ce03e4792793bdc00cbdd10cf7953c2820ea97d44969',
     'b8f252edf0a7fb427bb48e2ebf67b7a9876d8ede28b9615c8c1719ca75f13e26',
     'a1339ec78507f7043add532eb351dc2385b9d75bbc80fad5fe8770b67fa97f38',
   ],
   printed: [
-    '42bb33716bb40fe15b394f633afdafe69d40f718044dd853006d67914b2bafcd',
+    '540f7d164de631f536c04b0576e17365cc1426d4891d67080aa91e81cb711337',
     'b8c77f5287e8e38e31c9cac7ed584b114486f0d87c07b13319f52376680d7b5b',
     '573c08acb3f397f47e0369d1614b6805b10512c3458c77c4bd887a3d484bb81d',
   ],
 };
 /** The two values the keyed content hash changed, as they stand now (see the note in the test): sweep 1's requests with the keyed word on each digest, and the schema with its two new columns, its new table and its trigger. */
 const KEYED = {
-  requestsWithTheWord: 'b87fa050c04bc3d96f809138e4507c5822319c4d8b902f4fa00b368f17990bfb',
+  requestsWithTheWord: '38a820df9ce84d72e48d05981b4f73133f25863d22e87ad8f27fe78481c271fc',
   schema: '9feecf2645c761a88eaa71213c8d6f42964ca6a6335373a06127b7a4a15afc5f',
 };
 
@@ -109,12 +127,16 @@ describe('witness.enabled off: the edge it was', () => {
    *      store in write-ahead mode). They are left out of the file list this pin compares, as they always were.
    *   9. A REFUSAL THAT IS NEW, with witnessing ON only: an edge does not start witnessing while unkeyed items owe a
    *      post (`witness.startWithUnkeyedOwed`). With the switch off, as here, it is never reached.
+   *  10. GAP-198(e) (12/11): THE SENDER BUCKET on a digest of a NEW store is made under the store key's `bucket` subkey.
+   *      Undone below, digest by digest, from the store's own rows (`bucketsBack`).
+   *  11. GAP-198(e) fix round 1: the SCHEMA of a new store holds the key-scheme-2 guard triggers. Taken out below
+   *      (`withoutGuard`), and asserted by themselves.
    *
    * Everything else is pinned as before: the order and shape of every request, the files, the run record, the output.
    */
   const pinned = (sweeps: Fingerprint[], undo: { requests: (s: string) => string }) => ({
     requests: sweeps.map((s) => sha(undo.requests(s.requests))), files: sweeps.map((s) => sha(s.files.join('\n'))), schema: sha(oldSchema(sweeps[2]!.schema)),
-    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, ''))), printed: sweeps.map((s) => sha(s.printed)),
+    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, '').replace(SELF_ROWS, ''))), printed: sweeps.map((s) => sha(s.printed.replace(SELF_ROWS_LINE, ''))),
   });
   /** GAP-195 (12/11): the run-record purge counter the run record gained. 0 here (no old run record). */
   const GAP195_RUNS = /\n {2}"runsPurged": 0,(?=\n)/;
@@ -124,15 +146,72 @@ describe('witness.enabled off: the edge it was', () => {
   const GAP201_NOTES_COPIED = /\n {2}"contextNotesCopied": 0,(?=\n)/;
   /** B5 (12/10): the one counter the run record gained, as `JSON.stringify(report, null, 2)` writes it. */
   const DNE_COUNTER = /\n {4}"doNotEngage": 0,(?=\n)/;
+  /**
+   * 12/11 fix round of #12253 ("You:" rows, bounded): the record's `selfRows` counts, and the one summary line that says them
+   * (here: the first sweep counts the planted list's two "You:" rows, cards none; the later sweeps call them known and print
+   * nothing). Undone byte for byte; every pinned value is UNCHANGED.
+   */
+  const SELF_ROWS = /\n {2}"selfRows": \{\n {4}"carded": \d+,\n {4}"known": \d+,\n {4}"baseline": \d+,\n {4}"overCap": \d+\n {2}\},(?=\n)/;
+  const SELF_ROWS_LINE = /\n {2}"You:" rows \(the list shows your message last\)[^\n]*(?=\n)/;
   /** B4 (12/10): the two draft-skip counters (`notes`, `rules`) and the rule-hit counts the run record gained. All 0 with drafting off. */
   const B4_SKIPS = /,\n {4}"notes": 0,\n {4}"rules": 0(?=\n {2}\})/;
   const B4_RULE_HITS = /\n {2}"draftRuleHits": \{\n {4}"offer": 0,\n {4}"commitment": 0,\n {4}"date": 0,\n {4}"banned": 0\n {2}\},(?=\n)/;
+  const selfRowsOnce = (sweeps: Fingerprint[]) => {
+    expect(sweeps.map((s) => (s.record.match(SELF_ROWS) ?? []).length)).toEqual([1, 1, 1]);
+    expect(sweeps.map((s) => SELF_ROWS_LINE.test(s.printed))).toEqual([true, false, false]);
+  };
   const dneCounterOnce = (sweeps: Fingerprint[]) => expect(sweeps.map((s) => s.record.split('"doNotEngage"').length - 1)).toEqual([1, 1, 1]);
   /** 1: the two new columns, as SQLite holds the item table's SQL; the new table (with the index SQLite makes for its key) and the trigger are rows of their own. */
   const SCHEME_COLUMN = ', hash_scheme integer not null default 1, hash_rev integer not null default 0';
   const NEW_OBJECTS = ['store_meta', 'sqlite_autoindex_store_meta_1', 'item_unkeyed_writer'];
   const isNew = (line: string) => NEW_OBJECTS.includes((JSON.parse(line) as { name: string }).name);
-  const oldSchema = (schema: string) => schema.split('\n').filter((line) => !isNew(line)).join('\n').replace(SCHEME_COLUMN, '');
+  /**
+   * 11 (GAP-198(e) fix round 1, 12/11): a NEW store is on key scheme 2, and so carries the guard that stops an older
+   * build from writing a sealed value: two triggers per sealed table (`key_scheme_2_<table>_insert`, `_update`). Taken
+   * out of the schema before it is compared; that they are there is asserted by itself (`guardTriggers`).
+   */
+  const isGuard = (line: string) => (JSON.parse(line) as { name: string }).name.startsWith('key_scheme_2_');
+  const withoutGuard = (schema: string) => schema.split('\n').filter((line) => !isGuard(line)).join('\n');
+  const guardTriggers = (schema: string) => schema.split('\n').filter(isGuard).map((line) => (JSON.parse(line) as { name: string }).name).sort();
+  const GUARDS = ['draft_snapshot', 'item', 'thread', 'thread_message'].flatMap((t) => [`key_scheme_2_${t}_insert`, `key_scheme_2_${t}_update`]).sort();
+  const oldSchema = (schema: string) => withoutGuard(schema).split('\n').filter((line) => !isNew(line)).join('\n').replace(SCHEME_COLUMN, '');
+  /**
+   * 10 (GAP-198(e), 12/11). THE SENDER BUCKET of a NEW store is made under the store key's `bucket` subkey, where the edge
+   * before made it under the store key itself (a new store is on key scheme 2 from its first row). Undone below: each
+   * bucket in a request is put back to the bucket the store key itself gives the same party, worked out from the store's
+   * own rows. A store made before keeps its buckets through the upgrade (`gap-198e-subkeys.test.ts`).
+   */
+  const bucketsBack = async (x: Rig): Promise<(s: string) => string> => {
+    const key = await storeKey(x.secrets);
+    const s = new Store(join(x.config.dataDir, 'store.sqlite'), key);
+    // By the digest's external ref (two parties can share a bucket, so a bucket alone cannot say which to put back).
+    const back = new Map<string, { now: string; was: string }>();
+    try {
+      expect(s.keyScheme()).toBe(2);
+      for (const st of ['new', 'extracted', 'posted', 'ruled', 'held', 'done'] as const) {
+        for (const k of s.keysInState(st)) {
+          const it = s.get(k)!;
+          const now = s.senderBucketOf(it.partyKey);
+          if (now === null) continue;
+          back.set(it.externalRef, { now, was: senderBucket(key, blindIndex(key, partyIndexInput(it.party)), SENDER_BUCKET_LABEL) });
+        }
+      }
+    } finally { s.close(); }
+    expect(back.size).toBeGreaterThan(0);
+    let undone = 0;
+    // In a digest the external ref comes before its `patternFields`: each `"externalRef":"…"` owns the first bucket after it.
+    const undo = (text: string) => text.split('"externalRef":"').map((seg, i) => {
+      if (i === 0) return seg;
+      const b = back.get(seg.slice(0, seg.indexOf('"')));
+      if (!b) return seg;
+      return seg.replace(/"sender":"([0-9a-f]{2})"/, (m, got: string) => {
+        if (got !== b.now) throw new Error('a digest carries a bucket its store row does not give');
+        undone++;
+        return `"sender":"${b.was}"`;
+      });
+    }).join('"externalRef":"');
+    return (text) => { const out = undo(text); expect(undone).toBeGreaterThan(0); return out; };
+  };
   /** 2: the word on a digest. */
   const KEYED_WORD = /,"contentKeyed":true(?=[,}])/g;
   const digestsOf = (x: Rig) => x.api.requests.filter((q) => q.path === '/v1/items').flatMap((q) => (JSON.parse(q.raw) as { items: Array<Record<string, unknown>> }).items);
@@ -158,10 +237,12 @@ describe('witness.enabled off: the edge it was', () => {
     const sweeps = await threeSweeps(r);
     // The story is the one the header says: each route was used.
     expect(storyHappened(r)).toEqual({ items: 2, holds: 1, rulings: 2, outcomes: 1, preflights: 1, replays: 1, replayReports: 1, rulingsTaken: 7 });
-    const got = pinned(sweeps, { requests: (s) => s.replace(KEYED_WORD, '') });
+    const undoBuckets = await bucketsBack(r);
+    const got = pinned(sweeps, { requests: (s) => undoBuckets(s.replace(KEYED_WORD, '')) });
     if (process.env['BANTUO_PRINT_PINS']) console.log(`PINS ${JSON.stringify(got)}`);
     expect(got).toEqual(MAIN);
     dneCounterOnce(sweeps);
+    selfRowsOnce(sweeps);
     // What was undone, counted: the word once on each of the twenty digests (ten items, posted twice: the retry), nowhere else; the columns once.
     expect(digestsOf(r)).toHaveLength(20);
     expect(digestsOf(r).every((d) => d['contentKeyed'] === true)).toBe(true);
@@ -169,11 +250,12 @@ describe('witness.enabled off: the edge it was', () => {
     expect(sweeps.map((s) => s.requests).join('\n').split('contentKeyed')).toHaveLength(21);
     expect(sweeps[2]!.schema.split(SCHEME_COLUMN)).toHaveLength(2);
     // The trigger's own text names the two columns too; outside the new objects each is named once, in the item table.
-    const rest = sweeps[2]!.schema.split('\n').filter((line) => !isNew(line)).join('\n');
+    const rest = withoutGuard(sweeps[2]!.schema).split('\n').filter((line) => !isNew(line)).join('\n');
     expect([rest.split('hash_scheme').length, rest.split('hash_rev').length]).toEqual([2, 2]);
     expect(sweeps[2]!.schema.split('\n').filter(isNew).map((line) => (JSON.parse(line) as { type: string; name: string })).map((o) => `${o.type} ${o.name}`).sort()).toEqual(['index sqlite_autoindex_store_meta_1', 'table store_meta', 'trigger item_unkeyed_writer']);
-    // As they stand, sweep 1's requests and the schema are these (and only these two differ from the values above).
-    expect({ requests: sweeps.map((s) => sha(s.requests)), schema: sha(sweeps[2]!.schema) }).toEqual({ requests: [KEYED.requestsWithTheWord, MAIN.requests[1], MAIN.requests[2]], schema: KEYED.schema });
+    // As they stand (but for the buckets, 10: a new store's are under the bucket subkey), sweep 1's requests and the schema are these (and only these two differ from the values above).
+    expect({ requests: sweeps.map((s) => sha(undoBuckets(s.requests))), schema: sha(withoutGuard(sweeps[2]!.schema)) }).toEqual({ requests: [KEYED.requestsWithTheWord, MAIN.requests[1], MAIN.requests[2]], schema: KEYED.schema });
+    expect(guardTriggers(sweeps[2]!.schema)).toEqual(GUARDS);
     await hashesAreKeyed(r);
     saidOutright(sweeps);
   });
@@ -182,10 +264,34 @@ describe('witness.enabled off: the edge it was', () => {
     r = await fixedRig({}, { ...storyApi(), noContentKeyed: true });
     const sweeps = await threeSweeps(r);
     expect(storyHappened(r)).toEqual({ items: 2, holds: 1, rulings: 2, outcomes: 1, preflights: 1, replays: 1, replayReports: 1, rulingsTaken: 7 });
-    expect(pinned(sweeps, { requests: (s) => s })).toEqual(MAIN);
+    const undoBuckets = await bucketsBack(r);
+    expect(pinned(sweeps, { requests: undoBuckets })).toEqual(MAIN);
+    expect(guardTriggers(sweeps[2]!.schema)).toEqual(GUARDS);
     dneCounterOnce(sweeps);
+    selfRowsOnce(sweeps);
+    // GAP-191: no posted span overlaps its digest's excerpt or another span, and some span is still sent (the invite's ask after its excerpt).
+    const ds = digestsOf(r) as Array<{ excerpt?: string; spans: Array<{ start: number; end: number }> }>;
+    for (const d of ds) {
+      const n = d.excerpt?.length ?? 0;
+      expect(d.spans.every((x) => x.start >= n)).toBe(true);
+      expect(d.spans.every((x, i) => d.spans.every((y, j) => i === j || x.end <= y.start || y.end <= x.start))).toBe(true);
+    }
+    expect(ds.some((d) => d.spans.length > 0)).toBe(true);
+    // GAP-191 (after review): a ruling's basis quotes only a span its item's digest sent, or one wholly inside that digest's
+    // excerpt; with the excerpt and the spans, it never completes the body. (The comment of 317 characters is the case.)
+    const byHash = new Map(ds.map((d) => [String((d as Record<string, unknown>)['contentHash']), d]));
+    const bases = r.api.rulings.map((q) => q as { contentHash: string; basis: { span?: { start: number; end: number } } | null });
+    let quoted = 0;
+    for (const q of bases) {
+      const s = q.basis?.span;
+      if (!s) continue;
+      quoted++;
+      const d = byHash.get(q.contentHash)!;
+      expect(s.end <= (d.excerpt?.length ?? 0) || d.spans.some((x) => x.start === s.start && x.end === s.end)).toBe(true);
+    }
+    expect(quoted).toBeGreaterThan(0);
     expect(sweeps.map((s) => s.requests).join('\n')).not.toContain('contentKeyed');
-    expect(sha(sweeps[2]!.schema)).toBe(KEYED.schema);
+    expect(sha(withoutGuard(sweeps[2]!.schema))).toBe(KEYED.schema);
     // The hash is keyed all the same: keyed is the only way this build hashes.
     await hashesAreKeyed(r);
     saidOutright(sweeps);

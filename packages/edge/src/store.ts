@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { canonicalBytes, hashCanonical, HEX256, SENDER_BUCKET_LABEL, type Hex256, type Ruling } from '@bantuo/core';
 import type { RawItem, RawParty, ThreadMessage, ThreadRead } from '@bantuo/packs';
 import { tightenDir } from './lock.ts';
-import { blindIndex, contentKey, keyedContentHash, open, seal, senderBucket } from './crypto.ts';
+import { blindIndex, contentKey, keyedContentHash, open, seal, senderBucket, storeKeys, type StoreKeys } from './crypto.ts';
 import type { ExtractRecord } from './extract.ts';
 
 /**
@@ -458,6 +458,49 @@ export function sameLocalDay(a: Date, b: Date): boolean {
 
 const norm = (s: string) => s.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
+/**
+ * GAP-198(e), fix round 1: A BUILD THAT DOES NOT KNOW THE SUBKEYS CANNOT WRITE A STORE THAT IS ON THEM. Documenting it
+ * was not enough (the founder runs several clones of the repo on one machine). So the refusal is in the file itself: on
+ * a store of key scheme 2, every write of a sealed value (an insert into a table that holds one, an update of a sealed
+ * column) runs a trigger that calls `STORE_BUILD_FN`, an SQL function only this build registers on its connection
+ * (`registerStoreBuild`). Any other connection, an older edge among them, cannot even PREPARE such a statement: SQLite
+ * says `no such function: bantuo_store_key_scheme_2_build_required`, and nothing is written. That is stronger than a
+ * column the build fills in: a column an older build leaves at its default is a rule the older build never hears of,
+ * whereas a function it lacks stops its statement whatever it writes. Updates that seal nothing (a state, an id, a time)
+ * are not guarded: they cannot mix keys. A scheme-1 store has no such trigger, so the build before can still run on it
+ * (that is the way back: the backup the upgrade writes is taken before the triggers exist).
+ */
+export const STORE_BUILD_FN = 'bantuo_store_key_scheme_2_build_required';
+export function registerStoreBuild(db: DatabaseSync): void {
+  db.function(STORE_BUILD_FN, { deterministic: true }, () => 1);
+}
+/** The sealed tables and, for each, its sealed columns (and the keyed index columns written with them). */
+export const SEALED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  item: ['party_key', 'party_enc', 'body_enc', 'extract_enc', 'ruling_enc'],
+  thread: ['participant_enc', 'summary_enc', 'href_enc'],
+  thread_message: ['hash', 'content_enc'],
+  draft_snapshot: ['draft_enc', 'profile_enc', 'anchor_message'],
+  witness_pending: ['body_enc'],
+};
+/** The guard's triggers, on every sealed table this file has. Idempotent. Only ever on a store of key scheme 2. */
+export function installKeySchemeGuard(db: DatabaseSync): void {
+  for (const [t, cols] of Object.entries(SEALED_COLUMNS)) {
+    if (!db.prepare(`select 1 from sqlite_master where type = 'table' and name = ?`).get(t)) continue;
+    db.exec(`
+      create trigger if not exists key_scheme_2_${t}_insert before insert on ${t} begin select ${STORE_BUILD_FN}(); end;
+      create trigger if not exists key_scheme_2_${t}_update before update of ${cols.join(', ')} on ${t} begin select ${STORE_BUILD_FN}(); end;
+    `);
+  }
+}
+
+/**
+ * What each blind index of the store is an HMAC OF (GAP-198(e): spelled once, so the key upgrade in `rekey.ts` rebuilds
+ * exactly the input the store indexes). Only the key changes with the scheme; these inputs never do.
+ */
+export const partyIndexInput = (party: RawParty): string => (party.handle ? `h:${norm(party.handle)}` : `n:${norm(party.name ?? '')}`);
+export const threadMessageIndexInput = (m: Pick<ThreadMessage, 'speaker' | 'time' | 'text'>, day: string): string => `thread-message/v2\n${m.speaker}\n${day}\n${m.time}\n${m.text}`;
+export const seatMarkInput = (token: string): string => `seat-token\n${token}`;
+
 interface Row {
   key: string; channel: string; kind: string; external_ref: string; deep_link: string; thread_ref: string | null;
   manifest_hash: string; party_key: string; party_enc: Uint8Array; body_enc: Uint8Array; content_hash: string;
@@ -467,7 +510,10 @@ interface Row {
 
 export class Store {
   private readonly db: DatabaseSync;
-  private readonly key: Buffer;
+  /** The store key from the keychain. Used directly only to derive keys (`keys`, `hashKey`); on scheme 1, `keys` are all this key. */
+  private readonly rawKey: Buffer;
+  /** GAP-198(e): the key of each job (`storeKeys` in `crypto.ts`), by this store's key scheme. */
+  private keys: StoreKeys;
   /** The key content hashes are made under: derived from the store key, never stored, never sent. */
   private readonly hashKey: Buffer;
 
@@ -476,11 +522,15 @@ export class Store {
    * sweep passes its own start, so the mark lines up with the sweep ids of its settled logs).
    */
   constructor(file: string, key: Buffer, now: Date = new Date()) {
-    this.key = key;
+    this.rawKey = key;
     this.hashKey = contentKey(key);
     // GAP-195: the folder is its owner's only (0700, an existing one tightened), and so is the database (0600).
     if (file !== ':memory:') { mkdirSync(dirname(file), { recursive: true, mode: STORE_DIR_MODE }); tightenDir(dirname(file)); }
     this.db = new DatabaseSync(file);
+    // GAP-198(e) fix round 1: this connection is a build that knows the subkeys (the guard triggers call this function).
+    registerStoreBuild(this.db);
+    // GAP-198(e): a store with no item table yet is NEW, and is on key scheme 2 from its first row.
+    const fresh = !this.db.prepare(`select 1 from sqlite_master where type = 'table' and name = 'item'`).get();
     this.db.exec(`
       pragma journal_mode = wal;
       pragma secure_delete = on;
@@ -537,6 +587,13 @@ export class Store {
       );
       create index if not exists outcome_obs_state on outcome_obs (state);
     `);
+    // GAP-198(e): the store's key scheme. A store made before has none and is scheme 1 until `upgradeStoreKeys` (`rekey.ts`)
+    // moves it, once; a new store is 2 from its first row. Written here, so the file says which it is, before anything below
+    // (the keyed-hash migration) seals or indexes a value.
+    this.db.prepare(`insert or ignore into store_meta (k, v) values ('key_scheme', ?)`).run(fresh ? '2' : '1');
+    this.keys = storeKeys(key, this.keyScheme());
+    // On key scheme 2, no other build may write a sealed value (`installKeySchemeGuard`).
+    if (this.keyScheme() === 2) installKeySchemeGuard(this.db);
     // T4 P5: the three outcome tables are added in place to a store made before them (`create table if not exists`).
     // Nothing is migrated INTO them: a ruling posted before P5 has no ruling id here (it was not kept), so it is not watched.
     // Columns added after the first build of the thread tables (review of #11362): added in place to a store that has them without.
@@ -600,6 +657,25 @@ export class Store {
   private setMeta(k: string, v: string) {
     this.db.prepare('insert into store_meta (k, v) values (?, ?) on conflict (k) do update set v = excluded.v').run(k, v);
   }
+  /**
+   * 12/11 fix round ("bounded" "You:" cards). Whether the first sweep of a build that cards "You:" rows has read its
+   * pages (`selfBaselineDone`), and the item keys of the "You:" rows that sweep counted without carding (`selfSeen`):
+   * keyed refs only (the ref maker is keyed), at most one list's worth. A row remembered here is a conversation Bantuo
+   * has seen: it is never carded, changed or not.
+   */
+  selfBaselineDone(): boolean { return this.meta('self_baseline_at') !== null; }
+  setSelfBaselineDone(at: Date) { if (!this.selfBaselineDone()) this.setMeta('self_baseline_at', `${at.toISOString().slice(0, 19)}Z`); }
+  selfSeen(key: string): boolean { return this.selfSeenKeys().includes(key); }
+  markSelfSeen(keys: readonly string[]) {
+    if (!keys.length) return;
+    this.setMeta('self_seen', JSON.stringify([...new Set([...this.selfSeenKeys(), ...keys])]));
+  }
+  private selfSeenKeys(): string[] {
+    try { const v: unknown = JSON.parse(this.meta('self_seen') ?? '[]'); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+  }
+  /** Whether any item is stored under this key (any state). */
+  hasItem(key: string): boolean { return this.db.prepare('select 1 from item where key = ?').get(key) !== undefined; }
+
   /** Since when (a whole second) this store's new hashes are keyed. */
   keyedSince(): string | null { return this.meta('keyed_since'); }
   /**
@@ -696,7 +772,7 @@ export class Store {
    * superseded watch's hash is ever asked.
    */
   private supersededHash(unkeyed: string): string {
-    return blindIndex(this.key, `superseded-content-hash/v1\n${unkeyed}`);
+    return blindIndex(this.keys.superseded, `superseded-content-hash/v1\n${unkeyed}`);
   }
 
   /** One scheme-1 row to scheme 2, with every copy of its hash. Inside the caller's transaction. Returns whether the row was scheme 1. */
@@ -769,19 +845,48 @@ export class Store {
     this.db.close();
   }
 
-  /** The party's match key: a keyed hash of its handle, else its name. Never the name itself. */
-  /** A-3: the sender bucket of a stored item's party key (2 hex characters), or null when the row holds no party key. The only form of "who sent it" that leaves this machine. */
+  /**
+   * GAP-191: the hash a hold carries in place of text when it has no exact quote of the instruction (`Hold.ref`): of
+   * `body.slice(start, end)`, KEYED under the content key and the item's subkey (as its content hash is), over the
+   * canonical `{holdRef: text}` (never the form a content hash covers). Someone who guesses the text cannot recompute it;
+   * this machine can show which stretch the hold meant.
+   */
+  holdRefHash(key: string, text: string): Hex256 {
+    return keyedContentHash(this.hashKey, key, canonicalBytes({ holdRef: text })) as Hex256;
+  }
+
+  /**
+   * A-3: the sender bucket of a stored item's party key (2 hex characters), or null when the row holds no party key. The
+   * only form of "who sent it" that leaves this machine.
+   *
+   * GAP-198(e): the ledger counts one case per bucket, and the buckets it holds were made under the store key. A party
+   * this store knew when it was upgraded keeps the bucket it had (`sender_pin`, written by the upgrade, keyed by the
+   * party's NEW key): a new bucket would make one sender count as two. A party first seen after it gets a bucket under
+   * the `bucket` subkey. A pin goes when the last item of its party goes (`purge`).
+   */
   senderBucketOf(partyKey: string): string | null {
-    return typeof partyKey === 'string' && HEX256.test(partyKey) ? senderBucket(this.key, partyKey, SENDER_BUCKET_LABEL) : null;
+    if (typeof partyKey !== 'string' || !HEX256.test(partyKey)) return null;
+    if (this.hasPins()) {
+      const pin = this.db.prepare('select bucket from sender_pin where party_key = ?').get(partyKey) as { bucket: string } | undefined;
+      if (pin) return pin.bucket;
+    }
+    return senderBucket(this.keys.bucket, partyKey, SENDER_BUCKET_LABEL);
+  }
+  private hasPins(): boolean {
+    return !!this.db.prepare(`select 1 from sqlite_master where type = 'table' and name = 'sender_pin'`).get();
   }
 
+  /** GAP-198(e): this store's key scheme (1, the store key does every job; 2, a subkey per job). */
+  keyScheme(): 1 | 2 { return this.meta('key_scheme') === '2' ? 2 : 1; }
+
+  /** The party's match key: a keyed hash of its handle, else its name. Never the name itself. */
   partyKey(party: RawParty): string {
-    return blindIndex(this.key, party.handle ? `h:${norm(party.handle)}` : `n:${norm(party.name ?? '')}`);
+    return blindIndex(this.keys.party, partyIndexInput(party));
   }
 
-  private sealCol(key: string, col: string, v: unknown) { return seal(this.key, JSON.stringify(v), `${key}#${col}`); }
+  private sealCol(key: string, col: string, v: unknown) { return seal(this.keys.aead, JSON.stringify(v), `${key}#${col}`); }
   private openCol<T>(key: string, col: string, v: Uint8Array | null): T | null {
-    return v ? (JSON.parse(open(this.key, v, `${key}#${col}`)) as T) : null;
+    return v ? (JSON.parse(open(this.keys.aead, v, `${key}#${col}`)) as T) : null;
   }
 
   private decode(r: Row): StoredItem {
@@ -821,6 +926,16 @@ export class Store {
    * switch). Different, or a row not seen before: the new observation is hashed KEYED, and
    * the row is scheme 2 from then on.
    */
+  /**
+   * Whether `raw` would upsert as `unchanged` (the stored item has its kind and content hash), without writing
+   * anything. The same test `upsert` makes. Used to re-pair a group of same-name rows (`repairSlots`, 12/11).
+   */
+  wouldBeUnchanged(channel: string, raw: RawItem): boolean {
+    const key = itemKey(channel, raw.externalRef);
+    const prev = this.db.prepare('select content_hash, kind, hash_scheme from item where key = ?').get(key) as { content_hash: string; kind: string; hash_scheme: number } | undefined;
+    return !!prev && prev.kind === raw.kind && prev.content_hash === (Number(prev.hash_scheme) === 2 ? this.keyedHash(key, raw) : unkeyedItemContentHash(raw));
+  }
+
   upsert(channel: string, manifestHash: string, raw: RawItem, flags: (partyKey: string, key: string) => Flags, now: Date): UpsertStatus {
     const key = itemKey(channel, raw.externalRef);
     const t = now.toISOString();
@@ -934,7 +1049,7 @@ export class Store {
    * of the read (L1): two equal messages on different days are different messages.
    */
   threadMessageHash(m: Pick<ThreadMessage, 'speaker' | 'time' | 'text' | 'day'>, now: Date): string {
-    return blindIndex(this.key, `thread-message/v2\n${m.speaker}\n${dayKey(m.day, now)}\n${m.time}\n${m.text}`);
+    return blindIndex(this.keys.message, threadMessageIndexInput(m, dayKey(m.day, now)));
   }
 
   /**
@@ -990,7 +1105,7 @@ export class Store {
         const m = read.messages[at]!;
         const ord = base + i;
         ins.run(itemKey, ord, m.speaker, hashes[at]!, gap && i === 0 ? 1 : 0,
-          seal(this.key, JSON.stringify({ time: m.time, text: m.text, ...(m.day !== undefined ? { day: m.day } : {}) }), `${itemKey}#thread-message#${ord}`));
+          seal(this.keys.aead, JSON.stringify({ time: m.time, text: m.text, ...(m.day !== undefined ? { day: m.day } : {}) }), `${itemKey}#thread-message#${ord}`));
       });
       // The cap: the oldest go.
       if (over > 0) {
@@ -1034,7 +1149,7 @@ export class Store {
       startMissing: r.start_missing === 1, updatedAt: r.updated_at, summary: this.openCol<string>(itemKey, 'thread-summary', r.summary_enc),
       summaryAt: r.summary_at, summaryStale: r.summary_stale === 1, screenHit: r.screen_hit, readFor: r.read_for ?? null,
       messages: rows.map((m) => {
-        const c = JSON.parse(open(this.key, m.content_enc, `${itemKey}#thread-message#${m.ord}`)) as { time: string; text: string; day?: string };
+        const c = JSON.parse(open(this.keys.aead, m.content_enc, `${itemKey}#thread-message#${m.ord}`)) as { time: string; text: string; day?: string };
         return { ord: m.ord, speaker: m.speaker as 'self' | 'other', hash: m.hash, gapBefore: m.gap_before === 1, time: c.time, text: c.text, ...(c.day !== undefined ? { day: c.day } : {}) };
       }),
     };
@@ -1268,6 +1383,8 @@ export class Store {
     for (const t2 of PER_ITEM_TABLES) this.db.exec(`delete from ${t2} where item_key not in (select key from item)`);
     // F7 piece 3: the kept body of an unanswered request goes by the same rule as everything sealed here (only in a store that witnessed).
     if (this.witnessed()) this.db.prepare('delete from witness_pending where at < ?').run(t);
+    // GAP-198(e): a party's pinned sender bucket goes with the last item of its party.
+    if (this.hasPins()) this.db.exec('delete from sender_pin where party_key not in (select party_key from item)');
     return n;
   }
 
@@ -1304,7 +1421,7 @@ export class Store {
     return !!this.db.prepare(`select 1 from sqlite_master where type = 'table' and name = 'witness_meta'`).get();
   }
   /** A keyed mark of the seat token (never the token): the same token is the same seat, so the edge knows its seat before the ledger says it. */
-  tokenMark(token: string): string { return blindIndex(this.key, `seat-token\n${token}`); }
+  tokenMark(token: string): string { return blindIndex(this.keys.seatMark, seatMarkInput(token)); }
 
   enableWitness() {
     const cols = (this.db.prepare('pragma table_info(item)').all() as Array<{ name: string }>).map((c) => c.name);
@@ -1319,6 +1436,8 @@ export class Store {
       create table if not exists witness_pending (post text primary key, n integer not null, route text not null, body_enc blob not null, tries integer not null default 0, at text not null default '');
       create table if not exists witness_meta (k text primary key, v text not null);
     `);
+    // GAP-198(e) fix round 1: the pending bodies are sealed too.
+    if (this.keyScheme() === 2) installKeySchemeGuard(this.db);
   }
 
   /** What the item row holds for the witness. */

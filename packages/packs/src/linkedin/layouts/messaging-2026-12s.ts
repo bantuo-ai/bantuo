@@ -33,8 +33,25 @@ import { openedThread } from './thread-pane-2026-12s.ts';
 // node's one child (four text nodes), and the page text shows `Sponsored <preview>` on one
 // line. Before, that row failed the shape check (`item_shape`) on every sweep. Now the badge
 // makes it `sponsored` (counted, never an item); its body is located like any row's.
-// Read rows where the person had the last word are `self_last`; read rows whose last speaker
-// cannot be told are `speaker_unknown`. `last-speaker` stays labelled as INFERRED (F14).
+// Read rows whose last speaker cannot be told are `speaker_unknown`. `last-speaker` stays
+// labelled as INFERRED (F14).
+//
+// 12/11 (founder decisions; the capture of 12/11 showed the `You:` marker is TEXT ONLY, the start
+// of the preview node's name, and the list rows carry no link or id at all):
+//   - a READ row whose preview starts `You: ` (or `You sent`) is no longer dropped as `self_last`:
+//     it is an item (and a card), under a ref family of its own, so the conversation's item and
+//     its outcome watch are untouched. A few extra cards for threads already answered is the
+//     accepted cost. No read before the card confirms it: the one read that confirms the
+//     person's own message by structure (the outcome read, `expect: 'self'`) needs a ruling's
+//     binding and anchor, and runs after the sweep's cards are made;
+//   - an UNREAD row is never `self`, whatever its preview says (`lastSpeaker`);
+//   - rows that share a name are each kept as an item, by slot (`RawItem.refSlots`), never
+//     dropped together as `duplicate_ref`.
+// Fix round (founder decision "bounded"): a "You:" row's item carries `seenUnder` and is only a
+// candidate; the edge cards it only for a conversation never stored, after its first sweep, at
+// most three a sweep (`edge/src/selfrows.ts`), and counts every other one as `self_last`. A
+// same-name row carries the page field `same-name: yes`, for the card's line and for the edge's
+// SENDER_UNVERIFIED check.
 //
 // The section fails (`parse_ambiguous`) only when there is no usable structure (none, or F10:
 // a line that is not one node), or no `Messaging` heading with a list after it.
@@ -97,6 +114,9 @@ export const MESSAGING_2026_12S_MARKERS = {
 
 const M = MESSAGING_2026_12S_MARKERS;
 
+/** The slots of a name a "You:" row's `seenUnder` lists at the least (12/11 fix round): a store may hold a slot of a group bigger than this read shows. */
+export const SEEN_SLOTS = 8;
+
 /** Who wrote a row's last message, INFERRED from its preview's opening words (F14): never a page fact. */
 export type LastSpeaker = 'self' | 'other' | 'unknown';
 export type RowKind = 'dm' | 'sponsored' | 'group';
@@ -113,11 +133,15 @@ export function rowKind(name: string, sponsored: boolean): RowKind {
   return 'dm';
 }
 
-/** `self` for `You: …`/`You sent …`; `unknown` for empty, another "you" start, or a group; else `other`. */
-export function lastSpeaker(name: string, preview: string): LastSpeaker {
+/**
+ * `self` for `You: …`/`You sent …`; `unknown` for empty, another "you" start, or a group; else `other`.
+ * 12/11 (founder decision): an UNREAD row is never `self`. A new message from the other person is what makes a row
+ * unread, and a preview's opening words are theirs to write: such a row reads `unknown`.
+ */
+export function lastSpeaker(name: string, preview: string, unread = false): LastSpeaker {
   const p = preview.trim();
   if (!p) return 'unknown';
-  if (M.selfLast.test(p)) return 'self';
+  if (M.selfLast.test(p)) return unread ? 'unknown' : 'self';
   if (M.selfOther.test(p)) return 'unknown';
   if (rowKind(name, false) === 'group') return 'unknown';
   return 'other';
@@ -288,35 +312,87 @@ export function parseMessagingList(text: string, links: string | undefined, navi
   const outcomeRows: OutcomeRow[] = [];
   const confirmPages: Record<string, PageSpec> = {};
   const { conversations: convs, rowNames, ambiguous, itemSkips, noMessage } = parseConversations(text, links);
+  // The CONVERSATION's ref: its own thread link's id, else its name. Outcome rows, confirm offers and thread offers are
+  // keyed by it, and are made only for a row with a thread link or a name no other row shows (E4), as before.
   const refOf = (c: Conversation) => (c.threadId ? `dm:${c.threadId}` : ref('dm-list', c.name));
   const skipped = new Map<string, number>();
   if (noMessage) skipped.set('no-message', noMessage);
   let speakerUnknown = 0;
   // E4: a name stands for one conversation only when ONE row of the structure's list shows it, parsed or not.
   const nameUnique = (name: string) => rowNames.get(name) === 1;
+
+  // Pass 1: which rows become items, and in which ref family.
+  //   `dm`    the conversation's own family: the other person spoke last, or the row is unread.
+  //   `self`  (founder decision 12/11) a READ row whose preview starts `You: ` / `You sent`. It was dropped as `self_last`;
+  //           the words are the sender's to write, so it is now an item (a card) like any other. Under a ref family of
+  //           its own (`dm-self:` / `dm-list-self`): the conversation's item keeps the content its ruling was made on,
+  //           so the outcome step still finds it (`itemOf`) and records `replied` by list, and confirms it by its
+  //           bound read, exactly as before. `last-speaker` stays `self`, INFERRED (F14): no outcome is watched on it.
+  type Row = { readonly c: Conversation; readonly kind: RowKind; readonly speaker: LastSpeaker; readonly family: 'dm' | 'self' };
+  const rows: Row[] = [];
   for (const c of convs) {
     const kind = rowKind(c.name, c.sponsored === true);
     if (kind === 'sponsored') { skipped.set(kind, (skipped.get(kind) ?? 0) + 1); continue; }
-    const speaker = lastSpeaker(c.name, c.preview);
+    // 12/11: an unread row is never read as the person having spoken last, whatever its preview says.
+    const speaker = lastSpeaker(c.name, c.preview, c.unread);
     const outcome = listOutcome(c, kind, speaker, nameUnique(c.name), refOf(c));
     if (outcome) {
       outcomeRows.push(outcome.row);
       if (outcome.confirm) confirmPages[outcome.row.itemRef] = outcome.confirm;
     }
-    if (!c.unread) {
-      if (speaker === 'self') { skipped.set('self_last', (skipped.get('self_last') ?? 0) + 1); continue; }
-      if (speaker === 'unknown') { speakerUnknown++; continue; }
-    }
+    if (!c.unread && speaker === 'unknown') { speakerUnknown++; continue; }
+    rows.push({ c, kind, speaker, family: speaker === 'self' ? 'self' : 'dm' });
+  }
+
+  // Pass 2: the item refs. A row with its own thread link is keyed by it; a row whose name no other row of the
+  // structure's list shows, by that name. Rows that SHARE a name with no thread link (12/11) are each kept as an item:
+  // each takes a SLOT of the name's group, in list order (slot 0 is the name's own ref, so the conversation the name
+  // stood for keeps its history), and the edge re-pairs the group against its store before upserting
+  // (`RawItem.refSlots`). Before, they shared one ref and the edge dropped them all. Never keyed from the preview.
+  const base = (r: Row) => (r.c.threadId ? `${r.family === 'self' ? 'dm-self' : 'dm'}:${r.c.threadId}` : ref(r.family === 'self' ? 'dm-list-self' : 'dm-list', r.c.name));
+  const slotRef = (r: Row, k: number) => (k === 0 ? base(r) : ref(r.family === 'self' ? 'dm-list-self-slot' : 'dm-list-slot', r.c.name, String(k)));
+  const itemRefs = new Map<Row, { readonly ref: string; readonly slots?: readonly string[] }>();
+  const groups = new Map<string, Row[]>();
+  for (const r of rows) {
+    if (r.c.threadId || nameUnique(r.c.name)) { itemRefs.set(r, { ref: base(r) }); continue; }
+    const g = `${r.family}\n${r.c.name}`;
+    groups.set(g, [...(groups.get(g) ?? []), r]);
+  }
+  for (const g of groups.values()) {
+    const slots = g.map((r, k) => slotRef(r, k));
+    g.forEach((r, k) => itemRefs.set(r, { ref: slots[k]!, ...(g.length > 1 ? { slots } : {}) }));
+  }
+  // What `mayMarkRead` names: the conversation's ref, as before; none for a row of a same-name group (its name is no ref).
+  const slotted = new Set(rows.filter((r) => itemRefs.get(r)!.slots !== undefined).map((r) => r.c));
+
+  // 12/11 fix round (bounded): every ref the conversation of a "You:" row may already be stored under, in either family
+  // (`RawItem.seenUnder`): its thread link's two refs, or its name's ref and its slots (at least `SEEN_SLOTS`, more when
+  // this read shows more rows of the name). The edge cards a "You:" row only when none of them holds an item.
+  const seenUnder = (c: Conversation): string[] => {
+    if (c.threadId) return [`dm:${c.threadId}`, `dm-self:${c.threadId}`];
+    const k = Math.max(SEEN_SLOTS, rowNames.get(c.name) ?? 1);
+    const slots = (fam: string) => Array.from({ length: k }, (_, i) => ref(fam, c.name, String(i + 1)));
+    return [ref('dm-list', c.name), ref('dm-list-self', c.name), ...slots('dm-list-slot'), ...slots('dm-list-self-slot')];
+  };
+
+  for (const r of rows) {
+    const { c, kind, speaker } = r;
+    const { ref: itemRef, slots } = itemRefs.get(r)!;
+    // 12/11 fix round: a name another row of the structure's list shows (no thread link): said on the card as a page
+    // field (`same-name: yes`, a word, never text), and the edge keeps a settle from standing on it (SENDER_UNVERIFIED).
+    const sameName = !c.threadId && !nameUnique(c.name);
     items.push({
       kind: 'dm',
-      externalRef: refOf(c),
+      externalRef: itemRef,
       body: text.slice(c.start, c.end),
       party: { name: c.name },
       deepLink: deepLink('dm', c.threadId ? { threadId: c.threadId } : {}),
       personWritten: true,
-      fields: { unread: c.unread ? 'yes' : 'no', 'last-speaker': speaker },
+      fields: { unread: c.unread ? 'yes' : 'no', 'last-speaker': speaker, ...(sameName ? { 'same-name': 'yes' } : {}) },
       changeBasis: [c.name, c.preview],
       ...(c.threadId ? { threadRef: c.threadId } : {}),
+      ...(slots ? { refSlots: slots } : {}),
+      ...(r.family === 'self' ? { seenUnder: seenUnder(c) } : {}),
     });
     // E5: a row with its own thread link is offered no page (the page at that address has no parser that does not guess).
     if (!c.threadId && kind === 'dm' && speaker === 'other' && nameUnique(c.name)) {
@@ -327,7 +403,7 @@ export function parseMessagingList(text: string, links: string | undefined, navi
   const opened = openedThread(navigateResult) ?? openedThread(frameOf(text).url);
   const itemSkipped = itemSkips.list();
   return {
-    items, follow, mayMarkRead: [listMarksRead(convs, opened, refOf)],
+    items, follow, mayMarkRead: [listMarksRead(convs, opened, (c) => (slotted.has(c) ? undefined : refOf(c)))],
     ...(skipped.size ? { skipped: [...skipped].map(([what, count]) => ({ section: 'messaging', what, count })) } : {}),
     ...(speakerUnknown ? { undetermined: [{ section: 'messaging', code: 'speaker_unknown' as const, count: speakerUnknown }] } : {}),
     ...(itemSkipped ? { itemSkipped } : {}),
@@ -356,18 +432,19 @@ function listOutcome(c: Conversation, kind: RowKind, speaker: LastSpeaker, nameU
   return { row: { kind: 'dm', outcome: 'replied', basis: 'list', itemRef }, ...(confirm ? { confirm } : {}) };
 }
 
-function listMarksRead(convs: Conversation[], opened: string | undefined, refOf: (c: Conversation) => string): MarkedRead {
+function listMarksRead(convs: Conversation[], opened: string | undefined, refOf: (c: Conversation) => string | undefined): MarkedRead {
+  const itemRefOf = (c: Conversation) => { const r = refOf(c); return r !== undefined ? { itemRef: r } : {}; };
   if (opened) {
     const c = convs.find((x) => x.threadId === opened);
     return {
       page: 'messaging', basis: 'navigate-result', threadId: opened, deepLink: deepLink('dm', { threadId: opened }),
-      ...(c ? { itemRef: refOf(c), unread: c.unread } : {}),
+      ...(c ? { ...itemRefOf(c), unread: c.unread } : {}),
     };
   }
   const top = convs[0];
   if (top) {
     return {
-      page: 'messaging', basis: 'top-row', itemRef: refOf(top), unread: top.unread,
+      page: 'messaging', basis: 'top-row', ...itemRefOf(top), unread: top.unread,
       deepLink: deepLink('dm', top.threadId ? { threadId: top.threadId } : {}), ...(top.threadId ? { threadId: top.threadId } : {}),
     };
   }

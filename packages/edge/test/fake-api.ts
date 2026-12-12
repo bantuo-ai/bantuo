@@ -51,6 +51,8 @@ export interface FakeApiOptions {
   reuseFirst?: Record<string, number>;
   /** Every request answers 503. */
   down?: boolean;
+  /** GAP-193(e): the plan's `killSwitch`, as given (any JSON, to test a malformed one). Absent: every switch off. */
+  killSwitch?: unknown;
   /** Every request answers 401 SEAT_REVOKED. */
   revoked?: boolean;
   /** With `revoked`: the `code` the 401 carries instead of SEAT_REVOKED (any JSON value; GAP-205). */
@@ -252,7 +254,7 @@ export class FakeApi {
     const bad = (where: string): [number, unknown] => [400, { code: 'BAD_REQUEST', message: `invalid body at: ${where}` }];
     if (method === 'GET' && path === '/v1/sweep/plan') {
       return [200, {
-        vocabularyVersion: 1, rules: [], decisionTypes: [], precedents: [], plantedMarkers: [], killSwitch: { person: false, channels: { linkedin: false, email: false, x: false } }, cursors: {}, budget: null, labels: {},
+        vocabularyVersion: 1, rules: [], decisionTypes: [], precedents: [], plantedMarkers: [], killSwitch: 'killSwitch' in this.opts ? this.opts.killSwitch : { person: false, channels: { linkedin: false, email: false, x: false } }, cursors: {}, budget: null, labels: {},
         ...((): { capabilities?: Record<string, true> } => {
           // As the real ledger: `contentKeyed` whenever it takes the word (every ledger since K2), `witness` when it issues receipts.
           const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}) };

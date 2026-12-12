@@ -16,10 +16,12 @@ import { clearGuardRefusal, guardRefusalNotice, openWitness, WITNESS_GAP_WARNING
 import { loadConfig } from './config.ts';
 import { acquireSweepLock, lockedMessage, unlockSweepLock } from './lock.ts';
 import { outcomeSummary } from './outcome.ts';
+import { SELF_CARDS_MAX } from './selfrows.ts';
 import { MIN_CLAUDE_CODE_VERSION } from './startup-check.ts';
 import { KeychainSecrets, SECRET, storeKey, type SecretStore } from './secrets.ts';
 import { latestSettled, settledBefore, SettledLog } from './settled-log.ts';
 import { EXIT, newSweepId, sweep, type SweepReport } from './sweep.ts';
+import { storeKeyScheme, StoreRekeyRefused, storeRekeyText, upgradeStoreKeys } from './rekey.ts';
 
 /**
  * bantuo-edge sweep [--capture]   run one sweep (config from BANTUO_EDGE_CONFIG or --config <file>).
@@ -90,6 +92,16 @@ import { EXIT, newSweepId, sweep, type SweepReport } from './sweep.ts';
  *                                 nothing is owed, then turn witnessing on. It also says whether settled logs from before the keyed build
  *                                 are still in the data folder (they hold unkeyed hashes). Reads
  *                                 only: no lock, no keychain, nothing sent, the store not changed
+ * bantuo-edge store-key status    GAP-198(e): which key scheme the store is on (1: the store key does every
+ *                                 job; 2: a subkey per job). Reads only
+ * bantuo-edge store-key upgrade [--dry-run] [--backup <file>]
+ *                                 the ONE-TIME move of a store made before per-job subkeys to them, keeping
+ *                                 every item, party and thread (src/rekey.ts; the README,
+ *                                 "One subkey per job"). --dry-run
+ *                                 opens the store read-only and prints counts only. The apply writes a backup
+ *                                 of the store first (default: store.pre-subkeys-<time>.sqlite in the data
+ *                                 folder), then runs in one transaction. A store already moved: nothing done.
+ *                                 Takes the sweep lock; reads the store key from the keychain, never writes it
  * bantuo-edge notice [--session-start]
  *                                 says whether a run of this data folder was refused by the copy guard
  *                                 (this folder is behind) and you have not acted since; the same note
@@ -106,7 +118,7 @@ import { EXIT, newSweepId, sweep, type SweepReport } from './sweep.ts';
  * lock was removed or taken while it ran (`SWEEP_LOCK_LOST`): it stopped at once.
  */
 
-export const USAGE = 'usage: bantuo-edge sweep [--capture] | settled | captures [--delete] | unlock [--force] | receipts export [--out <file>] [--no-hello] | hello | witness gap [--journal-lost] | witness earlier-record | witness retire [--no-hello] | content-hash status | notice [--session-start]   [--config <file>]\n';
+export const USAGE = 'usage: bantuo-edge sweep [--capture] | settled | captures [--delete] | unlock [--force] | receipts export [--out <file>] [--no-hello] | hello | witness gap [--journal-lost] | witness earlier-record | witness retire [--no-hello] | content-hash status | store-key status | store-key upgrade [--dry-run] [--backup <file>] | notice [--session-start]   [--config <file>]\n';
 
 /** What `content-hash status` prints. Counts only. */
 export function contentHashStatusText(s: ContentHashStatus | null, settled: { files: number; until: string | null } = { files: 0, until: null }): string {
@@ -166,7 +178,9 @@ const counts = (c: Partial<Record<string, number>>) =>
 
 export function summary(r: SweepReport): string {
   const lines = [
-    `sweep ${r.sweepId}: ${r.status} (${r.mode}${r.offlineReason ? `: ${r.offlineReason}` : ''})`,
+    // GAP-193(e): the person's kill switch is said as a stop they made, never as a refusal (the runner reads `refused:`).
+    r.status === 'kill-switch' ? `sweep ${r.sweepId}: stopped (kill switch)` : `sweep ${r.sweepId}: ${r.status} (${r.mode}${r.offlineReason ? `: ${r.offlineReason}` : ''})`,
+    ...(r.killSwitch ? [`  kill switch: ${r.killSwitch.line}`] : []),
     ...(r.capturesDeleted.length ? [`  deleted ${r.capturesDeleted.length} diagnostic capture folder(s) older than 48 hours: ${r.capturesDeleted.join(', ')}`] : []),
     `  pages read: ${r.pagesRead.join(', ') || 'none'}${r.threadsOpened.length ? ` (threads opened: ${r.threadsOpened.length}; each is now marked read on LinkedIn, and LinkedIn may have shown the other person a "Seen" receipt under your name)` : ''}`,
     ...(r.pagesLoadedThenDropped.length ? [`  loaded and then dropped when this sweep lost its lock (nothing of it was kept; it may now be marked read on LinkedIn): ${r.pagesLoadedThenDropped.join(', ')}`] : []),
@@ -188,6 +202,8 @@ export function summary(r: SweepReport): string {
     ...(r.parseSkipped.length ? [`  read, not items (kinds outside the manifest): ${r.parseSkipped.map((s) => `${s.page} ${s.what} ${s.count}`).join(', ')}`] : []),
     ...(r.undetermined.length ? [`  read, not items (could not tell): ${r.undetermined.map((u) => `${u.page} ${u.code} ${u.count}`).join(', ')}`] : []),
     ...(r.duplicateRef.length ? [`  read, not items (two or more items of one read shared a ref; none kept): ${r.duplicateRef.map((d) => `${d.page} ${d.code} ${d.count}`).join(', ')}`] : []),
+    // 12/11 fix round: the "You:" rows, one counted line, when any was carded, counted at the first sweep, or over the cap.
+    ...(r.selfRows.carded || r.selfRows.baseline || r.selfRows.overCap || r.selfRows.console ? [`  "You:" rows (the list shows your message last): carded ${r.selfRows.carded} (conversations never seen; at most ${SELF_CARDS_MAX} a sweep), over the cap ${r.selfRows.overCap} (left for a later sweep), counted at the first sweep ${r.selfRows.baseline} (no card; remembered), known conversations ${r.selfRows.known} (no card)${r.selfRows.console ? `, skipped (console) ${r.selfRows.console} (on the cutover skip file: the console has these threads)` : ''}`] : []),
     ...(r.itemSkipped.length ? [`  items skipped (did not fit; the rest of the section read): ${r.itemSkipped.map((k) => `${k.page} ${k.code} ${k.count}`).join(', ')}`] : []),
     ...(r.skipLine ? [`  skip line: ${r.skipLine.skipped} skipped, ${r.skipLine.sectionsUnread} section(s) unreadable, ${r.skipLine.notRead} expected section(s) not read; reported to the queue (${r.skipLine.status}${r.skipLine.code ? ` ${r.skipLine.code}` : ''})`] : []),
     ...(r.draftsOn ? [
@@ -334,9 +350,9 @@ async function helloBeforeExport(config: ReturnType<typeof loadConfig>, io: CliI
 }
 
 /** The flags each command takes; anything else is a usage error (so `--capture` exists only on `sweep`). */
-const FLAGS: Record<string, readonly string[]> = { sweep: ['--capture'], settled: [], captures: ['--delete'], unlock: ['--force'], 'receipts export': ['--no-hello'], hello: [], 'witness gap': ['--journal-lost'], 'witness retire': ['--no-hello'], 'witness earlier-record': [], 'content-hash status': [], notice: ['--session-start'] };
+const FLAGS: Record<string, readonly string[]> = { sweep: ['--capture'], settled: [], captures: ['--delete'], unlock: ['--force'], 'receipts export': ['--no-hello'], hello: [], 'witness gap': ['--journal-lost'], 'witness retire': ['--no-hello'], 'witness earlier-record': [], 'content-hash status': [], 'store-key status': [], 'store-key upgrade': ['--dry-run'], notice: ['--session-start'] };
 /** The commands written as two words: the first word, and the second words it takes. */
-const TWO_WORDS: Readonly<Record<string, readonly string[]>> = { receipts: ['export'], witness: ['gap', 'retire', 'earlier-record'], 'content-hash': ['status'] };
+const TWO_WORDS: Readonly<Record<string, readonly string[]>> = { receipts: ['export'], witness: ['gap', 'retire', 'earlier-record'], 'content-hash': ['status'], 'store-key': ['status', 'upgrade'] };
 
 export async function main(argv: string[], io: CliIo = defaultIo): Promise<number> {
   let [cmd, ...rest] = argv;
@@ -348,10 +364,12 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
   const flags = new Set<string>();
   let configFile: string | undefined;
   let outFile: string | undefined;
+  let backupFile: string | undefined;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === '--config' && i + 1 < rest.length) { configFile = rest[++i]; continue; }
     if (a === '--out' && cmd === 'receipts export' && i + 1 < rest.length) { outFile = rest[++i]; continue; }
+    if (a === '--backup' && cmd === 'store-key upgrade' && i + 1 < rest.length) { backupFile = rest[++i]; continue; }
     if (cmd && FLAGS[cmd]?.includes(a)) { flags.add(a); continue; }
     io.err(USAGE);
     return 64;
@@ -405,6 +423,42 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
       return 0;
     }
     catch (e) { io.err(`the store could not be read (${(e as Error).message}). Nothing was changed.\n`); return 1; }
+  }
+  if (cmd === 'store-key status') {
+    // GAP-198(e). Reads only: the store opened read-only, no key, no lock.
+    const file = join(config.dataDir, 'store.sqlite');
+    if (!existsSync(file)) { io.out('no store yet: the first sweep makes one, on key scheme 2\n'); return 0; }
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const s = storeKeyScheme(db);
+      io.out(s === 2 ? 'key scheme 2: a subkey per job\n' : 'key scheme 1: the store key does every job (run: bantuo-edge store-key upgrade --dry-run)\n');
+      return 0;
+    } finally { db.close(); }
+  }
+  if (cmd === 'store-key upgrade') {
+    // GAP-198(e): the one-time move to per-job subkeys (src/rekey.ts; the README, "One subkey per job"). Under the sweep lock, as every command
+    // that writes the data folder. The store key is READ from the keychain and never written: a missing key is refused,
+    // never made (a new key would make the store unreadable).
+    const held = acquireSweepLock(config.dataDir, now());
+    if (!held.ok) { io.err(`${lockedMessage(held, now(), 'the store was not changed')}\n`); return EXIT_LOCKED; }
+    try {
+      const secrets = io.secrets ? io.secrets(config.keychainService) : new KeychainSecrets(config.keychainService);
+      const have = await secrets.get(SECRET.storeKey);
+      if (!have) { io.err('no store key in the keychain: nothing to upgrade, and nothing was changed.\n'); return 1; }
+      const key = Buffer.from(have, 'base64');
+      if (key.length !== 32) { io.err('the store key in the keychain is not 32 bytes. Nothing was changed.\n'); return 1; }
+      let token: string | null = null;
+      try { token = await secrets.get(SECRET.seatToken); } catch { token = null; }
+      const dryRun = flags.has('--dry-run');
+      const stamp = now().toISOString().replace(/[:.]/g, '-');
+      const backupTo = backupFile ?? join(config.dataDir, `store.pre-subkeys-${stamp}.sqlite`);
+      const c = upgradeStoreKeys(join(config.dataDir, 'store.sqlite'), key, { dryRun, now: now(), seatToken: token, ...(dryRun ? {} : { backupTo }) });
+      io.out(storeRekeyText(c));
+      return 0;
+    } catch (e) {
+      io.err(`refused${e instanceof StoreRekeyRefused ? ` (${e.code})` : ''}: ${(e as Error).message}. The store was not changed.\n`);
+      return 1;
+    } finally { held.release(); }
   }
   if (cmd === 'receipts export') {
     // The file is to be kept as private as the store.

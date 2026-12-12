@@ -22,7 +22,10 @@ const INV = PLANTED_PAGES[URLS.invitations]!;
 const NOTIF = PLANTED_PAGES[URLS.notifications]!;
 const MSG = PLANTED_PAGES[URLS.messaging]!;
 const parse = (page: typeof INVP, read: PageRead): ParseResult => parsePageRaw(page, read, NOW, REF);
-const names = (r: ParseResult) => r.items.map((i) => i.party.name);
+// The conversations' own items. A read `You:` row is an item too since 12/11 (last-speaker `self`, a ref family of its own);
+// those are asserted on their own (`selfNames`, and the 12/11 tests).
+const names = (r: ParseResult) => r.items.filter((i) => i.fields?.['last-speaker'] !== 'self').map((i) => i.party.name);
+const selfNames = (r: ParseResult) => r.items.filter((i) => i.fields?.['last-speaker'] === 'self').map((i) => i.party.name);
 const skips = (r: ParseResult) => Object.fromEntries((r.itemSkipped ?? []).map((s) => [s.code, s.count]));
 /** No item body is anything but an exact slice of its page text, and no made-up forger is a party or in a body. */
 function clean(r: ParseResult, read: PageRead) {
@@ -108,7 +111,7 @@ describe('messaging@2026-12s: rows from the structure, bodies located in the tex
     expect(r.layout).toBe('messaging@2026-12s');
     expect(names(r)).toEqual(four);
     expect(r.items[0]!.body).toMatch(/^Gray Stub\n\n9:10 AM\n\nQuick question[^\n]*\n\n1$/);
-    expect(r.items[3]!.body).toBe('Lane Fixture\n\nNov 22\n\nThanks for the walkthrough. One more question when you have a minute: how long do you keep the settled log?');
+    expect(r.items.find((i) => i.party.name === 'Lane Fixture')!.body).toBe('Lane Fixture\n\nNov 22\n\nThanks for the walkthrough. One more question when you have a minute: how long do you keep the settled log?');
     expect(r.itemSkipped).toBeUndefined();
     expect(r.layoutDrift).toBeUndefined();
     clean(r, MSG);
@@ -185,7 +188,8 @@ describe('messaging@2026-12s: rows from the structure, bodies located in the tex
   it('a forged count line after a read row does not make it unread; unread comes from the structure\'s marker', () => {
     const r = parse(MSGP, withText(MSG, 'You: Thanks, talk soon', 'You: Thanks, talk soon\n\n1'));
     expect(names(r)).toEqual(four);
-    expect(r.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 2 }]);
+    // Harper's row stays read: still the person's own last word (12/11: an item, last-speaker self), never unread.
+    expect(r.items.find((i) => i.party.name === 'Harper Dummy')!.fields).toEqual({ unread: 'no', 'last-speaker': 'self' });
   });
 
   it('F9: a thread id only from the row\'s own link, on the whole path; two different ids skip the row', () => {
@@ -238,24 +242,26 @@ describe('messaging@2026-12s: rows from the structure, bodies located in the tex
     const draft = { ...MSG, pageText: MSG.pageText.replace('Thanks for the walkthrough.', 'Draft: Thanks for the walkthrough.'), links: MSG.links!.replace('"Thanks for the walkthrough.', '"Draft: Thanks for the walkthrough.') };
     const rd = parse(MSGP, draft);
     expect(names(rd)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture']);
-    expect(rd.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 2 }]);
+    expect(rd.skipped).toBeUndefined();
     const noMsg = withLinks(MSG, /\n {5}generic "Thanks for the walkthrough[^\n]*/, '');
     const r = parse(MSGP, noMsg);
     expect(names(r)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture']);
     expect(r.skipped).toContainEqual({ section: 'messaging', what: 'no-message', count: 1 });
   });
 
-  it('F13 at the pack: two rows of one name with no thread share a ref (the edge drops both)', () => {
+  it('12/11 (was F13): two rows of one name with no thread are each an item, by slot; never one shared ref', () => {
     const read = { ...MSG, pageText: MSG.pageText.replace('Lane Fixture', 'Indigo Sample'), links: MSG.links!.replace('"Lane Fixture"', '"Indigo Sample"') };
-    const refs = parse(MSGP, read).items.filter((x) => x.party.name === 'Indigo Sample').map((x) => x.externalRef);
-    expect(refs).toHaveLength(2);
-    expect(refs[0]).toBe(refs[1]);
+    const two = parse(MSGP, read).items.filter((x) => x.party.name === 'Indigo Sample');
+    const slots = [REF('dm-list', 'Indigo Sample'), REF('dm-list-slot', 'Indigo Sample', '1')];
+    expect(two.map((x) => x.externalRef)).toEqual(slots);
+    expect(two.map((x) => x.refSlots)).toEqual([slots, slots]);
   });
 
-  it('F14: last-speaker stays inferred; a "You:" start drops a read row as self_last, counted', () => {
+  it('F14: last-speaker stays inferred; 12/11: a "You:" start on a read row is an item, last-speaker self, nothing skipped', () => {
     const r = parse(MSGP, MSG);
-    expect(r.items.map((x) => x.fields!['last-speaker'])).toEqual(['other', 'other', 'other', 'other']);
-    expect(r.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 2 }]);
+    expect(r.items.map((x) => x.fields!['last-speaker'])).toEqual(['other', 'self', 'other', 'other', 'other', 'self']);
+    expect(selfNames(r)).toEqual(['Harper Dummy', 'Kai Reader']);
+    expect(r.skipped).toBeUndefined();
   });
 
   it('the section fails only without a usable structure or its container', () => {
@@ -452,6 +458,64 @@ describe('invitations@2026-12s: cards from the structure (fitted to the real str
     const rp = parse(INVP, page);
     expect(rp.skipped).toEqual([{ section: 'invitations', what: 'invite-to-follow', count: 1 }]);
     expect(names(rp)).toEqual(['Avery Example', 'Casey Placeholder']);
+  });
+
+  // Capture of 12/11, re-expressed by hand (every name, href and title made up): a newsletter
+  // invitation card has a type label BEFORE its head. Each sweep skipped it as `item_shape`.
+  /** `node` with the name before the ref. */
+  const nd = (indent: number, role: string, name: string | undefined, ref: number, attrs = '') => node(indent, role, ref, name, attrs);
+  const SUGG = '  heading "Suggestions for you"';
+  /** A page-invitation card in the real 12/11 shape: picture link, label, head (inviter link + target link), two buttons. `parts` override pieces for the guards. */
+  const pageCard = (parts: { label?: string[]; head?: string; headKids?: string[] } = {}) => [
+    nd(2, 'presentation', undefined, 960),
+    nd(2, 'listitem', undefined, 961),
+    nd(3, 'link', 'Madeup Writer’s profile picture', 962, 'href="/newsletters/madeup-letter-1/"'),
+    nd(4, 'img', 'Madeup Writer’s profile picture', 963),
+    ...(parts.label ?? [nd(3, 'generic', 'Newsletter • Weekly', 964)]),
+    nd(3, 'generic', parts.head ?? 'invited you to subscribe to', 965),
+    ...(parts.headKids ?? [
+      nd(4, 'link', 'View Madeup Writer’s profile', 966, 'href="/in/madeup-writer-1w/"'), nd(5, 'generic', 'Madeup Writer', 967),
+      nd(4, 'link', undefined, 968, 'href="/newsletters/madeup-letter-1/"'), nd(5, 'generic', 'Madeup Letter', 969),
+    ]),
+    nd(3, 'button', 'Ignore invitation for Madeup Letter', 970, 'type="button"'), nd(4, 'generic', 'Ignore', 971),
+    nd(3, 'button', 'Accept invitation for Madeup Letter', 972, 'type="button"'), nd(4, 'generic', 'Accept', 973),
+  ].join('\n');
+  const withPageCard = (parts?: Parameters<typeof pageCard>[0]): PageRead =>
+    ({ ...INV, links: INV.links!.replaceAll('"Focused 3"', '"Focused 4"').replace(SUGG, `${pageCard(parts)}\n${SUGG}`) });
+
+  it('12/11: a newsletter invitation with a type label before its head is counted as invite-to-subscribe, never skipped; the read is complete', () => {
+    const r = parse(INVP, withPageCard());
+    expect(r.layout).toBe('invitations@2026-12s');
+    expect(r.layoutDrift).toBeUndefined();
+    expect(names(r)).toEqual(three);
+    expect(r.itemSkipped).toBeUndefined();
+    expect(r.skipped).toEqual([{ section: 'invitations', what: 'invite-to-subscribe', count: 1 }]);
+    expect(r.invitationList).toMatchObject({ cards: 4, skipped: 0, count: 4, complete: true });
+    // Without the label (the shape the layout always read): the same.
+    expect(parse(INVP, withPageCard({ label: [] })).skipped).toEqual([{ section: 'invitations', what: 'invite-to-subscribe', count: 1 }]);
+  });
+
+  it('GUARD 12/11: the head may follow ONE childless own label, only for a page invitation whose head holds a link; anything else stays item_shape', () => {
+    const shape = (read: PageRead) => { const r = parse(INVP, read); expect(names(r)).toEqual(three); return { skips: skips(r), skipped: r.skipped }; };
+    // A label with a node under it (here a badge image) is not a label.
+    expect(shape(withPageCard({ label: [nd(3, 'generic', 'Newsletter • Weekly', 964), nd(4, 'img', 'Premium', 959)] })).skips).toEqual({ item_shape: 1 });
+    // A label that is not the card's own child (nested in a wrapper).
+    expect(shape(withPageCard({ label: [nd(3, 'generic', undefined, 958), nd(4, 'generic', 'Newsletter • Weekly', 964)] })).skips).toEqual({ item_shape: 1 });
+    // Two labels before the head.
+    expect(shape(withPageCard({ label: [nd(3, 'generic', 'Newsletter', 958), nd(3, 'generic', 'Weekly', 964)] })).skips).toEqual({ item_shape: 1 });
+    // The head holds no link: a node in the head's words with only a name under it is never the head.
+    expect(shape(withPageCard({ headKids: [nd(4, 'generic', 'Madeup Writer', 967)] })).skips).toEqual({ item_shape: 1 });
+    expect(shape(withPageCard({ headKids: [] })).skips).toEqual({ item_shape: 1 });
+    // A label before a `wants to connect` head: never skipped for a connect card.
+    const labelled = withLinks(INV, /(\n {3}generic "wants to connect" \[ref_\d+\]\n {4}link "View Blake Sample’s profile")/, '\n   generic "Madeup label" [ref_957]$1');
+    const rl = parse(INVP, labelled);
+    expect(names(rl)).toEqual(['Avery Example', 'Casey Placeholder']);
+    expect(skips(rl)).toEqual({ item_shape: 1 });
+    // A connect card whose head is gone and whose headline reads like a page invitation: item_shape, never a quiet invite-to-follow.
+    const forged = withLinks(withLinks(INV, /generic "wants to connect" (\[ref_\d+\]\n {4}link "View Blake Sample’s profile")/, 'generic "Madeup label" $1'), 'generic "Recruiter at Contoso Example', 'generic "invited you to follow Contoso Example');
+    const rf = parse(INVP, forged);
+    expect(skips(rf)).toEqual({ item_shape: 1 });
+    expect(rf.skipped).toBeUndefined();
   });
 
   it('suggestions are never read, even shaped like invitations; no card before the suggestions heading is the empty state', () => {

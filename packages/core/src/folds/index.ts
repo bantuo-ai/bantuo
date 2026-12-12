@@ -12,6 +12,7 @@ import { isConfirming, OUTCOME_FUTURE_SLACK_MS, silentResult, tsMicros } from '.
 import { EPOCHS_MAX, epochMayCloseAt, LATE_RULING_MS, NOT_OBSERVED_DAYS, ONE_TAP_TURN_DAYS, seedHash } from '../sampler.ts';
 import { NOISE_FLOOR_MAX_AGE_MS, REPLAY_AT_MAX_AGE_MS, REPLAY_FUTURE_SLACK_MS, REPLAY_MIN_INTERVAL_MS, REPLAY_RUNS_KEPT, replayKey } from '../replay.ts';
 import { skipsTimeRefusal } from '../skips.ts';
+import { KILL_SWITCH_SCOPES, type KillSwitchScope } from '../killswitch.ts';
 
 const rulingIdOf = (pl: PayloadOf<'ruling.recorded'>) =>
   rulingId(pl.itemId as ItemId, pl.observation, pl.contentHash as Hex256, pl.tupleHash as Hex256);
@@ -166,6 +167,13 @@ export interface RulingRow {
    * no flag here, and its check is left out of the counts by `drawnBeforeWitness`.)
    */
   unanchored?: true;
+  /**
+   * Vocabulary version 6 (GAP-193(e)): a kill switch covering the ruling's channel (the person's, or the channel's own) was
+   * on when it was recorded. Present only then, and only as `true`, so every other row is as it was. Such a ruling is never
+   * drawn silent (`check.drawn` refuses it) and its verdict is row 3 of the verdict table (`verdict.issued` refuses any
+   * other but `held`).
+   */
+  killSwitch?: true;
   recordedSeq: number;
   lastSeq: number;
 }
@@ -427,6 +435,19 @@ export interface RestoreRow {
   lastSeq: number;
 }
 
+/**
+ * Vocabulary version 6 (GAP-193(e)): one kill switch, keyed by its scope (`person`, or a channel). `n` counts its switches
+ * (odd: on). `onSeq` is the seq of the switch that turned it on last; `offSeq` of the one that turned it off last.
+ */
+export interface KillSwitchRow {
+  scope: KillSwitchScope;
+  on: boolean;
+  n: number;
+  onSeq: number;
+  offSeq: number | null;
+  lastSeq: number;
+}
+
 export interface FoldState {
   seats: Record<string, SeatRow>;
   decisionTypes: Record<string, DecisionTypeRow>;
@@ -451,6 +472,8 @@ export interface FoldState {
   receipts: Record<string, ReceiptRow>;
   /** Vocabulary version 4. Keyed by the restore's number as text. */
   restores: Record<string, RestoreRow>;
+  /** Vocabulary version 6 (GAP-193(e)). Keyed by scope: `person`, `linkedin`, `email`, `x`. */
+  killSwitches: Record<string, KillSwitchRow>;
 }
 
 /** The folds every log has had since T3. A log written before T4 P5 folds to exactly these rows and to nothing in the P5 folds. */
@@ -461,10 +484,28 @@ export const P5_FOLD_NAMES = ['outcomes', 'silentChecks', 'epochs'] as const;
 export const REPLAY_FOLD_NAMES = ['replays'] as const;
 /** The folds the edge as witness adds (vocabulary version 4). Like `replays`, an export carries each table only when it has a row. */
 export const WITNESS_FOLD_NAMES = ['receipts', 'restores'] as const;
-export const FOLD_NAMES = [...PRE_P5_FOLD_NAMES, ...P5_FOLD_NAMES, ...REPLAY_FOLD_NAMES, ...WITNESS_FOLD_NAMES] as const;
+/** The fold the kill switch adds (vocabulary version 6). Like `replays`, an export carries its table only when it has a row. */
+export const KILL_SWITCH_FOLD_NAMES = ['killSwitches'] as const;
+export const FOLD_NAMES = [...PRE_P5_FOLD_NAMES, ...P5_FOLD_NAMES, ...REPLAY_FOLD_NAMES, ...WITNESS_FOLD_NAMES, ...KILL_SWITCH_FOLD_NAMES] as const;
 
 export function emptyState(): FoldState {
-  return { seats: {}, decisionTypes: {}, items: {}, rulings: {}, verdicts: {}, holds: {}, cards: {}, checks: {}, outcomes: {}, silentChecks: {}, epochs: {}, replays: {}, receipts: {}, restores: {} };
+  return { seats: {}, decisionTypes: {}, items: {}, rulings: {}, verdicts: {}, holds: {}, cards: {}, checks: {}, outcomes: {}, silentChecks: {}, epochs: {}, replays: {}, receipts: {}, restores: {}, killSwitches: {} };
+}
+
+/** The kill-switch table of a state, or an empty one for a state made before the table existed. */
+function killSwitchesOf(state: Partial<Pick<FoldState, 'killSwitches'>>): Readonly<Record<string, KillSwitchRow>> {
+  const t = state.killSwitches;
+  return t !== null && typeof t === 'object' ? t : {};
+}
+
+/**
+ * Whether a kill switch covers `channel` in this state (GAP-193(e)): the person's switch is on, or the channel's own.
+ * Reads the two rows only (`viewOf` loads every scope's row for a `ruling.recorded`; a ledger does the same).
+ */
+export function killSwitchCovers(state: Partial<Pick<FoldState, 'killSwitches'>>, channel: string): boolean {
+  const t = killSwitchesOf(state);
+  const on = (k: string) => Object.hasOwn(t, k) && t[k]!.on === true;
+  return on('person') || on(channel);
 }
 
 /** The receipts table of a state, or an empty one for a state made before the table existed. Own keys only. */
@@ -876,7 +917,10 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       return { ...state, items: nextItem === item ? state.items : put(state.items, pl.itemId, nextItem), rulings: put(state.rulings, pl.rulingId, {
         rulingId: pl.rulingId, itemId: pl.itemId, observation: pl.observation, decisionType: pl.decisionType, answer: pl.answer,
         basisKind: pl.basisKind, contentHash: pl.contentHash, tupleHash: pl.tupleHash, seatId: pl.seatId,
-        voided: false, ...sampling, ...(typeof item.observedAt === 'string' ? { observedAt: item.observedAt } : {}), recordedSeq: seq, lastSeq: seq,
+        voided: false, ...sampling, ...(typeof item.observedAt === 'string' ? { observedAt: item.observedAt } : {}),
+        // GAP-193(e): written only while a switch covers the item's channel, so a log with no switch folds the rows it did.
+        ...(killSwitchCovers(state, item.channel) ? { killSwitch: true as const } : {}),
+        recordedSeq: seq, lastSeq: seq,
       }) };
     }
     case 'ruling.voided': {
@@ -897,6 +941,14 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       if (pl.verdict === 'silent' && !drawn) throw new FoldError(seq, `a silent verdict without a draw (${pl.rulingId})`);
       if (pl.verdict !== 'silent' && drawn) throw new FoldError(seq, `ruling ${pl.rulingId} was drawn: its verdict is silent`);
       if (pl.verdict === 'silent' && pl.showsRuling) throw new FoldError(seq, `a silent verdict cannot show its ruling (${pl.rulingId})`);
+      // GAP-193(e), the verdict table's row 3: a ruling recorded under a kill switch is a card for the reason `killswitch`,
+      // its ruling not shown, unless a hold on its item makes it `held` (row 2 comes first). And that reason is never given
+      // to a ruling no switch covered.
+      const underSwitch = state.rulings[pl.rulingId]!.killSwitch === true;
+      if (underSwitch && pl.verdict !== 'held' && !(pl.verdict === 'card' && pl.reason === 'killswitch' && !pl.showsRuling)) {
+        throw new FoldError(seq, `ruling ${pl.rulingId} was recorded under a kill switch: its verdict is a card for the reason killswitch, not shown`);
+      }
+      if (!underSwitch && pl.reason === 'killswitch') throw new FoldError(seq, `no kill switch covered ruling ${pl.rulingId}: its verdict cannot give that reason`);
       let shaped: Pick<VerdictRow, 'patternKey' | 'evidenceAction' | 'shownAction' | 'shapedBy'> = {};
       if (pl.patternKey !== undefined && pl.evidenceAction !== undefined && pl.shownAction !== undefined && pl.shapedBy !== undefined) {
         // T4 P5 (C7): what an adapted recommendation may never touch, checked where the verifier folds.
@@ -1223,6 +1275,8 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       // The edge as witness (12/5): the ruling's row says its observation was not sent after a receipt that covers the
       // commitment of its epoch's seed. Its draw could have been fixed on sight of the item, so it is never silent.
       if (r.unanchored === true) throw new FoldError(seq, `ruling ${pl.rulingId} is unanchored: its item was not sent after a receipt that covers its epoch's seed, so it is never silent`);
+      // GAP-193(e): a ruling recorded under a kill switch is never silent (the sampler's `eligible`, reason `killswitch`).
+      if (r.killSwitch === true) throw new FoldError(seq, `ruling ${pl.rulingId} was recorded under a kill switch, so it is never silent`);
       const e = state.epochs[String(pl.epoch)];
       if (e?.abandoned !== undefined) throw new FoldError(seq, `draw in epoch ${pl.epoch}, which was abandoned (${e.abandoned})`);
       if (!e || !e.open) throw new FoldError(seq, `draw in epoch ${pl.epoch}, which is not open`);
@@ -1375,6 +1429,22 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       if (pl.n > 1 && !Object.hasOwn(table, String(pl.n - 1))) throw new FoldError(seq, `restore ${pl.n} recorded before restore ${pl.n - 1}`);
       return { ...state, restores: put(table, String(pl.n), { n: pl.n, seq, lastSeq: seq }) };
     }
+    case 'killswitch.on':
+    case 'killswitch.off': {
+      // Vocabulary version 6 (GAP-193(e)). One row per scope; its switches are counted from 1 with no gap, odd ones turn it
+      // on and even ones off, and the key names the switch. So an `on` while on, or an `off` while off, is refused.
+      const pl = valid.payload as PayloadOf<'killswitch.on'> | PayloadOf<'killswitch.off'>;
+      if (valid.idempotency_key !== idem.killSwitch(pl.scope, pl.n)) throw new FoldError(seq, `${valid.type} key does not name switch ${pl.n} of ${pl.scope}`);
+      const turnsOn = valid.type === 'killswitch.on';
+      if ((pl.n % 2 === 1) !== turnsOn) throw new FoldError(seq, `${valid.type} cannot be switch ${pl.n}: odd switches turn it on, even ones off`);
+      const table = killSwitchesOf(state);
+      const prev = Object.hasOwn(table, pl.scope) ? table[pl.scope] : undefined;
+      if ((prev?.n ?? 0) !== pl.n - 1) throw new FoldError(seq, `${valid.type} is switch ${pl.n} of ${pl.scope}, which is at ${prev?.n ?? 0}`);
+      const row: KillSwitchRow = turnsOn
+        ? { scope: pl.scope, on: true, n: pl.n, onSeq: seq, offSeq: prev?.offSeq ?? null, lastSeq: seq }
+        : { scope: pl.scope, on: false, n: pl.n, onSeq: prev!.onSeq, offSeq: seq, lastSeq: seq };
+      return { ...state, killSwitches: put(table as Record<string, KillSwitchRow>, pl.scope, row) };
+    }
     default:
       // validateEvent already refused reserved and unknown types; this is unreachable.
       throw new FoldError(seq, `no reducer for ${valid.type}`);
@@ -1441,6 +1511,9 @@ export function touchedKeys(
     receipts: [...one('after'), ...one('unknownAfter')],
     // A `log.restored` reads the restore before it; its payload is `{ n }`, like a switch of adaptation, so `viewOf` names the rows by the event's type.
     restores: [],
+    // Vocabulary version 6: a switch names its scope. (No other payload has a `scope`.) A `ruling.recorded` reads every
+    // scope's row too: `viewOf` adds them (`KILL_SWITCH_EVENTS`).
+    killSwitches: one('scope'),
   };
 }
 
@@ -1487,6 +1560,13 @@ export const NEWEST_EPOCH_EVENTS: readonly string[] = ['ruling.recorded', 'recei
  */
 export const WITNESS_EVENTS: readonly string[] = ['ruling.recorded'];
 
+/**
+ * The events whose reducer asks whether a KILL SWITCH covers their channel (GAP-193(e)): `ruling.recorded` writes
+ * `killSwitch` on its row. Whoever loads rows for one adds every scope's kill-switch row (`KILL_SWITCH_SCOPES`): at most
+ * four, and none at all in a log that never had a switch. Core's `viewOf` does; a ledger does the same from its table.
+ */
+export const KILL_SWITCH_EVENTS: readonly string[] = ['ruling.recorded'];
+
 /** The epoch with the highest number among the rows given, or null. */
 export function latestEpochOf(epochs: Readonly<Record<string, EpochRow>>): EpochRow | null {
   let best: EpochRow | null = null;
@@ -1527,6 +1607,7 @@ export function viewOf(state: FoldState, ev: Pick<ChainedEvent, 'type' | 'payloa
       if (newest !== null && newest.epoch > 1) keys.epochs = [...new Set([...keys.epochs, String(newest.epoch - 1)])];
     }
   }
+  if (KILL_SWITCH_EVENTS.includes(ev.type)) keys.killSwitches = [...new Set([...keys.killSwitches, ...KILL_SWITCH_SCOPES])];
   if (ev.type === 'log.restored' && typeof ev.payload['n'] === 'number') keys.restores = [String(ev.payload['n']), String(ev.payload['n'] - 1)];
   if (ev.type === 'epoch.abandoned' && typeof ev.payload['epoch'] === 'number') {
     const ids = abandonedCheckIds(state.silentChecks, ev.payload['epoch']);

@@ -60,8 +60,8 @@ const rulingRow = (s: FoldState, n: number) => s.rulings[ridOf(n)]!;
 
 describe('vocabulary version 4: `receipt.issued` (and `log.restored`, below)', () => {
   it('is version 4, and the version before it was 3 (F6 took 3 for adapt.started and adapt.stopped)', () => {
-    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
-    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5]);
+    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5, 6]);
     expect(EVENT_TYPES_SINCE[4]).toEqual(['receipt.issued', 'log.restored']);
     expect(EVENTS['receipt.issued']).toMatchObject({ group: 'witness', actors: ['plane'], content: 'none' });
     expect(lintPayloadSchema(EVENTS['receipt.issued'].payload)).toEqual([]);
@@ -104,7 +104,8 @@ describe('vocabulary version 4: `receipt.issued` (and `log.restored`, below)', (
 describe('the receipts fold', () => {
   it('is one more fold, after `replays`; a row is keyed by the HASH of its event and holds the seat and where it stands', () => {
     expect(WITNESS_FOLD_NAMES).toEqual(['receipts', 'restores']);
-    expect(FOLD_NAMES.slice(-2)).toEqual(['receipts', 'restores']);
+    // GAP-193(e): the kill-switch fold follows them.
+    expect(FOLD_NAMES.slice(-3)).toEqual(['receipts', 'restores', 'killSwitches']);
     expect(emptyState().receipts).toEqual({});
     const l = log([ev.seat(), receipt(1, at(1)), receipt(2, at(2))]);
     const s = foldAll(l);

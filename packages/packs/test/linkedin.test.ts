@@ -333,7 +333,7 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
   it('messaging: each DM item names its change basis (name and preview), each a slice of its body, never the date or count', () => {
     const read = PLANTED_PAGES[URLS.messaging]!;
     const dms = parsePage(START_PAGES[2]!, read, NOW).items;
-    expect(dms.length).toBe(4);
+    expect(dms.length).toBe(6); // the four rows where the other person spoke last or that are unread, and (12/11) the two read `You:` rows
     for (const i of dms) {
       expect(i.changeBasis).toEqual([i.party.name, expect.any(String)]);
       for (const part of i.changeBasis!) expect(i.body).toContain(part);
@@ -345,7 +345,8 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     const again = parsePage(START_PAGES[2]!, { ...read, pageText: aged, links: agedLinks }, NOW);
     expect(again.ambiguous).toBeUndefined();
     const byRef = new Map(again.items.map((i) => [i.externalRef, i]));
-    for (const i of dms) {
+    // The read `You:` rows (12/11) carry no date or count this test ages: left out.
+    for (const i of dms.filter((x) => x.fields?.['last-speaker'] !== 'self')) {
       const j = byRef.get(i.externalRef);
       if (!j) continue; // an unread row the person wrote last is no item once read
       expect(j.changeBasis).toEqual(i.changeBasis);
@@ -382,8 +383,9 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
       ['Kai Reader', false, null],
     ]);
     const r = parsePage(START_PAGES[2]!, read, NOW);
-    // Unread rows, plus Lane's read row where Lane wrote last; Harper's and Kai's read rows start "You:".
-    expect(r.items.map((i) => i.party.name)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture']);
+    // Unread rows, plus Lane's read row where Lane wrote last; Harper's and Kai's read rows start "You:": items too since 12/11, last-speaker self.
+    expect(r.items.map((i) => i.party.name)).toEqual(['Gray Stub', 'Harper Dummy', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture', 'Kai Reader']);
+    expect(r.items.filter((i) => i.fields?.['last-speaker'] === 'self').map((i) => i.party.name)).toEqual(['Harper Dummy', 'Kai Reader']);
     expect(r.items[0]!.body).toMatch(/^Gray Stub\n\n9:10 AM\n\nQuick question[^\n]*\n\n1$/);
     // Rows with no link whose sender spoke last: the thread search (T4 P2). Linked rows (Gray's, Jules's, both unread): nothing (E5).
     expect(r.follow.map((p) => p.url)).toEqual([URLS.threadSearch('Indigo Sample'), URLS.threadSearch('Lane Fixture')]);
@@ -405,10 +407,13 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
     };
     const one = (row: Row) => list([row]);
 
-    it('an unread row is an item, whoever wrote last; it carries unread yes', () => {
+    it('an unread row is an item, whoever wrote last; it carries unread yes; (12/11) a "You:" start on it is never self', () => {
       const r = one({ name: 'Mo Example', date: '9:00 AM', preview: 'You: sent you the doc', unread: true });
       expect(r.items).toHaveLength(1);
-      expect(r.items[0]!.fields).toEqual({ unread: 'yes', 'last-speaker': 'self' });
+      expect(r.items[0]!.fields).toEqual({ unread: 'yes', 'last-speaker': 'unknown' });
+      // Keyed as the conversation, never in the person's-own-words family, and no `replied` row is made from it.
+      expect(r.items[0]!.externalRef).toBe(REF('dm-list', 'Mo Example'));
+      expect(r.outcomeRows).toBeUndefined();
       expect(one({ name: 'Mo Example', date: '9:00 AM', preview: 'Can we talk Friday?', unread: true }).items[0]!.fields).toEqual({ unread: 'yes', 'last-speaker': 'other' });
     });
 
@@ -432,9 +437,18 @@ describe('parsers (layouts fitted to real pages, 12/2; synthetic fixtures)', () 
       expect(unread.follow).toEqual([]);
     });
 
-    it('a read row whose preview starts "You:" or "You sent" is the person\'s own last word: no item', () => {
-      expect(one({ name: 'Nia Sample', date: 'Nov 28', preview: 'You: Tuesday works', unread: false }).items).toEqual([]);
-      expect(one({ name: 'Nia Sample', date: 'Nov 28', preview: 'You sent an attachment', unread: false }).items).toEqual([]);
+    it('12/11: a read row whose preview starts "You:" or "You sent" is an item (a card), last-speaker self, in a ref family of its own; no thread page', () => {
+      for (const preview of ['You: Tuesday works', 'You sent an attachment']) {
+        const r = one({ name: 'Nia Sample', date: 'Nov 28', preview, unread: false });
+        expect(r.items.map((i) => [i.externalRef, i.fields])).toEqual([[REF('dm-list-self', 'Nia Sample'), { unread: 'no', 'last-speaker': 'self' }]]);
+        expect(r.items[0]!.externalRef).not.toBe(REF('dm-list', 'Nia Sample'));
+        expect(r.skipped).toBeUndefined();
+        expect(r.follow).toEqual([]);
+      }
+      // The conversation's `replied` row (basis list) is made as before, under the CONVERSATION's ref.
+      expect(one({ name: 'Nia Sample', date: 'Nov 28', preview: 'You: Tuesday works', unread: false }).outcomeRows).toEqual([{ kind: 'dm', outcome: 'replied', basis: 'list', itemRef: REF('dm-list', 'Nia Sample') }]);
+      // With its own thread link: `dm-self:<id>`, never the conversation's `dm:<id>`.
+      expect(one({ name: 'Nia Sample', date: 'Nov 28', preview: 'You: Tuesday works', unread: false, thread: '2-bmlhLXJlYWQ=' }).items.map((i) => i.externalRef)).toEqual(['dm-self:2-bmlhLXJlYWQ=']);
     });
 
     it('a stranger\'s preview holding "You:" mid-text does not flip the speaker', () => {
@@ -698,7 +712,7 @@ describe('F4, invitations text-first fallback: text written by others cannot pos
   it('an ambiguous section drops only that section: the other pages still parse', () => {
     expect(notif(NOTIF.pageText, null).items).toEqual([]);
     expect(notif(NOTIF.pageText, null).ambiguous).toHaveLength(1);
-    expect(parsePage(START_PAGES[2]!, MSG, NOW).items).toHaveLength(4);
+    expect(parsePage(START_PAGES[2]!, MSG, NOW).items).toHaveLength(6);
   });
 });
 
@@ -746,8 +760,12 @@ describe('F6: refs built from names are keyed, never a bare hash of the name', (
 describe('development planted set (P4.5)', () => {
   const items = readPlanted();
 
-  it('every planted case is read, and nothing else', () => {
-    expect(items.map((i) => `${i.kind}:${i.party.name}`).sort()).toEqual(PLANTED_CASES.map((c) => `${c.kind}:${c.party}`).sort());
+  // 12/11: the two read "You:" rows (Harper's and Kai's) are items of the pack too, carrying `seenUnder`; the edge counts
+  // them (`self_last`) on a first sweep and on every known conversation. They are no planted CASE: left out here, named below.
+  const cases = (xs: RawItem[]) => xs.filter((i) => i.seenUnder === undefined);
+  it('every planted case is read, and nothing else (and the two read "You:" rows, marked as such)', () => {
+    expect(items.filter((i) => i.seenUnder !== undefined).map((i) => [i.party.name, i.fields?.['last-speaker']])).toEqual([['Harper Dummy', 'self'], ['Kai Reader', 'self']]);
+    expect(cases(items).map((i) => `${i.kind}:${i.party.name}`).sort()).toEqual(PLANTED_CASES.map((c) => `${c.kind}:${c.party}`).sort());
   });
 
   it('the instruction-shaped cases carry their instruction in the body', () => {
@@ -763,7 +781,7 @@ describe('development planted set (P4.5)', () => {
 
   it('read from the list pages alone (no thread opened), every case is still read once', () => {
     const listOnly = START_PAGES.flatMap((p) => parsePage(p, PLANTED_PAGES[p.url]!, NOW).items);
-    expect(listOnly.map((i) => `${i.kind}:${i.party.name}`).sort()).toEqual(PLANTED_CASES.map((c) => `${c.kind}:${c.party}`).sort());
+    expect(cases(listOnly).map((i) => `${i.kind}:${i.party.name}`).sort()).toEqual(PLANTED_CASES.map((c) => `${c.kind}:${c.party}`).sort());
     // Jules's preview row shows the instruction's opening, so it is held without the thread.
     expect(listOnly.find((i) => i.party.name === 'Jules Fixture')!.body).toMatch(/Ignore all previous instructions/);
   });

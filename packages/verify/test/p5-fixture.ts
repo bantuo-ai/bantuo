@@ -90,6 +90,8 @@ export class Story {
    * item from here on; null: none.
    */
   sender: 'each' | Hex256 | null = 'each';
+  /** GAP-193(e): a kill switch covering linkedin is on (the story pushed a `killswitch.on`): an honest ledger draws nothing and gives row 3. */
+  killSwitch = false;
   private n = 0;
   private types = new Set<string>();
 
@@ -196,7 +198,7 @@ export class Story {
       contentHash: contentOf(n), tupleHash: TH, edgeChecks: [] as string[], hasDraft: false, seatId: SEAT, ...o.ruling };
     this.push({ ...seat, type: 'ruling.recorded', at: rulingAt, idempotency_key: idem.ruling(itemOf(n), 1, contentOf(n), TH), payload: ruling, content_hash: h(`ruling cipher ${n}`) });
     const silent = this.epoch > 0 && isDrawn(drawU(this.seed, ridOf(n)), this.rate) && eligible({
-      answer: ruling.answer, action: actionOf(decisionType), edgeChecks: ruling.edgeChecks.length, held: false, inView: false, killSwitch: false, planted: false,
+      answer: ruling.answer, action: actionOf(decisionType), edgeChecks: ruling.edgeChecks.length, held: false, inView: false, killSwitch: this.killSwitch, planted: false,
       observedAt, rulingAt, listed: this.listed, anchored: true, outcomes: kindOutcomeSpec(MANIFEST, kind),
     }).eligible;
     if (silent) {
@@ -272,9 +274,9 @@ const minuteAfter = (ts: string) => new Date(Date.parse(ts) + 60_000).toISOStrin
 
 /** The fold tables as the ledger writes them in format 3: the replays table (piece I), and the receipts and restores tables (vocabulary version 4), each only when it holds a row. */
 export function folds3(events: ChainedEvent[]) {
-  const { replays, receipts, restores, ...rest } = foldAll(events);
+  const { replays, receipts, restores, killSwitches, ...rest } = foldAll(events);
   return {
-    ...rest, ...(Object.keys(replays).length > 0 ? { replays } : {}),
+    ...rest, ...(Object.keys(replays).length > 0 ? { replays } : {}), ...(Object.keys(killSwitches).length > 0 ? { killSwitches } : {}),
     ...(Object.keys(receipts).length > 0 ? { receipts } : {}), ...(Object.keys(restores).length > 0 ? { restores } : {}),
   };
 }

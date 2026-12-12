@@ -81,36 +81,95 @@ export function parseExtract(text: string | null): ExtractOut | null {
   return p.success ? p.data : null;
 }
 
-/** The extractor's spans that are exactly in the body: only these may leave the machine. */
+const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
+
+/**
+ * The extractor's spans that are exactly in the body, in its order (the ask first), each
+ * dropped when it overlaps one kept before it (GAP-191: spans never overlap, so no stretch of
+ * the body is sent twice and their lengths add up to what they cover).
+ */
 export function checkedSpans(body: string, out: ExtractOut): SpanOut[] {
   const all = [...(out.ask ? [out.ask] : []), ...out.claims];
-  const seen = new Set<string>();
-  return all.filter((s) => {
-    const k = `${s.start}:${s.end}`;
-    if (seen.has(k) || checkSpan(body, s) !== null) return false;
-    seen.add(k);
-    return true;
-  }).slice(0, CAPS.spansPerItem);
+  const kept: SpanOut[] = [];
+  for (const s of all) {
+    if (kept.length >= CAPS.spansPerItem) break;
+    if (checkSpan(body, s) !== null || kept.some((k) => overlaps(k, s))) continue;
+    kept.push(s);
+  }
+  return kept;
 }
 
 /**
- * The span a hold carries: the extractor's instruction span when it is exactly in the body,
- * else the body's first 280 characters (still an exact span). The hold must carry content.
+ * The spans that LEAVE the machine with an item's digest (GAP-191), from its checked spans
+ * (`checkedSpans`: exact, none overlapping another), in their order, each kept only when:
+ *   - it does not overlap the excerpt (`[0, excerptLength)`: the excerpt already carries it);
+ *   - with the excerpt, the fields and the spans kept before it, the digest's text stays SHORTER
+ *     than the body: a body never leaves whole. The fields count too (the extractor's summary
+ *     and named parties are model text that may echo the body verbatim), so whatever they
+ *     quote, fewer characters than the body has leave with the digest;
+ *   - with the excerpt, the fields and the spans kept before it, the digest stays within
+ *     CAPS.itemText (the plane refuses a digest over it).
+ * A ruling's basis may quote only these spans, or one wholly inside the excerpt (`basisSpans`).
  */
-export function holdSpan(body: string, out: ExtractOut): SpanOut {
-  const s = out.instructionSpan;
-  if (s && checkSpan(body, s) === null) return s;
-  const text = body.slice(0, CAPS.span);
-  return { text, start: 0, end: text.length };
+export function sentSpans(body: string, spans: readonly SpanOut[], o: { excerptLength: number; fieldsLength: number }): SpanOut[] {
+  let total = o.excerptLength + o.fieldsLength;
+  const out: SpanOut[] = [];
+  for (const s of spans) {
+    if (s.start < o.excerptLength) continue;
+    const n = s.end - s.start;
+    if (total + n >= body.length || total + n > CAPS.itemText) continue;
+    total += n;
+    out.push(s);
+  }
+  return out;
 }
+
+/**
+ * The spans the ruler is given, so the ONLY spans a ruling's basis can quote (GAP-191): of the
+ * checked spans, in their order, those the digest sent (`sentSpans`) and those wholly inside
+ * the excerpt (`[0, excerptLength)`, already sent). A span the digest withheld (it overlaps the
+ * excerpt's end, would complete the body, or go over the total) never leaves as a basis either.
+ */
+export function basisSpans(checked: readonly SpanOut[], sent: readonly SpanOut[], excerptLength: number): SpanOut[] {
+  return checked.filter((s) => s.end <= excerptLength || sent.some((t) => t.start === s.start && t.end === s.end));
+}
+
+/**
+ * A hold's EXACT quote of the instruction, when it has one: the extractor's instruction span
+ * when it is exactly in the body. Else null: the hold then carries a ref (a keyed hash and
+ * offsets, no text: `holdOf`), never the body's first characters (GAP-191).
+ */
+export function holdSpan(body: string, out: ExtractOut): SpanOut | null {
+  const s = out.instructionSpan;
+  return s && checkSpan(body, s) === null ? s : null;
+}
+
+/** What a hold points at when it has no exact quote: offsets into the item's body, no text. The caller hashes it (keyed). */
+export interface HoldAt { readonly start: number; readonly end: number }
+
+/** The stretch a hold with no exact quote points at: the body's first CAPS.span characters (offsets only). */
+export const holdAtOf = (body: string): HoldAt => ({ start: 0, end: Math.max(1, Math.min(body.length, CAPS.span)) });
 
 /**
  * Why an item is held, or null: the code screen's hit (`trigger`, F5) or the extractor's
  * flag (`instruction`). A held item is posted as a bare digest, held on the plane, and never
  * given to the ruler.
+ *
+ * With the reason, EITHER `span`, an exact quote of the instruction (the screen's matched
+ * text, or the extractor's instruction span when it is in the body), OR `at` (GAP-191): the
+ * item has no exact quote of it (the extractor's span missed, or the screen hit a THREAD
+ * message, whose text never leaves the machine), and the hold carries a keyed hash and offsets
+ * of the body's first characters in place of their text.
  */
-export function holdOf(body: string, rec: ExtractRecord | null): { reason: 'instruction' | 'trigger'; span: SpanOut } | null {
+export function holdOf(body: string, rec: ExtractRecord | null): ({ reason: 'instruction' | 'trigger' } & ({ span: SpanOut } | { at: HoldAt })) | null {
   if (!rec) return null;
-  if (!rec.ok) return rec.screened ? { reason: 'trigger', span: { ...rec.screened.span } } : null;
-  return rec.out.instructionFlag ? { reason: 'instruction', span: holdSpan(body, rec.out) } : null;
+  if (!rec.ok) {
+    if (!rec.screened) return null;
+    // A thread message's hit: the row's stored span is not the instruction (it was cut from the row's body). No text.
+    if (rec.screened.pattern.startsWith('thread:')) return { reason: 'trigger', at: holdAtOf(body) };
+    return { reason: 'trigger', span: { ...rec.screened.span } };
+  }
+  if (!rec.out.instructionFlag) return null;
+  const s = holdSpan(body, rec.out);
+  return s ? { reason: 'instruction', span: s } : { reason: 'instruction', at: holdAtOf(body) };
 }

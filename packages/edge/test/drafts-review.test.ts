@@ -14,7 +14,9 @@ import {
 import { plainText, screenBody, screenPlain } from '../src/screen.ts';
 import { storeKey } from '../src/secrets.ts';
 import { prepareSettled, readSettled, SETTLED_DIR_MODE, SETTLED_FILE_MODE, SettledLog, settledRoot } from '../src/settled-log.ts';
-import { PER_ITEM_TABLES, Store, type StoredThread } from '../src/store.ts';
+import { PER_ITEM_TABLES, registerStoreBuild, Store, type StoredThread } from '../src/store.ts';
+// GAP-198(e) fix round 1: a raw connection that writes a sealed column of a scheme-2 store must say it is this build
+// (`registerStoreBuild`); the tests here tamper with rows on purpose, behind that guard.
 import { DRAFT_REFUSAL_CODES, draftRefusalOf } from '../src/sweep.ts';
 import { NO_RULES, rig, type Rig, type Scenario } from './harness.ts';
 
@@ -951,7 +953,7 @@ describe('L4 and the guards that had no test', () => {
     expect(first.threadsRead).toBe(1);
     expect(first.rulings).toBe(0);
     // A thread stored before the profile link was kept has none.
-    const db = new DatabaseSync(join(r.config.dataDir, 'store.sqlite'));
+    const db = new DatabaseSync(join(r.config.dataDir, 'store.sqlite')); registerStoreBuild(db);
     expect(Number(db.prepare('update thread set href_enc = null').run().changes)).toBe(1);
     db.close();
     const second = await r.run(MESSAGING_ONLY);
