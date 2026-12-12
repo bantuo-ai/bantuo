@@ -224,7 +224,8 @@ says it whenever a thread was opened.
 
 With thread reading off (the default) a DM item is its row on the messaging list. A row is an item
 when it is unread, or when it is read and its preview shows the other person wrote last (a
-preview starting `You: ` or `You sent` is your own last word, and is not). A sponsored row is
+preview starting `You: ` or `You sent` is your own last word, and is normally not; see "Your own
+last word" below). A sponsored row is
 never an item; it is known only by the `Sponsored` badge node LinkedIn puts in the row's
 structure, never by its text. InMail rows, and rows whose preview starts `Draft: ` or mentions
 "Sponsored" or "LinkedIn Offer", are ordinary rows (founder decision 12/10: a sender writes the
@@ -234,6 +235,29 @@ preview, so a text rule let a sender hide a message from the screen). A read row
 which go to the plane as digest fields and to the ruler. Loading the list
 itself opens one conversation; the run record's `mayMarkRead` names it (the thread the tab
 ended on, else the list's top row, else "unknown"), by thread id and item ref, never by name.
+
+**Your own last word (since 12/11).** A read row whose preview starts `You: ` or `You sent` is
+carded only when its conversation is one the edge has never stored: typically a first DM you sent
+from LinkedIn itself. The card says "The list shows your message as the latest here (read from the
+list, not checked)": the preview is text the other person can shape, so the card claims no more
+than that. Bounds:
+- The first sweep with this build counts the "You:" rows already on the list and cards none of
+  them.
+- At most three such cards a sweep (`SELF_CARDS_MAX`), worked after every other item.
+- Never for a person on the cutover skip file (`draft.skipFile`); the summary counts those rows as
+  `skipped (console)` and the edge remembers them, so they are not carded after the person leaves
+  the file either.
+- The ruling on such an item never settles (`SENDER_UNVERIFIED`), so a spot-check never draws it.
+- Two rows showing the same name each get their own card, labelled as sharing a name.
+
+**Known limit: known by display name.** List rows carry no thread link, so the edge knows a "You:"
+row's conversation by the name the row shows, not by the conversation itself. A stranger who takes
+the display name of someone the edge already knows (stored from any earlier item, or remembered
+from a "You:" row) has their "You:" row treated as already known and not carded. The skip-file
+match is by name too, because a list row shows no profile link. The harm is low, since it is your
+own last word and the conversation is still on the list. It becomes per-conversation once rows
+carry a thread id. Also rare: if the skip file is refreshed between your first DM and the next
+sweep, that conversation gets one card.
 
 **Reading a thread (T4 P2, only with `reads.maxThreads` above 0).** The live list's rows carry
 no link, so a conversation is opened by address, with no click: the messaging search for the
