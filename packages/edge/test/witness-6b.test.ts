@@ -109,6 +109,7 @@ describe('`receipts export` says when the file was written (`exportedAt`)', () =
     r = await witnessed();
     await r.run();
     const before = journalOf(r).rows.length;
+    const beforeRows = journalOf(r).rows;
     // The ledger still hands out the plan and never answers a hello: the sweep's hello stays open.
     r.api.opts.failFirst = { '/v1/receipts': 1_000_000 };
     const day0 = new Date('2027-01-06T10:00:00Z');
@@ -120,8 +121,14 @@ describe('`receipts export` says when the file was written (`exportedAt`)', () =
     const later = fileOf((await cli(r, ['receipts', 'export'], day42)).out);
     const open = (f: ReceiptsFile) => f.rows.filter((x): x is Post => x.kind === 'post' && x.answer === null);
     // ONE open hello, dated the first day of the silence; the sweep and the export six weeks on sent that row again and added none.
-    expect(first.rows).toHaveLength(before + 1);
+    // GAP-193(e) (#12269 fix round 1): the first sweep of the silence also journals ONE plan read (the receipts of the sweep
+    // before it are new since the last plan row). After that a silent ledger adds no row of ANY kind: `later` is `first`.
+    const plansIn = (rows: readonly { kind: string }[]) => rows.filter((x) => x.kind === 'plan').length;
+    expect(first.rows).toHaveLength(before + 2);
+    expect(first.rows.length - plansIn(first.rows)).toBe(beforeRows.length - plansIn(beforeRows) + 1);
+    expect(plansIn(first.rows)).toBe(plansIn(beforeRows) + 1);
     expect(later.rows).toHaveLength(first.rows.length);
+    expect(later.rows).toEqual(first.rows);
     expect(open(later).map((row) => [row.route, row.sentAt])).toEqual([['/v1/receipts', '2027-01-06T10:00:00Z']]);
     const newestTime = (f: ReceiptsFile) => f.rows.flatMap((x) => (x.kind === 'post' ? [x.sentAt, ...(x.answer ? [x.answer.at] : [])] : [x.at])).sort().at(-1)!;
     // Nothing in the rows is later than the first day of the silence: the rows cannot say that the person looked on day 42.

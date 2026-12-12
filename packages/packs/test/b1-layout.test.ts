@@ -21,7 +21,10 @@ const [, NOTP, MSGP] = START_PAGES as [typeof START_PAGES[0], typeof START_PAGES
 const NOTIF = PLANTED_PAGES[URLS.notifications]!;
 const MSG = PLANTED_PAGES[URLS.messaging]!;
 const parse = (page: typeof MSGP, read: PageRead): ParseResult => parsePageRaw(page, read, NOW, REF);
-const names = (r: ParseResult) => r.items.map((i) => i.party.name);
+// The conversations' own items. A read `You:` row is an item too since 12/11 (last-speaker `self`, a ref family of its own);
+// those are asserted on their own (`selfNames`, and the 12/11 tests).
+const names = (r: ParseResult) => r.items.filter((i) => i.fields?.['last-speaker'] !== 'self').map((i) => i.party.name);
+const selfNames = (r: ParseResult) => r.items.filter((i) => i.fields?.['last-speaker'] === 'self').map((i) => i.party.name);
 const skips = (r: ParseResult) => Object.fromEntries((r.itemSkipped ?? []).map((s) => [s.code, s.count]));
 const skipped = (r: ParseResult, what: string) => r.skipped?.find((s) => s.what === what)?.count ?? 0;
 const four = ['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture'];
@@ -252,18 +255,15 @@ describe('B1b messaging: a row\'s kind never comes from its preview text', () =>
   const sender = (r: ParseResult) => r.items.find((i) => i.party.name === 'Madeup Sender');
 
   for (const [preview, speaker] of PREVIEWS) {
-    it(`"${preview}": read, an item when the sender spoke last (else self_last); unread, always an item; never a skipped kind`, () => {
+    it(`"${preview}": read or unread, always an item (12/11: a read "You:" row too, last-speaker self); unread never self; never a skipped kind`, () => {
       const read = parse(MSGP, row(preview, false));
-      if (speaker === 'other') {
-        expect(sender(read)?.fields).toEqual({ unread: 'no', 'last-speaker': 'other' });
-        expect(read.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 2 }]);
-      } else {
-        expect(sender(read)).toBeUndefined();
-        expect(read.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 3 }]);
-      }
+      expect(sender(read)?.fields).toEqual({ unread: 'no', 'last-speaker': speaker });
+      // The planted list's own two "You:" rows are items now, never `self_last`.
+      expect(read.skipped).toBeUndefined();
       const unread = parse(MSGP, row(preview, true));
-      expect(sender(unread)?.fields).toEqual({ unread: 'yes', 'last-speaker': speaker });
-      expect(unread.skipped).toEqual([{ section: 'messaging', what: 'self_last', count: 2 }]);
+      // 12/11: an unread row is never the person's own last word, whatever the preview says.
+      expect(sender(unread)?.fields).toEqual({ unread: 'yes', 'last-speaker': speaker === 'self' ? 'unknown' : speaker });
+      expect(unread.skipped).toBeUndefined();
       for (const r of [read, unread]) {
         expect(r.itemSkipped).toBeUndefined();
         expect(names(r)).toEqual(expect.arrayContaining(four));

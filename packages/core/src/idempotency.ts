@@ -74,6 +74,8 @@ export const idem = {
   receiptIssued: (seat: string, post: string) => `receipt:${seat}:${post}`,
   /** Vocabulary version 4 (12/5): the n-th restore of the log, from 1. */
   logRestored: (n: number) => `log-restored:${n}`,
+  /** Vocabulary version 6 (GAP-193(e)): the n-th switch of one kill-switch scope, from 1 (odd on, even off). */
+  killSwitch: (scope: string, n: number) => `killswitch:${scope}:${n}`,
 } as const;
 
 /**

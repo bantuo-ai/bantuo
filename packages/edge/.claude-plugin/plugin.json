@@ -1,6 +1,6 @@
 {
   "name": "bantuo",
   "version": "0.1.0",
-  "description": "Bantuo's edge: sorts what needs you across your inboxes, on your machine. Message bodies never leave it.",
+  "description": "Bantuo's edge: sorts what needs you across your inboxes, on your machine. A message longer than 280 characters never leaves it whole; a shorter one may leave as its excerpt.",
   "license": "Apache-2.0"
 }

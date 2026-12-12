@@ -2,7 +2,7 @@ import { chmodSync, closeSync, existsSync, openSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  DIGEST_VERSION, EDGE_NEVER_SENT, JOURNAL_GENESIS, journalAckLink, journalLink, RECEIPTS_FORMAT, RECEIPTS_VERSION, ReceiptsFile, type ReceiptsAnswer, type ReceiptsEntry, type ReceiptsRow,
+  DIGEST_VERSION, EDGE_NEVER_SENT, JOURNAL_GENESIS, journalAckLink, journalLink, RECEIPTS_FORMAT, RECEIPTS_VERSION, ReceiptsFile, type PlanReadSaw, type ReceiptsAnswer, type ReceiptsEntry, type ReceiptsRow,
 } from '@bantuo/core';
 import { mkdirPrivate } from './captures.ts';
 
@@ -256,6 +256,35 @@ export class Journal {
   earlierRecord(at: string): number {
     return this.append('earlier-record', { at, lastReceipt: this.newestReceipt() });
   }
+  /**
+   * GAP-193(e): one read of the sweep plan, with what it said of the kill switch for the sweep's channel and the newest
+   * receipt held now. Written right after the read and before anything is sent (a stopped sweep too: the read that SAW a
+   * stop is the one a verifier needs), and ONLY WHEN SOMETHING CHANGED since the channel's last plan row: what the plan
+   * says (the first read, each stop and resume), or the newest receipt held (fix round 1 of #12269: so every sweep that
+   * sent since the last row is placed again, and a ledger that keeps saying "running" while its log says "stopped" meets
+   * a read its log contradicts). The sweep calls it once, so at most one row a sweep; and a silent ledger, which gives no
+   * receipt, still adds no row (`exportedAt`). Null: nothing written.
+   */
+  plan(at: string, channel: string, saw: PlanReadSaw, o: { heldThen?: string | null } = {}): number | null {
+    // `heldThen`: the newest receipt held AT THE READ, when the row is written after it (a journal started by this sweep: its
+    // hello went first, so its receipt is newer than the read). Else the newest held now.
+    const held = o.heldThen !== undefined ? o.heldThen : this.newestReceipt();
+    const last = this.lastPlan(channel);
+    if (last !== null && last.saw === saw && last.lastReceipt === held) return null;
+    return this.append('plan', { at, channel, saw, lastReceipt: held });
+  }
+  /** The journal's latest plan row for `channel`: what it said and the receipt it named; null when it has none. */
+  lastPlan(channel: string): { saw: PlanReadSaw; lastReceipt: string | null } | null {
+    for (const r of this.db.prepare(`select sent from row where kind = 'plan' order by n desc`).all() as Array<{ sent: string }>) {
+      const row = JSON.parse(r.sent) as { channel?: unknown; saw?: unknown; lastReceipt?: unknown };
+      if (row.channel === channel) return { saw: row.saw as PlanReadSaw, lastReceipt: typeof row.lastReceipt === 'string' ? row.lastReceipt : null };
+    }
+    return null;
+  }
+  /** What the journal's latest plan row for `channel` says, or null when it has none. */
+  lastPlanSaw(channel: string): PlanReadSaw | null {
+    return this.lastPlan(channel)?.saw ?? null;
+  }
   /** Whether the journal already holds that word. */
   saysEarlierRecord(): boolean {
     return this.db.prepare('select 1 from row where kind = ? limit 1').get('earlier-record') !== undefined;
@@ -329,9 +358,10 @@ export class Journal {
   }
   /** The kind of the last row written BEFORE row `n` (with `n` null: the journal's last row). Null: there is none. */
   kindBefore(n: number | null): ReceiptsRow['kind'] | null {
+    // GAP-193(e): a `plan` row is a read, not an act: it never stands between a run and the person's word before it.
     const r = (n === null
-      ? this.db.prepare('select kind from row order by n desc limit 1').get()
-      : this.db.prepare('select kind from row where n < ? order by n desc limit 1').get(n)) as { kind: string } | undefined;
+      ? this.db.prepare(`select kind from row where kind <> 'plan' order by n desc limit 1`).get()
+      : this.db.prepare(`select kind from row where n < ? and kind <> 'plan' order by n desc limit 1`).get(n)) as { kind: string } | undefined;
     return (r?.kind as ReceiptsRow['kind'] | undefined) ?? null;
   }
   /**

@@ -216,7 +216,15 @@ export function parseRuling(text: string | null, ctx: RulingContext, spans: read
  * but a quote (F11, until S1) is turned into `null` here too, with its basis dropped: the
  * parse already refuses it (`BASIS_NOT_SUPPORTED`); this is the second guard.
  */
-export function validateRuling(r: Omit<Ruling, 'itemId'>, body: string, triggerHits: readonly string[]): Omit<Ruling, 'itemId'> {
+/**
+ * 12/11 fix round: an item whose sender the list cannot tell, from its page fields (code-read, never the extractor's):
+ * a read row whose preview starts "You:" (`last-speaker` `self`), or a row whose name another row shows (`same-name`).
+ */
+export function senderUnverified(fields: Readonly<Record<string, string>> | undefined): boolean {
+  return fields?.['last-speaker'] === 'self' || fields?.['same-name'] === 'yes';
+}
+
+export function validateRuling(r: Omit<Ruling, 'itemId'>, body: string, triggerHits: readonly string[], senderUnverified = false): Omit<Ruling, 'itemId'> {
   const checks: Ruling['edgeChecks'] = [];
   let basis = r.basis;
   if (basis && (basis.kind === 'quote' || basis.kind === 'rule')) {
@@ -224,6 +232,10 @@ export function validateRuling(r: Omit<Ruling, 'itemId'>, body: string, triggerH
     if (c) { checks.push(c); basis = null; }
   }
   if (r.answer === 'settle' && triggerHits.length > 0) checks.push('TRIGGER_HIT');
+  // 12/11 fix round: nor on an item whose sender the list cannot tell (`senderUnverified`). Such an item's outcome is never
+  // observed, so a settle on it must never be one the silent sampler can draw: an edge check makes it `null`, which the
+  // plane (`verdictFor`) and the verifier (check 3: `eligible`, `answer` and `validation`) both read from the ruling.
+  if (r.answer === 'settle' && senderUnverified) checks.push('SENDER_UNVERIFIED');
   if (r.answer === 'settle' && !isQuoteBasis(r.basis)) return { ...r, answer: 'null', basis: null, edgeChecks: [...new Set([...r.edgeChecks, ...checks])] };
   if (checks.length === 0) return r;
   return { ...r, answer: 'null', basis, edgeChecks: [...new Set([...r.edgeChecks, ...checks])] };

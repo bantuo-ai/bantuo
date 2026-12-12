@@ -47,11 +47,12 @@ const witnessed = async (o: { config?: Record<string, unknown>; api?: Record<str
 const storeOf = async (x: Rig) => { const s = new Store(join(x.config.dataDir, 'store.sqlite'), await storeKey(x.secrets)); s.enableWitness(); return s; };
 const seatOf = (x: Rig) => fakeSeatOf(`Bearer ${x.token}`);
 const digestsOf = (x: Rig, from = 0) => sent(x, '/v1/items', from).flatMap((b) => b['items'] as ItemDigest[]);
-const cli = async (x: Rig, argv: string[]) => {
+/** `now`: the CLI's clock, pinned (the export's `exportedAt` is stamped from it; unpinned, two runs can straddle a second). */
+const cli = async (x: Rig, argv: string[], now?: Date) => {
   const out: string[] = []; const err: string[] = [];
   const cfgFile = join(x.dir, 'edge-config.json');
   writeFileSync(cfgFile, JSON.stringify(x.config));
-  const code = await main([...argv, '--config', cfgFile], { out: (s) => out.push(s), err: (s) => err.push(s), secrets: () => x.secrets });
+  const code = await main([...argv, '--config', cfgFile], { out: (s) => out.push(s), err: (s) => err.push(s), secrets: () => x.secrets, ...(now ? { now: () => now } : {}) });
   return { code, out: out.join(''), err: err.join('') };
 };
 /** A sweep whose requests go through `via` (to look at one, change its answer, or lose it). */
@@ -330,7 +331,9 @@ describe('the capability gate and the refusals', () => {
     // The same journal: every earlier row is there, and the refused hello is its newest row.
     const now = journalOf(r);
     expect(now.rows.slice(0, held.rows.length)).toEqual(held.rows);
-    expect(now.rows).toHaveLength(held.rows.length + 1);
+    // GAP-193(e) (#12269 fix round 1): this sweep's plan read first (the receipts held are new since the last plan row), then the refused hello.
+    expect(now.rows).toHaveLength(held.rows.length + 2);
+    expect(now.rows[held.rows.length]).toMatchObject({ kind: 'plan', saw: 'running', lastReceipt: newest });
     expect(now.rows.at(-1)).toMatchObject({ kind: 'post', route: '/v1/receipts', sentAfter: newest, answer: { status: 409, code: 'WITNESS_AFTER_UNKNOWN', receipt: null, order: null } });
     expect(receiptsChainBreak(now)).toBeNull();
     // And again: still refused, still naming it.
@@ -424,7 +427,8 @@ describe('a journal that is gone, empty or not a journal', () => {
     ['cut to zero bytes', (file) => { for (const ext of ['-wal', '-shm']) rmSync(`${file}${ext}`, { force: true }); truncateSync(file, 0); }],
     ['overwritten with something that is no database', (file) => { for (const ext of ['-wal', '-shm']) rmSync(`${file}${ext}`, { force: true }); writeFileSync(file, 'this is not a journal '.repeat(400)); }],
     ['missing its last rows', (file) => { const db = new DatabaseSync(file); db.exec('delete from row where n > 2'); db.close(); }],
-    ['with an answer taken out of a row', (file) => { const db = new DatabaseSync(file); db.exec('update row set answer = null, ack_link = null where n = 2'); db.close(); }],
+    // (GAP-193(e): by the first answered row after row 1, not by number: a journal also holds plan rows, which have no answer.)
+    ['with an answer taken out of a row', (file) => { const db = new DatabaseSync(file); db.exec('update row set answer = null, ack_link = null where n = (select min(n) from row where answer is not null and n > 1)'); db.close(); }],
   ];
 
   it.each(broken)('GUARD: %s: the sweep is REFUSED with a line and a run record; no hello with after null, no new journal', async (_what, damage) => {
@@ -1607,12 +1611,14 @@ describe('a restore the journal cannot account for: after a gap, everything goes
     const file = join(x.config.dataDir, JOURNAL_FILE);
     const old = readFileSync(file);
     const oldNewest = posts(journalOf(x)).at(-1)!.answer!.receipt;
+    // GAP-193(e): the older copy's rows, by number (it holds a plan row too, so its posts are not rows 1 to 4).
+    const oldRows = journalOf(x).rows.length;
     // Work the older copy does not know of: an item changes and is ruled again.
     changeOne(x, 'Glad');
     const second = await x.run();
     expect([second.items.changed, second.rulings]).toEqual([1, 1]);
     expect([x.api.observations.length, x.api.rulings.length]).toEqual([11, 8]);
-    const sinceCopy = x.api.receipts.length - posts(ReceiptsFile.parse(journalOf(x))).filter((q) => q.answer?.receipt && q.n <= 4).length;
+    const sinceCopy = x.api.receipts.length - posts(ReceiptsFile.parse(journalOf(x))).filter((q) => q.answer?.receipt && q.n <= oldRows).length;
     // The data folder's journal is put back from the older copy, and the person says so.
     for (const ext of ['-wal', '-shm']) rmSync(`${file}${ext}`, { force: true });
     writeFileSync(file, old);
@@ -1648,10 +1654,14 @@ describe('the commands', () => {
     r = await witnessed({ config: { outcomes: { enabled: true } }, api: { outcomes: {} } });
     await r.run();
     // (Piece 5e: with witnessing on the export says hello first, which adds a row. `--no-hello` reads only: `witness-5e.test.ts`.)
-    const a = await cli(r, ['receipts', 'export', '--no-hello']);
-    const b = await cli(r, ['receipts', 'export', '--no-hello']);
+    // The clock is PINNED (GAP-212): `exportedAt` is stamped to the second, so two runs on a real clock can straddle a
+    // second and differ in that key alone. Pinned, the whole file must be byte-equal, `exportedAt` included.
+    const at = new Date('2026-12-11T10:20:30.456Z');
+    const a = await cli(r, ['receipts', 'export', '--no-hello'], at);
+    const b = await cli(r, ['receipts', 'export', '--no-hello'], at);
     expect(a.code).toBe(0);
     expect(a.out).toBe(b.out);
+    expect(JSON.parse(a.out)).toHaveProperty('exportedAt', '2026-12-11T10:20:30Z');
     expect(a.out.endsWith('}\n')).toBe(true);
     const file = ReceiptsFile.parse(JSON.parse(a.out));
     expect(file).toMatchObject({ format: 'bantuo-receipts', version: 1, personId: FAKE_PERSON });
@@ -1660,7 +1670,7 @@ describe('the commands', () => {
     expect(file.head).toBe(file.rows.at(-1)!.link);
     expect(file.ackHead).toBe(file.rows.at(-1)!.ackLink);
     const out = join(r.dir, 'receipts.json');
-    const c = await cli(r, ['receipts', 'export', '--no-hello', '--out', out]);
+    const c = await cli(r, ['receipts', 'export', '--no-hello', '--out', out], at);
     expect(c.code).toBe(0);
     expect(readFileSync(out, 'utf8')).toBe(a.out);
     expect(statSync(out).mode & 0o777).toBe(0o600);
@@ -1732,7 +1742,8 @@ describe('the commands', () => {
     // The journal goes on after it: the next sweep's hello names the same newest receipt.
     const rep = await r.run();
     expect(rep.status).toBe('ok');
-    expect(journalOf(r).rows[f.rows.length]).toMatchObject({ kind: 'post', route: '/v1/receipts', sentAfter: posts(before).at(-1)!.answer!.receipt });
+    // (GAP-193(e): the sweep's plan read may come first; the first REQUEST after the gap is the hello.)
+    expect(journalOf(r).rows.slice(f.rows.length).find((x) => x.kind !== 'plan')).toMatchObject({ kind: 'post', route: '/v1/receipts', sentAfter: posts(before).at(-1)!.answer!.receipt });
   });
 
   it('GUARD: witness gap and hello take the sweep lock: refused while a sweep holds it', async () => {

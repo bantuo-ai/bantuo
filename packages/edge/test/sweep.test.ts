@@ -222,25 +222,7 @@ describe('a full sweep over the development planted set', () => {
     expect((JSON.parse(posted[0]!.raw) as { items: unknown[] }).items).toHaveLength(1);
   });
 
-  it('F13: two items of one read that share a ref (same-name rows, no thread id) are both dropped and counted, never "the last one wins"', async () => {
-    r = await rig();
-    const m = linkedin.URLS.messaging;
-    const P = linkedin.PLANTED_PAGES[m]!;
-    // Lane's read row (Lane wrote last) renamed to Indigo, whose unread row also has no thread id: one ref, two rows.
-    r.scenario.pages![m] = { ...P, pageText: P.pageText.replaceAll('Lane Fixture', 'Indigo Sample'), links: P.links!.replaceAll('"Lane Fixture"', '"Indigo Sample"') };
-    const rep = await r.run();
-    expect(rep.parseAmbiguous).toEqual([]);
-    expect(rep.duplicateRef).toEqual([{ page: 'messaging', code: 'duplicate_ref', count: 2 }]);
-    // The planted sweep makes 10 items; Indigo's and Lane's are gone: neither row's body reached the plane.
-    expect(rep.items).toEqual({ new: 8, changed: 0, unchanged: 0, dropped: 0 });
-    const sent = r.api.requests.map((q) => q.raw).join('\n');
-    expect(sent).not.toContain('Indigo Sample');
-    expect(sent).not.toContain('Can you look at this before Friday?');
-    expect(summary(rep)).toContain('read, not items (two or more items of one read shared a ref; none kept): messaging duplicate_ref 2');
-    // The plain planted sweep has no duplicate.
-    const r2 = await rig();
-    try { expect((await r2.run()).duplicateRef).toEqual([]); } finally { await r2.close(); }
-  });
+  // F13's same-name case moved to `you-and-names-sweep.test.ts` (12/11): two rows of one name are both kept, by slot.
 
   it('the store holds no body, party name or extracted field in the clear', async () => {
     r = await rig();

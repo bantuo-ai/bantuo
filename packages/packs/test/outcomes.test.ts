@@ -130,8 +130,11 @@ const one = (preview: string, more: Partial<Row> = {}) => list([{ name: 'Nia Sam
 describe('messaging list: outcome rows (spec 1.1; basis `list`, recorded and never confirming)', () => {
   it('the planted list: the row whose preview starts `You: ` is a reply seen in the list, with the page that can confirm it; rows the other person ended are no-reply candidates; the items are unchanged', () => {
     const r = parse(MSGP, PLANTED_PAGES[URLS.messaging]!);
-    expect(r.items.map((i) => i.party.name)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture']);
+    // The conversations' items are unchanged; the read `You:` rows are items too since 12/11, in their own ref family.
+    expect(r.items.filter((i) => i.fields?.['last-speaker'] !== 'self').map((i) => i.party.name)).toEqual(['Gray Stub', 'Indigo Sample', 'Jules Fixture', 'Lane Fixture']);
     const rows = r.outcomeRows!;
+    // No outcome row is keyed by a `You:` item's own ref: outcomes stay on the conversation's item.
+    for (const i of r.items.filter((x) => x.fields?.['last-speaker'] === 'self')) expect(rows.some((o) => o.itemRef === i.externalRef)).toBe(false);
     expect(rows.every(declared)).toBe(true);
     const replied = rows.filter((o) => o.outcome === 'replied');
     // Two planted rows start `You: `: one with its own thread link (keyed by it, no search page), and Kai Reader's.
@@ -194,10 +197,12 @@ describe('messaging list: outcome rows (spec 1.1; basis `list`, recorded and nev
     expect(rowsOf(one('you there?'))).toEqual([]);
   });
 
-  it('an unread row whose preview starts `You: ` stays an item, as before, and is a reply seen in the list', () => {
+  it('12/11: an unread row whose preview starts `You: ` stays an item, never the person\'s own last word: no reply seen in the list, no confirming page', () => {
     const r = one('You: see you then', { unread: true });
     expect(r.items).toHaveLength(1);
-    expect(rowsOf(r)).toEqual(['dm.replied/list']);
+    expect(r.items[0]!.fields?.['last-speaker']).toBe('unknown');
+    expect(rowsOf(r)).toEqual([]);
+    expect(r.confirmPages).toBeUndefined();
   });
 
   it('GUARD: only a 1:1 conversation with a person: a group row makes no outcome row, whatever its preview starts with', () => {

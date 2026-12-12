@@ -137,6 +137,16 @@ export class Witnessed {
     return row;
   }
 
+  /**
+   * GAP-193(e): one read of the sweep plan, as the edge journals it before anything else in a sweep: what the plan said of
+   * the kill switch for linkedin, and the newest receipt the edge holds.
+   */
+  planRead(saw: 'running' | 'stopped' | 'unreadable', channel = 'linkedin'): Draft {
+    const row = { kind: 'plan', at: at(this.s.t), channel, saw, lastReceipt: this.newest, answer: null } as Draft;
+    this.rows.push(row);
+    return row;
+  }
+
   /** The hello: a request that writes only its receipt. An honest edge sends one first in every sweep. */
   hello(o: { lost?: boolean; receipt?: Over; answer?: Over } = {}): PostDraft { return this.request(WITNESS_HELLO_ROUTE, undefined, o); }
 
@@ -200,7 +210,7 @@ export class Witnessed {
         contentHash: contentOf(n), tupleHash: TH, edgeChecks: [] as string[], hasDraft: false, seatId: this.seat, ...o.ruling };
       this.s.push({ ...this.seatEv(), type: 'ruling.recorded', at: rulingAt, idempotency_key: idem.ruling(wItemOf(n), 1, contentOf(n), TH), payload, content_hash: h(`ruling cipher ${n}`) });
       silent = this.s.epoch > 0 && isDrawn(drawU(this.s.seed, wRidOf(n)), this.s.rate) && eligible({
-        answer: payload.answer, action: actionOf(decisionType), edgeChecks: payload.edgeChecks.length, held: false, inView: false, killSwitch: false, planted: false,
+        answer: payload.answer, action: actionOf(decisionType), edgeChecks: payload.edgeChecks.length, held: false, inView: false, killSwitch: this.s.killSwitch, planted: false,
         observedAt: this.observedAt.get(n)!, rulingAt, listed: this.s.listed, anchored: true, outcomes: kindOutcomeSpec(MANIFEST, kind),
       }).eligible;
       const verdict = (over: Over): EventRecord => ({ ...plane, type: 'verdict.issued', actor_id: 'plane:verdicts', at: rulingAt, idempotency_key: idem.verdict(wRidOf(n) as never),
@@ -330,7 +340,7 @@ export function forgedAtWrite(personId: string, events: readonly ChainedEvent[],
   const drafts: Draft[] = file.rows.map((row): Draft => {
     if (row.kind === 'gap') { const { n: _n, link: _l, ackLink: _k, ...rest } = row; return { ...rest, lastReceipt: now(rest.lastReceipt) }; }
     if (row.kind === 'restore') { const { n: _n, link: _l, ackLink: _k, ...rest } = row; return { ...rest, lost: now(rest.lost), lastHeld: now(rest.lastHeld) }; }
-    if (row.kind === 'retired' || row.kind === 'earlier-record') { const { n: _n, link: _l, ackLink: _k, ...rest } = row; return { ...rest, lastReceipt: now(rest.lastReceipt) }; }
+    if (row.kind === 'retired' || row.kind === 'earlier-record' || row.kind === 'plan') { const { n: _n, link: _l, ackLink: _k, ...rest } = row; return { ...rest, lastReceipt: now(rest.lastReceipt) }; }
     const { n: _n, link: _l, ackLink: _k, ...rest } = row;
     return {
       ...rest, sentAfter: now(rest.sentAfter), answer: rest.answer === null ? null : { ...rest.answer, receipt: now(rest.answer.receipt) },

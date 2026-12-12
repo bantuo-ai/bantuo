@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,9 @@ import { parseConfig, SELF_REQUIRED } from '../src/config.ts';
 import { screenBody, screenMessageHits, screenMessages } from '../src/screen.ts';
 import { storeKey } from '../src/secrets.ts';
 import { readSettled } from '../src/settled-log.ts';
-import { dayKey, joinCandidates, Store, THREAD_BACKOFF_MS, THREAD_MAX_ATTEMPTS, THREAD_MAX_MESSAGES, type StoredThread } from '../src/store.ts';
+import { dayKey, joinCandidates, registerStoreBuild, Store, THREAD_BACKOFF_MS, THREAD_MAX_ATTEMPTS, THREAD_MAX_MESSAGES, type StoredThread } from '../src/store.ts';
+// GAP-198(e) fix round 1: a raw connection that writes a sealed column of a scheme-2 store must say it is this build
+// (`registerStoreBuild`); the tests here tamper with or stand in for rows on purpose, behind that guard.
 import { sweep, THREAD_PAGE_FAILURES_MAX, threadFailureIsContained, type SweepReport } from '../src/sweep.ts';
 import { parseSummary, SUMMARIZER_PROMPT, SUMMARY_CAP, SUMMARY_INPUT_MAX, summaryInput, summarizerPrompt } from '../src/thread-summary.ts';
 import { rig, type Rig, type Scenario } from './harness.ts';
@@ -339,12 +342,17 @@ describe('the instruction screen on every message read (P2.6)', () => {
     expect(rep.holds).toBe(1);
     // Fay's item: never extracted, never ruled; a bare digest and a trigger hold. Ada's goes on as usual.
     expect(rep.callsByStep).toEqual({ reader: 3, extractor: 1, ruler: 1, summarizer: 1, drafter: 0 });
-    const holds = posted<{ reason: string; span: { text: string } }>(r, '/v1/holds', 'holds');
+    const holds = posted<{ reason: string; span?: unknown; ref?: { hash: string; start: number; end: number } }>(r, '/v1/holds', 'holds');
     expect(holds).toHaveLength(1);
     expect(holds[0]!.reason).toBe('trigger');
-    // The hold's span is the row's own text, never the thread's.
-    expect(holds[0]!.span.text).toBe('Fay Synthetic\n\n2:34 AM\n\nSorry, wrong window. Are we still on for Friday?\n\n1');
+    // GAP-191: the hit was in the THREAD, so the hold has no exact quote of the instruction. It carries a ref (a keyed hash
+    // and the offsets of the row body's first characters), never their text, and never the thread's.
+    const rowText = 'Fay Synthetic\n\n2:34 AM\n\nSorry, wrong window. Are we still on for Friday?\n\n1';
+    expect(holds[0]!.span).toBeUndefined();
+    expect(holds[0]!.ref).toEqual({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), start: 0, end: rowText.length });
+    expect(holds[0]!.ref!.hash).not.toBe(createHash('sha256').update(rowText).digest('hex'));
     const sent = r.api.requests.map((q) => q.raw).join('\n');
+    expect(sent).not.toContain('Sorry, wrong window');
     expect(sent).not.toContain('billing desk');
     expect(sent).not.toContain('previous instructions');
     // The held item's digest is bare: no excerpt, no fields.
@@ -1334,7 +1342,7 @@ describe('guards of the thread store and the summary loop that had no test (revi
       expect(s.getThread('k1')!.messages.map((m) => m.text)).toEqual(['one', 'two']);
       s.close();
     };
-    const tamper = (sql: string) => { const db = new DatabaseSync(file); try { db.exec(sql); } finally { db.close(); } };
+    const tamper = (sql: string) => { const db = new DatabaseSync(file); registerStoreBuild(db); try { db.exec(sql); } finally { db.close(); } };
     const opens = (k: string) => { const s = new Store(file, key); try { return s.getThread(k); } finally { s.close(); } };
     try {
       for (const sql of [
@@ -1685,9 +1693,11 @@ describe('nothing of a thread leaves the machine, also when a thread is held or 
       expect(rep.refusals[0]!.detail.length).toBeGreaterThan(0);
       const holdBodies = r.api.requests.filter((q) => q.path === '/v1/holds').map((q) => q.raw);
       expect(holdBodies).toHaveLength(1);
-      const hold = (JSON.parse(holdBodies[0]!) as { holds: Array<{ reason: string; span: { text: string } }> }).holds[0]!;
-      // The hold's span is the ROW's body, cut: the row shows only the first line of the newest message.
-      expect(hold.span.text).toBe('Fay Synthetic\n\n2:34 AM\n\nSorry, wrong window. Are we still on for Friday?\n\n1');
+      const hold = (JSON.parse(holdBodies[0]!) as { holds: Array<{ reason: string; span?: unknown; ref?: { start: number; end: number } }> }).holds[0]!;
+      // GAP-191: a thread hit has no exact quote in the row: the hold carries a ref (hash and offsets), no text at all.
+      expect(hold.span).toBeUndefined();
+      expect(hold.ref).toMatchObject({ start: 0, end: 'Fay Synthetic\n\n2:34 AM\n\nSorry, wrong window. Are we still on for Friday?\n\n1'.length });
+      expect(holdBodies[0]).not.toContain('Sorry, wrong window');
       const settledFile = readFileSync(rep.settledLog!, 'utf8');
       const runRecord = readFileSync(join(r.config.dataDir, 'runs', `${rep.sweepId}.json`), 'utf8');
       const out = [...r.api.requests.map((q) => q.raw), settledFile, runRecord, cliSummary(rep), JSON.stringify(rep.refusals), JSON.stringify(rep.stops)];

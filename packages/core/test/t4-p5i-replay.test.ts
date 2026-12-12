@@ -49,7 +49,7 @@ const NOW = at(40);
 
 describe('replay.run: a reserved name gets its payload; no name is added', () => {
   it('the vocabulary version stays 2, a log with a replay.run is still a version-1 log, and the payload lints clean (no free string)', () => {
-    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
+    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
     expect(vocabularyVersionOf(['replay.run', 'item.observed'])).toBe(1);
     expect(EVENTS['replay.run']).toMatchObject({ group: 'replays', actors: ['seat'], content: 'none' });
     expect(lintPayloadSchema(EVENTS['replay.run'].payload)).toEqual([]);
@@ -78,7 +78,7 @@ describe('replay.run: a reserved name gets its payload; no name is added', () =>
 
   it('every event written before it folds as it did: the T3 story folds to nothing in `replays`, and names no replay row', () => {
     expect(fold(t3Story()).replays).toEqual({});
-    expect(FOLD_NAMES.at(-3)).toBe('replays');
+    expect(FOLD_NAMES.at(-4)).toBe('replays'); // then receipts, restores (vocabulary 4) and killSwitches (6)
     for (const rec of t3Story()) expect(touchedKeys(rec.payload).replays).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { countPct, NO_FLOOR_WORDS, rateCounts, rateLine, TIMESTAMP, type ReceiptsFile } from '@bantuo/core';
 import { cutLeadLines, type CutAge } from './cut.ts';
 import { allImplementedPass, anyPartial, measuresReport, runVerification, type CheckOptions, type CheckResult, type MeasuresReport } from './checks.ts';
+import { killSwitchLines, type KillSwitchReport } from './killswitch.ts';
 import type { ManifestReport, NoRateReason } from './walk.ts';
 import { parseExport, parseManifests } from './export-file.ts';
 import { parseReceipts } from './receipts-file.ts';
@@ -233,8 +234,28 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  * readable export", no check run, "result: FAILED", exit 1) and a receipts file that holds such a row (its route is not in
  * their closed list: "not readable", exit 2). No check fails, but the first reads as FAILED to the person. Publish this
  * verifier before any ledger turns BANTUO_SKIP_LINE on.
+ *
+ * 0.19.0 (GAP-200, 12/11): check 7 says PARTIAL `LOG_HOLDS_NO_RECEIPT` for a log with no receipt unless `--no-receipts`
+ * is given (README). Published.
+ *
+ * 0.20.0 (GAP-193(e), the kill switch, 12/11). A minor version: it reads something every earlier version refuses. It
+ * reads core's vocabulary version 6 (`killswitch.on`, `killswitch.off`: person events, one row per scope in the new
+ * `killSwitches` fold, carried by an export only when it has a row). Check 2 folds them with core's reducer, which also
+ * holds a ruling recorded under a switch to the verdict table's row 3 (a card for the reason `killswitch`, not shown) and
+ * refuses its draw. Check 3 recomputes eligibility with the switch read from the log (`eligible`'s `killSwitch`, reason
+ * `killswitch`), where every earlier version passed the constant `false`: a ruling the switch kept out of the sample is
+ * no longer `DRAW_MISSING`. A log without either event reads exactly as under 0.19.0, but for the version line. 0.18.0
+ * and 0.19.0 refuse a version-6 log whole in one line ("a newer export (event vocabulary 6)", no check run, exit 1).
+ * Publish this verifier before any ledger writes a kill-switch event.
+ * STILL 0.20.0 (unpublished; fix rounds 1 and 2 of #12257, then the review's plan reads): the report lists every stop
+ * window; check 3 is PARTIAL on late seat writes, on a switch that keeps more than a tenth of the draws out, and on more than
+ * one window with writes in an epoch; and with a receipts file whose edge journals its PLAN READS (the receipts file's
+ * `plan` rows, core's `PLAN_READ_SAW`), those guesses give way to exact rules: `KILL_SWITCH_WINDOW_UNSEEN` (PARTIAL),
+ * `KILL_SWITCH_SEAT_WRITES` by the write's own plan read, and `KILL_SWITCH_PLAN_CONTRADICTS_LOG` (FAIL). A verifier before
+ * 0.20.0 refuses a receipts file that holds a `plan` row ("not readable", exit 2), so this verifier is published before the
+ * edge that writes them.
  */
-export const VERIFIER_VERSION = '0.19.0';
+export const VERIFIER_VERSION = '0.20.0';
 
 export interface Report {
   verifier: string;
@@ -272,6 +293,12 @@ export interface Report {
    * records them, week by week (`answers.ts`). Shown so the person can check them: no check, status or exit code reads it.
    */
   answers?: AnswersReport;
+  /**
+   * 0.20.0 (GAP-193(e), F1), only for a log that holds a kill-switch event: every window (a stop the log says the person
+   * made), with the items and rulings a seat wrote inside it on the channels it covers (`killswitch.ts`). Past the grace,
+   * check 3 is PARTIAL (`KILL_SWITCH_SEAT_WRITES`).
+   */
+  killSwitch?: KillSwitchReport;
 }
 
 export interface VerifyOptions {
@@ -350,7 +377,7 @@ export function verifyText(text: string, opts: VerifyOptions = {}): Report {
     run.receipts = read.length === 1 ? read[0]! : read;
     if (opts.allInstalls === true) run.allInstalls = true;
   }
-  const { checks, noRate, manifests, pricing, countLine, cutAge } = runVerification(p.file, run);
+  const { checks, noRate, manifests, pricing, countLine, cutAge, killSwitch } = runVerification(p.file, run);
   // The counts as the verifier itself reads them: the log's, with what check 7 found against the receipts file(s) priced in,
   // and (piece 5e) read at the newest receipt those files hold: what stands after it is in no count.
   const counts = p.file.formatVersion >= 3 ? measuresReport(p.file, run, noRate, pricing, countLine) : null;
@@ -363,6 +390,8 @@ export function verifyText(text: string, opts: VerifyOptions = {}): Report {
     ...(p.file.formatVersion >= 3 && manifests.length > 0 ? { manifests } : {}), ...(counts ? { measures: counts } : {}),
     ...(answers ? { answers } : {}),
     ...(contentHashes ? { contentHashes } : {}),
+    // 0.20.0 (GAP-193(e), F1): only for a log that holds a kill-switch event, so every other report is as it was.
+    ...(killSwitch ? { killSwitch } : {}),
   };
 }
 
@@ -489,6 +518,7 @@ export function formatReport(r: Report): string {
   if (r.measures) lines.push(...measuresLines(r.measures, r.cut === undefined || used ? null : (r.cut.age?.files.length ?? 0) === 0 ? 'no-file' : 'none-used'));
   if (r.answers) lines.push(...answersLines(r.answers));
   if (r.contentHashes) lines.push(...contentHashLines(r.contentHashes));
+  if (r.killSwitch) lines.push(...killSwitchLines(r.killSwitch));
   lines.push(resultLine(r));
   return `${lines.join('\n')}\n`;
 }

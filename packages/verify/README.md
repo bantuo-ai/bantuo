@@ -313,8 +313,60 @@ and the draws are consistent with the log; they are not shown to have been fixed
 rulings they decide, and event times, which decide which rulings can be drawn, are the
 ledger's own word (see "What this proves"). Also: the ledger holds the seed while the
 epoch is open, so it can compute a draw before it records a ruling. The draw is checkable
-afterwards; it is not blind to the ledger. And no event of this vocabulary plants an item or turns the kill switch on, so
-those two reasons a ruling is never silent are read as "no".
+afterwards; it is not blind to the ledger. No event of this vocabulary plants an item, so that reason a ruling is never
+silent is read as "no". The KILL SWITCH is read from the log (0.20.0, vocabulary 6): a ruling recorded while a switch
+covered its channel (the person's own `killswitch.on`, for every channel or for that channel) is never eligible, so the
+seed's draw of it is not `DRAW_MISSING`. Check 2 holds such a ruling to the verdict table's row 3 (a card for the reason
+`killswitch`, its ruling not shown, or `held`) and refuses its draw. A switch is the person's word: turning one on takes
+no passkey ("stops are always free"), so the ledger could write one that the person never asked for and keep rulings out
+of the sample while it stands. Your queue page shows a banner for as long as any switch is on, but that page is the
+ledger's, and the ledger could also tell your edge "off" while its log says "on" (your edge would then keep sweeping into a
+window that keeps its rulings out). So the report lists EVERY window the log holds (`kill switch` lines; `killSwitch` in the
+JSON report, with the item and ruling ids), with the items and rulings a seat wrote inside it on the channels it covers.
+An edge that knows the switch stops at the plan, so once a sweep already running has ended nothing more should land there:
+a seat write more than 60 minutes after the switch went on makes check 3 PARTIAL, `KILL_SWITCH_SEAT_WRITES` (a count of seat
+writes; never a FAIL, since a long sweep or an edge on a machine that slept can post late honestly). What it cannot show: a
+ledger that wrote a stop you never made AND told your edge, which then stopped. Check the windows against what you did.
+
+The grace counts from each window's own start, so a ledger could open a stop just before every sweep and close it just
+after (it writes the resume too: the log keeps only the passkey's hashes until GAP-204), keeping every write inside a grace
+and every ruling out of the spot checks. Two more rules, both PARTIAL on check 3, close that; an honest stop holds one
+sweep's in-flight writes, once, and trips neither:
+
+- `KILL_SWITCH_KEPT_DRAWS`: more than a tenth (and at least 2) of the rulings the seeds draw were not eligible because a
+  switch covered their channel (the same numbers as `DRAWS_KEPT_IN_VIEW`). Nothing is counted as missed.
+- `KILL_SWITCH_WINDOWS_REPEATED`: more than one stop window holds writes from your edge in one epoch. Said by its code on
+  its own `kill switch` line too. Two honest stops in one week, each catching a sweep in flight, trip it: check them
+  against the stops you made.
+
+**With your edge's plan reads, nothing above is guessed** (0.20.0; the review of #12257). An edge from this release on
+writes a `plan` row in its journal whenever what its sweep plan says of the kill switch changes, or the newest receipt it
+holds has changed since its last plan row (at most one a sweep; a silent ledger, which gives no receipt, adds none):
+`running` or `stopped` for its channel, and the newest receipt it held when it read it. The read then stands in the log: after that receipt, and
+before the next one your edge was given. Placed by your edge's own record, never by the ledger's word. Give the receipts
+file (`--receipts`) and, if it holds any plan row, check 3 uses these rules in place of the grace, the tenth and the count
+of windows:
+
+- A stop is SEEN when a plan read that could have been made while it stood said `stopped`. An honest stop is seen by the
+  next sweep, which stops at its plan read, so any number of honest stops passes.
+- `KILL_SWITCH_WINDOW_UNSEEN` (PARTIAL; counts rulings): a stop kept rulings the seeds draw out of the sample, and no plan
+  read saw it. A stop you made and lifted before your next sweep read its plan reads like this; so does one written around a sweep while
+  your edge was told everything was running. Only stops that actually kept a drawn ruling out are counted. This closes the
+  one case the log alone cannot: one short stop around one chosen ruling, which the ledger (holding the seed) could aim.
+- A write inside a stop is IN FLIGHT when its own sweep's plan read said `running`: no grace. One whose plan read said
+  `stopped` is `KILL_SWITCH_SEAT_WRITES` (PARTIAL). A write no plan read governs (an older edge, another install with no
+  file) keeps the grace.
+- `KILL_SWITCH_PLAN_CONTRADICTS_LOG` (FAIL): a plan read said `running` while a stop covering its channel stood through the
+  whole time it could have been made, or `stopped` while no stop could have. The log and what the ledger told your edge
+  cannot both be right.
+
+A receipts file with no plan row (an edge from before this release), or no file, reads exactly as above. MIXED INSTALLS:
+the exact rules apply to what an install with plan reads did. An install whose file holds no plan read (or that has no
+file) keeps the guesses over its own writes only: the grace for its writes inside a stop, the tenth of the draws over the
+drawn rulings it wrote that a stop kept out (`KILL_SWITCH_KEPT_DRAWS`), and more than one window in an epoch holding its
+writes (`KILL_SWITCH_WINDOWS_REPEATED`). A stop another install saw does not excuse what such an install wrote into it. The report's
+`kill switch` lines then say, per stop, whether a plan read saw it and how many drawn rulings it kept out; the JSON report
+has `planReads`, and `seen` and `keptDraws` on each window.
 
 ### Check 7: receipts (`--receipts`)
 
@@ -1940,9 +1992,24 @@ draw or an epoch fails check 2.
 
 ## Versions
 
-The report's first line names the verifier (`bantuo-verify 0.18.0`). A patch is wording
+The report's first line names the verifier (`bantuo-verify 0.20.0`). A patch is wording
 only; a minor version reads something an earlier one refuses, checks something new, or
 changes a result.
+
+- **0.20.0 (the kill switch, GAP-193(e)). Update the verifier first.** Before any ledger
+  writes a kill-switch event, update to this verifier: 0.18.0 and 0.19.0 refuse a log that
+  holds one, whole, in one line ("a newer export (event vocabulary 6)", no check run, exit
+  1). A minor version: it reads event vocabulary 6, which gives payloads to two names that
+  were reserved since version 1, `killswitch.on` and `killswitch.off`. Both are written by
+  the person only, never by a seat: on is free, off carries the hashes of the passkey act
+  and assertion that approved it (like `hold.released`). One row per scope (`person`, or a
+  channel) in the new `killSwitches` fold, carried by an export only when it has a row.
+  Check 2 folds them; check 3 reads the switch from the log in place of the constant "no"
+  it read before, lists every window with what a seat wrote inside it, and is PARTIAL
+  (`KILL_SWITCH_SEAT_WRITES`) when a seat kept writing on a stopped channel more than 60
+  minutes after the stop (see "Check 3"). A log without either event reads exactly as under
+  0.19.0, but for the version line (checked by replaying a ledger's log under the old and
+  the new code).
 
 - **0.18.0 (the queue skip line). Update the verifier first.** Before the ledger turns
   the skip line on, update to this verifier: 0.17.0 and earlier print "result: FAILED" on a

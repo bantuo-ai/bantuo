@@ -1,8 +1,10 @@
 import {
+  LOST_DRAWS_MAX_SHARE_PCT, LOST_DRAWS_MIN,
   canonicalize, checkRate, countPct, rateCounts, silentStatus, foldAll, genesisHash, markActionsOf, measures, NO_FLOOR_WORDS, noiseFloorOf as coreNoiseFloorOf, noiseFloorReading, replayArithmeticProblem, timeGoesBack, verifyChain,
   FoldError, FOLD_NAMES, HEX256, MIN_SCORED_CHECKS, NOISE_FLOOR_MIN_ITEMS, REPLAY_AT_MAX_AGE_MS, REPLAY_FUTURE_SLACK_MS, REPLAY_ITEMS_MAX, REPLAY_KINDS, REPLAY_MIN_INTERVAL_MS, REPLAY_TUPLE_RULING_WINDOW_MS, TIMESTAMP, WHOLE_SECOND,
   type CheckRate, type FoldState, type NoFloorReason, type RateCounts, type KindMeasures, type NoiseFloor, type PackManifest, type ReceiptsFile, type ReportedNoiseFloor, type WitnessPricing,
 } from '@bantuo/core';
+import { KILL_SWITCH_GRACE_MS, killSwitchReport, planReadCheck, type KillSwitchReport } from './killswitch.ts';
 import { isAcceptedManifest } from './manifest-list.ts';
 import { manifestsByHash, type ParsedExport, type StatedRate } from './export-file.ts';
 import { runWitness, WITNESS_CHECK_NAME, type CountLine, type WitnessPartialCode, type WitnessReport, type WitnessRun } from './witness.ts';
@@ -202,7 +204,7 @@ export function checkFolds(x: ParsedExport, opts: CheckOptions = {}, fromWalk: F
     // Old exports keep their line: the T4 P5 tables are named only by a format that carries them.
     // And a file with no replay row keeps the line it had before the replays table existed.
     const names = (x.formatVersion >= 3 ? FOLD_NAMES : FOLD_NAMES.filter((f) => !(P5_TABLES as readonly string[]).includes(f)))
-      .filter((f) => (f !== 'replays' && f !== 'receipts' && f !== 'restores') || Object.keys(state[f]).length > 0);
+      .filter((f) => (f !== 'replays' && f !== 'receipts' && f !== 'restores' && f !== 'killSwitches') || Object.keys(state[f]).length > 0);
     const n = names.map((f) => `${Object.keys(state[f]).length} ${f}`).join(', ');
     // Spec 9: check 2 covers "counts recompute". Every count is a pure function of the folds.
     const stated = checkStatedMeasures(x, state, opts, fromWalk.noRate);
@@ -492,6 +494,7 @@ const MEANING: Record<FindingCode, string> = {
   SEED_HASH_REUSED: 'two epochs opened with the same seed hash',
   EPOCH_CLOSE_WITHOUT_OPEN: 'an epoch closes that never opened',
   DRAW_MISSING: 'the seed draws this eligible ruling and it has no check.drawn (a skipped draw)',
+  KILL_SWITCH_PLAN_CONTRADICTS_LOG: 'a plan read your edge journaled contradicts the log: the plan told your edge one thing about the kill switch, and the log says the other held for the whole time that read could have been made (see the kill switch lines). The log and what the ledger told your edge cannot both be right',
   DRAW_NOT_BY_SEED: 'a check.drawn the seed does not draw',
   DRAW_NOT_ELIGIBLE: 'a ruling that can never be silent was drawn',
   DRAW_NOT_ADJACENT: 'a check.drawn does not follow its ruling.recorded directly',
@@ -659,6 +662,10 @@ const PARTIAL_MEANING: Record<PartialCode, string> = {
   ADAPT_SWITCHED_OFTEN: 'a card was shown adapted, and it would have shown the evidence had the invitation and follower rulings made while the log said adaptation was stopped counted as cases that agreed. A ruling made while it is stopped has no pattern key and is in no window, so a ledger could switch adaptation off and on around the rulings it wants left out',
   SCORED_UNDER_UNLISTED_MANIFEST: 'a check was scored under a manifest that is not on this verifier\'s list (see the manifest lines): what counts as a match was the ledger\'s own word. No rate is given for that kind',
   CHECKS_BEFORE_FIRST_RECEIPT: beforeFirstReceiptText(null),
+  KILL_SWITCH_KEPT_DRAWS: 'more than a tenth of the rulings the seeds draw were not eligible because a kill switch covered their channel when they were recorded. A stop keeps the rulings of a sweep that was already running out of the sample; this many is more than one sweep usually holds. Nothing is counted as missed. Check the windows (the kill switch lines) against the stops you made. A receipts file from an edge that journals its plan reads settles this exactly, and this rule is then not used',
+  KILL_SWITCH_WINDOWS_REPEATED: 'more than one stop window in one epoch holds writes from your edge. Each stop that catches a sweep in flight holds that sweep\'s writes, so two stops in a week can read like this; so can stops opened around your sweeps. Check the windows (the kill switch lines) against the stops you made. A receipts file from an edge that journals its plan reads settles this exactly, and this rule is then not used',
+  KILL_SWITCH_WINDOW_UNSEEN: 'a stop kept rulings the seeds draw out of the sample, and no plan read your edge journaled saw that stop while it stood. A stop you made and lifted before your next sweep read its plan reads like this; so does one written around a sweep while your edge was told everything was running. Nothing is counted as missed. Check the window (the kill switch lines) against the stops you made',
+  KILL_SWITCH_SEAT_WRITES: `your edge wrote on a channel while the log says it was stopped: either a sweep whose own plan read (in your receipts file) said it was stopped, or, where no plan read is journaled, more than ${KILL_SWITCH_GRACE_MS / 60_000} minutes after the stop began (see the kill switch lines). An edge that knows the switch stops at its plan read, so this is an edge built before the switch, or a stop in the log that the plan did not tell your edge about`,
 };
 
 /** A partial reason's meaning for THIS log: the receipt clause of `DRAWS_LOST_TO_TIMING` only where the log holds a receipt. */
@@ -683,6 +690,10 @@ export const PARTIAL_COUNTS: Record<PartialCode, string> = {
   ADAPT_SWITCHED_OFTEN: 'verdict',
   SCORED_UNDER_UNLISTED_MANIFEST: 'check',
   CHECKS_BEFORE_FIRST_RECEIPT: 'check',
+  KILL_SWITCH_SEAT_WRITES: 'seat write',
+  KILL_SWITCH_KEPT_DRAWS: 'ruling',
+  KILL_SWITCH_WINDOWS_REPEATED: 'window',
+  KILL_SWITCH_WINDOW_UNSEEN: 'ruling',
 };
 
 /**
@@ -742,6 +753,8 @@ function walkCheck(id: WalkCheck, w: WalkResult, before: BeforeFirstReceipt | nu
 /** Everything one run gives: the checks, and what the walk found that the report prints beside them. */
 export interface Verification {
   checks: CheckResult[];
+  /** 0.20.0: the kill switch's windows for the report (null: the log holds no kill-switch event), with the plan reads when a file has them. */
+  killSwitch: KillSwitchReport | null;
   /** The kinds the verifier gives no rate for, keyed `channel\nkind` (V5, V6). */
   noRate: Map<string, NoRateReason>;
   /** Every manifest the log's items name (V5). */
@@ -763,12 +776,47 @@ export interface Verification {
   cutAge: CutAge | null;
 }
 
+/**
+ * The kill switch, with the plan reads (0.20.0; `killswitch.ts`). Without a plan read in any receipts file: the walk's rules
+ * stand and this only reports. With one: the guesswork rules (`KILL_SWITCH_KEPT_DRAWS`, `KILL_SWITCH_WINDOWS_REPEATED`, the
+ * grace for `KILL_SWITCH_SEAT_WRITES`) are replaced on the walk's result by the exact ones, and the report says what each
+ * window was (seen, and what it kept out).
+ */
+function killSwitchWithPlanReads(x: ParsedExport, opts: CheckOptions, w: WalkResult): KillSwitchReport | null {
+  const ks = killSwitchReport(x.events);
+  if (ks === null) return null;
+  const files = opts.receipts === undefined ? [] : Array.isArray(opts.receipts) ? opts.receipts as readonly ReceiptsFile[] : [opts.receipts as ReceiptsFile];
+  const pr = planReadCheck(x.events, files, ks.windows, w.killSwitchKept);
+  if (pr.reads === 0) return ks;
+  const guesses: readonly string[] = ['KILL_SWITCH_KEPT_DRAWS', 'KILL_SWITCH_WINDOWS_REPEATED', 'KILL_SWITCH_SEAT_WRITES'];
+  w.partials = w.partials.filter((p) => !guesses.includes(p.code));
+  if (pr.lateWrites > 0) w.partials.push({ check: 3, code: 'KILL_SWITCH_SEAT_WRITES', seq: pr.firstLateSeq!, count: pr.lateWrites });
+  for (const u of pr.unseen) w.partials.push({ check: 3, code: 'KILL_SWITCH_WINDOW_UNSEEN', seq: u.onSeq, count: u.kept });
+  for (const c of pr.contradictions) w.findings.push({ check: 3, code: 'KILL_SWITCH_PLAN_CONTRADICTS_LOG', seq: c.seq, why: c.why });
+  // Mixed installs (#12269 fix round 1): an install that journals no plan read keeps the two guesses, over what IT did only.
+  if (pr.firstUncoveredKeptSeq !== null && pr.uncoveredKept >= LOST_DRAWS_MIN && pr.uncoveredKept * 100 > w.seedDraws * LOST_DRAWS_MAX_SHARE_PCT) {
+    w.partials.push({ check: 3, code: 'KILL_SWITCH_KEPT_DRAWS', seq: pr.firstUncoveredKeptSeq, count: pr.uncoveredKept });
+  }
+  for (const x of pr.uncoveredRepeated) w.partials.push({ check: 3, code: 'KILL_SWITCH_WINDOWS_REPEATED', seq: x.secondOnSeq, count: x.windows });
+  w.findings.sort((a, b) => a.seq - b.seq);
+  return {
+    ...ks,
+    windows: ks.windows.map((win, i) => ({ ...win, seen: pr.seen[i]!, keptDraws: pr.kept[i]! })),
+    // The guesses are made only over installs with no plan read.
+    repeated: pr.uncoveredRepeated, seatWritesAfterGrace: pr.lateWrites, firstAfterGraceSeq: pr.firstLateSeq,
+    planReads: pr.reads,
+  };
+}
+
 export function runVerification(x: ParsedExport, opts: CheckOptions = {}): Verification {
   ({ x, opts } = atTheCut(x, opts));
   let w: WalkResult | null = null;
+  let ks: KillSwitchReport | null = null;
   const theWalk = () => {
     if (w !== null) return w;
     w = walk(x.personId, x.events, { manifests: manifestsByHash(x.manifests, opts.manifests), exportedAt: x.exportedAt });
+    // 0.20.0, the plan reads: with a receipts file whose edge journals its plan reads, check 3's kill-switch rules are exact.
+    ks = killSwitchWithPlanReads(x, opts, w);
     // Piece 6: a cut export ends at a week's edge, or it was cut mid-week (check 3).
     const edge = x.cut === undefined ? null : cutEdgeProblem(x.events);
     if (edge !== null) { w.findings.push({ check: 3, code: 'CUT_NOT_AT_WEEK_EDGE', seq: edge.seq, why: edge.why }); w.findings.sort((a, b) => a.seq - b.seq); }
@@ -816,7 +864,8 @@ export function runVerification(x: ParsedExport, opts: CheckOptions = {}): Verif
     guarded(11, REPLAY_CHECK_NAME, () => checkReplays(x, opts)),
   ];
   const done = w as WalkResult | null;
-  return { checks, noRate: done?.noRate ?? new Map(), manifests: done?.manifests ?? [], pricing: pricingOrNull(), countLine: countLineOrNull(), cutAge: cutAgeOrNull() };
+  return { checks, noRate: done?.noRate ?? new Map(), manifests: done?.manifests ?? [], pricing: pricingOrNull(), countLine: countLineOrNull(), cutAge: cutAgeOrNull(),
+    killSwitch: done === null ? killSwitchReport(x.events) : ks };
 }
 
 export function runChecks(x: ParsedExport, opts: CheckOptions = {}): CheckResult[] {

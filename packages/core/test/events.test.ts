@@ -36,7 +36,7 @@ const rec = (i: number): EventRecord => story()[i]!;
 
 describe('the vocabulary is closed at version 3: version 1, one name (version 2) and two names (version 3)', () => {
   it('lists exactly the design\'s event types, epoch.abandoned, and adapt.started and adapt.stopped', () => {
-    expect(VOCABULARY_VERSION).toBe(5); // 12/10: version 5 added `skips.reported` (the queue skip line)
+    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
     expect([...EVENT_TYPES].sort()).toEqual([...DESIGN_EVENTS].sort());
   });
 
@@ -45,7 +45,7 @@ describe('the vocabulary is closed at version 3: version 1, one name (version 2)
       'adapt.started', 'adapt.stopped',
       'card.acted', 'card.declined', 'card.deferred', 'card.expired', 'card.opened', 'card.updated',
       'check.answered', 'check.drawn', 'check.reread', 'epoch.abandoned', 'epoch.closed', 'epoch.opened',
-      'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'log.restored', 'miss.confirmed', 'outcome.observed', 'receipt.issued', 'replay.run', 'ruling.recorded', 'ruling.voided',
+      'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'killswitch.off', 'killswitch.on', 'log.restored', 'miss.confirmed', 'outcome.observed', 'receipt.issued', 'replay.run', 'ruling.recorded', 'ruling.voided',
       'seat.created', 'seat.revoked', 'skips.reported', 'type.created', 'verdict.issued',
     ]);
   });
@@ -55,6 +55,8 @@ describe('the vocabulary is closed at version 3: version 1, one name (version 2)
     expect(EVENTS['type.graduated'].actors).toEqual(['person']);
     expect(EVENTS['hold.released'].actors).toEqual(['person']);
     expect(EVENTS['killswitch.off'].actors).toEqual(['person']);
+    // GAP-193(e): narrower than the design's D6: a seat may not raise the switch either (no route and no actor).
+    expect(EVENTS['killswitch.on'].actors).toEqual(['person']);
     expect(EVENTS['check.answered'].actors).toEqual(['person']);
   });
 });
@@ -69,7 +71,7 @@ describe('validateEvent refuses at the door', () => {
   });
 
   it('refuses a reserved type until its milestone defines it', () => {
-    expect(() => validateEvent({ ...rec(1), type: 'killswitch.on', actor_kind: 'seat' })).toThrow(
+    expect(() => validateEvent({ ...rec(1), type: 'planted.injected', actor_kind: 'plane' })).toThrow(
       expect.objectContaining({ code: 'RESERVED_EVENT_TYPE' }),
     );
   });

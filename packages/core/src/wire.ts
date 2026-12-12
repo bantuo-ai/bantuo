@@ -20,6 +20,14 @@ export const CAPS = {
   triggerHitsPerItem: 20,
   fieldsPerItem: 30,
   fieldValue: 280,
+  /**
+   * GAP-191 (ruling 12/11): ALL the text one item digest carries, together: its excerpt, its
+   * spans' text and its field values (UTF-16 code units, as each part's own cap counts). The
+   * per-part caps alone allowed 20 spans and 30 fields of 280 each, so tiled spans could carry
+   * a whole message. A starting value: six spans' worth. The edge stays well inside it (an
+   * excerpt, two fields of 280 and eight short page words leave room for two spans and more).
+   */
+  itemText: 1680,
   holdsPerPost: 100,
   kindsPerManifest: 50,
   actionsPerKind: 20,
@@ -464,8 +472,25 @@ export type WitnessAnswer = z.infer<typeof WitnessAnswer>;
 export const WitnessPostReused = z.object({ code: z.literal('WITNESS_POST_REUSED'), message: z.string(), receipt: hex256, unknownAfter: z.literal(true).optional(), restoredSince: z.literal(true).optional() });
 export type WitnessPostReused = z.infer<typeof WitnessPostReused>;
 
+/**
+ * GAP-191: the text an item digest carries, all together (`CAPS.itemText` counts it): the
+ * excerpt, every span's text, every field value. Party keys are not counted (a name, a handle,
+ * a link: not message text).
+ */
+export function itemDigestTextLength(d: { readonly excerpt?: string | undefined; readonly spans: readonly { readonly text: string }[]; readonly fields?: Readonly<Record<string, string>> | undefined }): number {
+  let n = d.excerpt?.length ?? 0;
+  for (const s of d.spans) n += s.text.length;
+  for (const v of Object.values(d.fields ?? {})) n += v.length;
+  return n;
+}
+
+const itemTextWithinTotal = (d: Parameters<typeof itemDigestTextLength>[0], ctx: z.RefinementCtx) => {
+  const n = itemDigestTextLength(d);
+  if (n > CAPS.itemText) ctx.addIssue({ code: 'custom', message: `the digest carries ${n} characters of text; at most ${CAPS.itemText} per item (excerpt, spans and fields together)`, path: ['spans'] });
+};
+
 /** The only item fields that leave the edge. Spans, fields and party keys are content. */
-export const ItemDigest = z.strictObject({
+const ItemDigestShape = z.strictObject({
   channel: ChannelEnum,
   kind: segment,
   /** The registered manifest the item was read under; its kinds must include `kind`. */
@@ -527,12 +552,14 @@ export const ItemDigest = z.strictObject({
    */
   after: hex256.nullable().optional(),
 });
+/** GAP-191: refused whole when its text, all together, is over `CAPS.itemText`. */
+export const ItemDigest = ItemDigestShape.superRefine(itemTextWithinTotal);
 export type ItemDigest = z.infer<typeof ItemDigest>;
 
 export const ItemsPost = z.strictObject({ items: z.array(ItemDigest).min(1).max(CAPS.itemsPerPost), witness: Witness.optional() });
 
 /** The item digest and the items post as they were before the witness fields: `nonce`, `after` and `witness` are unknown keys. `contentKeyed` is not a witness field and stays. */
-export const ItemDigestUnwitnessed = ItemDigest.omit({ nonce: true, after: true });
+export const ItemDigestUnwitnessed = ItemDigestShape.omit({ nonce: true, after: true }).superRefine(itemTextWithinTotal);
 export const ItemsPostUnwitnessed = z.strictObject({ items: z.array(ItemDigestUnwitnessed).min(1).max(CAPS.itemsPerPost) });
 
 /** The hello (`POST /v1/receipts`): a request that writes nothing but its receipt. What a seat sends first in a sweep. */
@@ -890,8 +917,26 @@ export const RulingsPostUnwitnessed = RulingsPost.omit({ witness: true });
 export const HOLD_REASONS = ['instruction', 'trigger'] as const;
 export const HoldReason = z.enum(HOLD_REASONS);
 
-/** One hold from the edge: the item, why, and the instruction span (content, encrypted at the plane). */
-export const Hold = z.strictObject({ itemId: uuid, reason: HoldReason, span: Span });
+/**
+ * GAP-191: where a hold points when it has no exact instruction quote (the extractor's span
+ * was not in the body, or the hit was in a thread message, not in the item's own body): a
+ * hash of that stretch of the body, keyed on the edge (so it cannot be matched against
+ * guessed text), and its offsets. No text.
+ */
+export const HoldRef = z.strictObject({
+  hash: hex256,
+  start: z.int().nonnegative(),
+  end: z.int().positive(),
+}).refine((r) => r.end > r.start, { message: 'ref end must be after start' });
+export type HoldRef = z.infer<typeof HoldRef>;
+
+/**
+ * One hold from the edge: the item, why, and EITHER the instruction span (content, encrypted
+ * at the plane) OR, when there is no exact quote of it, a `ref` (a hash and offsets, no text;
+ * GAP-191). Exactly one of the two.
+ */
+export const Hold = z.strictObject({ itemId: uuid, reason: HoldReason, span: Span.optional(), ref: HoldRef.optional() })
+  .refine((h) => (h.span === undefined) !== (h.ref === undefined), { message: 'a hold carries exactly one of span and ref' });
 export type Hold = z.infer<typeof Hold>;
 export const HoldsPost = z.strictObject({ holds: z.array(Hold).min(1).max(CAPS.holdsPerPost), witness: Witness.optional() });
 /** The holds post as it was before the witness fields. */

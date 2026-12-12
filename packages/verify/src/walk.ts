@@ -7,6 +7,7 @@ import {
   type ChainedEvent, type EpochAbandonReason, type EpochTaint, type FoldState, type NeverSilent, type Outcome, type PackManifest, type PackOutcome,
   type PatternCase, type PayloadOf,
 } from '@bantuo/core';
+import { killSwitchReport } from './killswitch.ts';
 import { isAcceptedManifest } from './manifest-list.ts';
 
 /**
@@ -57,6 +58,8 @@ export const FINDING_CODES = [
   'PATTERN_KEY_WHILE_STOPPED', 'ADAPT_SWITCH_NOT_CONSECUTIVE', 'ADAPT_RULE_VERSION_UNKNOWN',
   // Review of 12/3 (L1): a key on an item whose manifest the ledger did not list; a verdict that is due a key and has none.
   'PATTERN_KEY_UNLISTED', 'PATTERN_KEY_MISSING',
+  // Check 3, the plan reads (0.20.0): a plan read of the edge's own journal that the log contradicts.
+  'KILL_SWITCH_PLAN_CONTRADICTS_LOG',
   // Any of them.
   'MANIFEST_MISSING', 'FOLD_STOPPED',
 ] as const;
@@ -94,6 +97,8 @@ interface RulingMeta {
   listed: boolean;
   /** The edge as witness: the ruling's fold row does not say `unanchored` (always so in a log with no receipt). */
   anchored: boolean;
+  /** 0.20.0 (GAP-193(e)): a kill switch covering the ruling's channel was on when it was recorded (its fold row says `killSwitch`). */
+  killSwitch: boolean;
   kind: string;
   manifestHash: string;
   /** The `at` of the item observation the ruling rules. */
@@ -195,6 +200,12 @@ export const PARTIAL_CODES = [
   'RATE_CHANGED_MORE_THAN_ONCE', 'ADAPTED_ON_UNBOUND_FACTS', 'ADAPT_SWITCHED_OFTEN',
   // The edge as witness (the founder's decision of 12/5): checks were drawn before the log's first receipt.
   'CHECKS_BEFORE_FIRST_RECEIPT',
+  // 0.20.0 (GAP-193(e), fix round 1, F1): a seat kept writing on a channel the log says was stopped, past the in-flight grace.
+  'KILL_SWITCH_SEAT_WRITES',
+  // Fix round 2 (F2): a switch kept more than a tenth of the seeds' draws out; more than one window with seat writes in an epoch.
+  'KILL_SWITCH_KEPT_DRAWS', 'KILL_SWITCH_WINDOWS_REPEATED',
+  // The plan reads (review of #12257): a stop that kept a drawn ruling out and that no plan read of the edge saw.
+  'KILL_SWITCH_WINDOW_UNSEEN',
 ] as const;
 export type PartialCode = (typeof PARTIAL_CODES)[number];
 export interface PartialNote {
@@ -270,6 +281,8 @@ export interface WalkResult {
   };
   /** 12/5 (G3): how many epochs opened at another rate than the one before them. */
   rateChanges: number;
+  /** 0.20.0 (the plan reads): the rulings the seeds draw that a kill switch kept out of the sample, with their seq and channel. */
+  killSwitchKept: Array<{ seq: number; channel: string }>;
   /** R2: over every closed epoch, the rulings the seed draws, and those of them that were not eligible, by reason. */
   seedDraws: number;
   notEligible: Partial<Record<NeverSilent, number>>;
@@ -893,7 +906,8 @@ export function walk(personId: string, events: readonly ChainedEvent[], opts: Wa
         rulings.set(pl.rulingId, {
           seq, at: ev.at, itemId: pl.itemId, channel: item.channel, decisionType: pl.decisionType, answer: pl.answer, edgeChecks: pl.edgeChecks.length,
           hasDraft: pl.hasDraft, epoch: openEpoch, held: state.holds[pl.itemId]?.open === true,
-          inView: rulingInView(itemCards, earlier), listed: item.manifestListed === true, anchored: state.rulings[pl.rulingId]?.unanchored !== true, kind: item.kind,
+          inView: rulingInView(itemCards, earlier), listed: item.manifestListed === true, anchored: state.rulings[pl.rulingId]?.unanchored !== true,
+          killSwitch: state.rulings[pl.rulingId]?.killSwitch === true, kind: item.kind,
           manifestHash: item.manifestHash, itemObservedAt: itemAt.get(pl.itemId), drawSeq: null, drawEpoch: null, verdict: null,
         });
         // V7: once a log has an epoch, a ruling that could be drawn belongs to one. Outside any
@@ -1004,6 +1018,9 @@ export function walk(personId: string, events: readonly ChainedEvent[], opts: Wa
   let silentRulings = 0;
   let seedDraws = 0;
   let firstInView: number | null = null;
+  /** F2: the first ruling the seeds draw that a kill switch kept out of the sample. */
+  let firstKillSwitchKept: number | null = null;
+  const killSwitchKept: Array<{ seq: number; channel: string }> = [];
   const notEligible: Partial<Record<NeverSilent, number>> = {};
   for (const [rid, meta] of rulings) {
     const drawn = meta.drawSeq !== null;
@@ -1030,8 +1047,9 @@ export function walk(personId: string, events: readonly ChainedEvent[], opts: Wa
     const manifest = opts.manifests.get(meta.manifestHash);
     const el = eligible({
       answer: meta.answer, action: actionOf(meta.decisionType), edgeChecks: meta.edgeChecks, held: meta.held, inView: meta.inView,
-      // No event of this vocabulary plants an item or turns the kill switch on (both are reserved names core refuses).
-      killSwitch: false, planted: false,
+      // 0.20.0 (GAP-193(e)): the kill switch is in the log (vocabulary 6): core's fold row says whether one covered the ruling.
+      // No event of this vocabulary plants an item (a reserved name core refuses).
+      killSwitch: meta.killSwitch, planted: false,
       observedAt: meta.itemObservedAt as string, rulingAt: meta.at,
       // Whether the item's manifest is on the ledger's list is the ledger's word, read from the item's own event.
       listed: meta.listed,
@@ -1046,6 +1064,7 @@ export function walk(personId: string, events: readonly ChainedEvent[], opts: Wa
     seedDraws++;
     if (!el.eligible) notEligible[el.reason] = (notEligible[el.reason] ?? 0) + 1;
     if (!el.eligible && el.reason === 'in-view') firstInView ??= meta.seq;
+    if (!el.eligible && el.reason === 'killswitch') { firstKillSwitchKept ??= meta.seq; killSwitchKept.push({ seq: meta.seq, channel: meta.channel }); }
     if (drawn && !el.eligible) add(3, 'DRAW_NOT_ELIGIBLE', at, { ...seqs, why: el.reason satisfies NeverSilent });
     if (!drawn && el.eligible) add(3, 'DRAW_MISSING', at);
     if (drawn && el.eligible && meta.verdict !== 'silent') add(3, 'SILENT_VERDICT_MISSING', at, seqs);
@@ -1059,6 +1078,9 @@ export function walk(personId: string, events: readonly ChainedEvent[], opts: Wa
   // S2-1 (second review of F6): too many of the rulings the seeds draw were in view. PARTIAL, and no miss: an honest thread that grows looks the same.
   const inView = notEligible['in-view'] ?? 0;
   if (firstInView !== null && inView >= LOST_DRAWS_MIN && inView * 100 > seedDraws * LOST_DRAWS_MAX_SHARE_PCT) partials.push({ check: 3, code: 'DRAWS_KEPT_IN_VIEW', seq: firstInView, count: inView });
+  // F2 (fix round 2 of #12257): the same tenth for the kill switch. An honest stop keeps one sweep's in-flight rulings out, once.
+  const ksKept = notEligible['killswitch'] ?? 0;
+  if (firstKillSwitchKept !== null && ksKept >= LOST_DRAWS_MIN && ksKept * 100 > seedDraws * LOST_DRAWS_MAX_SHARE_PCT) partials.push({ check: 3, code: 'KILL_SWITCH_KEPT_DRAWS', seq: firstKillSwitchKept, count: ksKept });
   // R1: the epochs core does not vouch for.
   const leftOutEpochs: LeftOutEpoch[] = [];
   for (const e of Object.values(state.epochs).sort((a, b) => a.epoch - b.epoch)) {
@@ -1099,9 +1121,16 @@ export function walk(personId: string, events: readonly ChainedEvent[], opts: Wa
   // Every such check counts here, whatever its epoch and whatever became of it: nobody outside the ledger held a hash of the
   // log when its draw was fixed. (Core's `silent.drawnBeforeReceipt` counts those of them that would otherwise be in a rate.)
   if (firstReceipt !== null && drawnBeforeFirstReceipt > 0) partials.push({ check: 3, code: 'CHECKS_BEFORE_FIRST_RECEIPT', seq: firstReceipt, count: drawnBeforeFirstReceipt });
+  // 0.20.0 (GAP-193(e), F1): a switch the log holds while a seat kept writing on the channels it covers, past the grace an
+  // edge's in-flight sweep needs. An honest edge stops at the plan; the ledger may have told it "off" (`killswitch.ts`).
+  const ks = killSwitchReport(events);
+  if (ks !== null && ks.seatWritesAfterGrace > 0) partials.push({ check: 3, code: 'KILL_SWITCH_SEAT_WRITES', seq: ks.firstAfterGraceSeq!, count: ks.seatWritesAfterGrace });
+  // F2: a stop opened and closed around sweeps, again and again, keeps every write inside a grace. More than one window that a
+  // seat wrote into in one epoch is said.
+  for (const x of ks?.repeated ?? []) partials.push({ check: 3, code: 'KILL_SWITCH_WINDOWS_REPEATED', seq: x.secondOnSeq, count: x.windows });
   return {
     drawnBeforeFirstReceipt, witnessEvents, hasReceipt: firstReceipt !== null,
     findings, partials, noRate, manifests, zeroRateEpochs, leftOutEpochs, patternFacts, rateChanges: changed.length, seedDraws, notEligible, seatEventsBeforeEpochs, stoppedAt, anchoring, notBlind, epochs: [...reports.values()].sort((a, b) => a.epoch - b.epoch), rulingsOutsideEpochs,
-    outcomes, silentRulings, silentCardEvents, patternVerdicts, ...(casesAt ? { casesAt } : {}),
+    outcomes, silentRulings, silentCardEvents, patternVerdicts, killSwitchKept, ...(casesAt ? { casesAt } : {}),
   };
 }

@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +10,9 @@ import { contentKey, keyedContentHash, refKey } from '../src/crypto.ts';
 import { Journal, JOURNAL_FILE } from '../src/journal.ts';
 import { SECRET, storeKey, type SecretStore } from '../src/secrets.ts';
 import { settledBefore } from '../src/settled-log.ts';
-import { contentHashStatus, itemContentHash, Store, unkeyedItemContentHash, type HashedRead } from '../src/store.ts';
+import { contentHashStatus, itemContentHash, registerStoreBuild, Store, unkeyedItemContentHash, type HashedRead } from '../src/store.ts';
+// GAP-198(e) fix round 1: a raw connection that writes a sealed column of a scheme-2 store must say it is this build
+// (`registerStoreBuild`); the tests here tamper with or stand in for rows on purpose, behind that guard.
 import { sweep, type SweepReport } from '../src/sweep.ts';
 import { CONTENT_HASH_UNKEYED_LINE, EDGE_CONTENT_UNKEYED, unkeyedWritesNotice, witnessUnkeyedOwedLine, WitnessSession, type WitnessStore } from '../src/witness.ts';
 import { fakeSeatOf } from './fake-api.ts';
@@ -66,10 +68,22 @@ async function oldBuild<T>(fn: () => Promise<T>): Promise<T> {
 }
 /** Everything the keyed build added to the store's schema, taken out again. */
 const OLD_STORE_SQL = 'drop trigger if exists item_unkeyed_writer; alter table item drop column hash_scheme; alter table item drop column hash_rev; drop table if exists store_meta;';
+/**
+ * GAP-198(e): the store's KEY SCHEME is kept through `OLD_STORE_SQL` (a meta table holding that one row). It says which
+ * key this file's rows were sealed and indexed under, and taking out the keyed hash's schema does not change that. (A
+ * file a build before the keyed hash really wrote is scheme 1 throughout; the scheme-1 path is pinned value for value in
+ * `gap-198e-subkeys.test.ts`.)
+ */
+function toOldSql(db: DatabaseSync) {
+  const scheme = (db.prepare(`select v from store_meta where k = 'key_scheme'`).get() as { v: string } | undefined)?.v ?? '1';
+  db.exec(OLD_STORE_SQL);
+  db.exec('create table store_meta (k text primary key, v text not null)');
+  db.prepare(`insert into store_meta (k, v) values ('key_scheme', ?)`).run(scheme);
+}
 /** The store file as the build before the keyed hash left it: no scheme column, no revision column, no trigger, no meta table. The next open of it by this build is its migration. */
 function toOldStore(x: Rig) {
-  const db = new DatabaseSync(storeFile(x));
-  try { db.exec(OLD_STORE_SQL); } finally { db.close(); }
+  const db = new DatabaseSync(storeFile(x)); registerStoreBuild(db);
+  try { toOldSql(db); } finally { db.close(); }
 }
 /** The ledger is brought up to the build that takes the keyed word (and, when it witnesses, has the gate). */
 const upgradeLedger = (x: Rig) => { x.api.opts = { ...x.api.opts, noContentKeyed: false }; };
@@ -198,7 +212,7 @@ describe('what a sweep sends', () => {
     upgradeLedger(r);
     // The migration, then one held row back in line WITHOUT its re-keying (the file is changed directly, as nothing in the edge does).
     const key = await withStore(r, (s) => s.keysInState('held')[0]!);
-    const db = new DatabaseSync(storeFile(r));
+    const db = new DatabaseSync(storeFile(r)); registerStoreBuild(db);
     try { db.prepare(`update item set item_id = null, state = 'extracted' where key = ?`).run(key); } finally { db.close(); }
     const was = hashColumns(r).find((q) => q.key === key)!;
     expect([was.hash_scheme, guessable().has(was.content_hash)]).toEqual([1, true]);
@@ -298,8 +312,8 @@ describe('the one-time migration of a store made before the keyed hash', () => {
         }
       } finally { s.close(); }
     });
-    const db = new DatabaseSync(file);
-    try { db.exec(OLD_STORE_SQL); } finally { db.close(); }
+    const db = new DatabaseSync(file); registerStoreBuild(db);
+    try { toOldSql(db); } finally { db.close(); }
   }
   const rows = (file: string) => {
     const db = new DatabaseSync(file, { readOnly: true });
@@ -546,7 +560,9 @@ describe('a row first read before the keyed build keeps working: its watch, its 
       expect([old!.contentHash === was.content_hash, old!.contentHash === now.content_hash, /^[0-9a-f]{64}$/.test(old!.contentHash), old!.state]).toEqual([false, false, true, 'watching']);
       expect(cur!.contentHash).toBe(now.content_hash);
       // The stand-in is KEYED: an HMAC under this store's key (made here by hand), so the old hash cannot be had back from it without the key.
-      expect(old!.contentHash).toBe(createHmac('sha256', sKey).update('bantuo/edge/index/v1\n').update(`superseded-content-hash/v1\n${was.content_hash}`).digest('hex'));
+      // GAP-198(e): a new store is on key scheme 2, so the key is the store key's `superseded` subkey (HKDF, made here by hand too).
+      const sub = Buffer.from(hkdfSync('sha256', sKey, Buffer.from('bantuo/edge/store-key/hkdf-salt/v1'), Buffer.from('bantuo/edge/superseded-hash/v1'), 32));
+      expect(old!.contentHash).toBe(createHmac('sha256', sub).update('bantuo/edge/index/v1\n').update(`superseded-content-hash/v1\n${was.content_hash}`).digest('hex'));
     });
     // So the old hash is in NO column and in no byte of the store's files.
     expect(clearColumns(storeFile(r))).not.toContain(was.content_hash);
@@ -1196,7 +1212,7 @@ describe('a replaced unkeyed hash is gone from the BYTES of the store\'s files, 
     }));
     toOldStore(r);
     // As the old build opened and deleted: a plain connection, which does not zero what it frees.
-    const db = new DatabaseSync(storeFile(r));
+    const db = new DatabaseSync(storeFile(r)); registerStoreBuild(db);
     try { db.exec('pragma secure_delete = off; delete from outcome_watch; pragma wal_checkpoint(truncate);'); } finally { db.close(); }
     const holds = () => storeFiles(r!).some((f) => f.bytes.includes(Buffer.from(gone)));
     // The row is deleted and its bytes are still in the file: this is what the old build left.
@@ -1242,7 +1258,7 @@ describe('a build from before the keyed hash, run on a store this build has keye
     // writes what it would, with its own statements.
     const rows = await withStore(r, (s) => s.rawRows().slice(0, 3).map((q) => ({ row: q, item: s.get(String(q['key']))! })));
     const t = new Date().toISOString();
-    const db = new DatabaseSync(storeFile(r));
+    const db = new DatabaseSync(storeFile(r)); registerStoreBuild(db);
     try {
       for (const { row, item } of rows) {
         db.prepare(OLD_UPDATE).run(item.kind, item.deepLink, item.threadRef, item.manifestHash, item.partyKey, row['party_enc'] as Uint8Array, row['body_enc'] as Uint8Array,
@@ -1257,7 +1273,7 @@ describe('a build from before the keyed hash, run on a store this build has keye
     expect(cols.filter((q) => q.hash_scheme === 1).map((q) => q.key).sort()).toEqual([...rows.map((x) => x.item.key), 'linkedin|made-up-new'].sort());
     for (const { item } of rows) expect(guessable().has(cols.find((q) => q.key === item.key)!.content_hash) || cols.find((q) => q.key === item.key)!.content_hash === unkeyedItemContentHash({ kind: item.kind, body: item.body })).toBe(true);
     expect((await cli(r, ['content-hash', 'status'])).out).toContain('11 item(s) in the store. 7 keyed under this machine\'s key; 4 not keyed');
-    const db2 = new DatabaseSync(storeFile(r));
+    const db2 = new DatabaseSync(storeFile(r)); registerStoreBuild(db2);
     try { db2.prepare('delete from item where key = ?').run('linkedin|made-up-new'); } finally { db2.close(); }
     // The next sweep of this build says so, once, and sends no keyed word on any of the three.
     const before = r.api.requests.length;
@@ -1279,7 +1295,7 @@ describe('after an older build wrote to the store, this build rebuilds the file'
     const t = new Date().toISOString();
     // The older build: a plain connection (it does not zero what it frees). It reads the keyed row as changed and
     // writes its unkeyed hash; later its retention deletes the row.
-    const db = new DatabaseSync(storeFile(r));
+    const db = new DatabaseSync(storeFile(r)); registerStoreBuild(db);
     try {
       db.exec('pragma secure_delete = off');
       db.prepare(`update item set kind = ?, deep_link = ?, thread_ref = ?, manifest_hash = ?, party_key = ?, party_enc = ?,

@@ -1,4 +1,48 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+
+/**
+ * GAP-198(e), per-job subkeys (founder ruling 2026-12-11). On a store of key scheme 2 the store
+ * key from the keychain makes no value directly: each job has its own subkey, HKDF-SHA-256 of
+ * the store key (RFC 5869; salt `EDGE_HKDF_SALT`, one `info` label per job, `EDGE_SUBKEY_INFO`):
+ *   - `aead`        AES-256-GCM for every sealed column of the store;
+ *   - `party`       the party's match key (`Store.partyKey`);
+ *   - `message`     a thread message's join key (`Store.threadMessageHash`);
+ *   - `superseded`  the stand-in a superseded watch holds for an unkeyed hash;
+ *   - `seatMark`    the keyed mark of the seat token (`Store.tokenMark`);
+ *   - `bucket`      the sender bucket (`senderBucket`): the one value of these that leaves the machine.
+ * Each HMAC job has its own key so that no value of one job can stand for a value of another.
+ *
+ * Two keys are derived as before and are NOT moved to HKDF: `refKey` and `contentKey` below. Each
+ * is already a subkey (an HMAC of its own fixed label under the store key, a PRF output: the
+ * Expand step of HKDF in all but the counter byte), never the store key doing a second job. What
+ * they make leaves the machine and is in the ledger's hash-chained log, the receipts and the
+ * journal: every external ref, every content hash, every hold ref. Moving them would change every
+ * item's ref and hash, so every item would come back as new, for no separation gained. HKDF's
+ * Extract step uses a salt, so no HKDF subkey is an HMAC under the store key itself, and none can
+ * equal `refKey` or `contentKey`.
+ */
+export const EDGE_HKDF_SALT = 'bantuo/edge/store-key/hkdf-salt/v1';
+export const EDGE_SUBKEY_INFO = {
+  aead: 'bantuo/edge/aes-gcm/v1',
+  party: 'bantuo/edge/party-key/v1',
+  message: 'bantuo/edge/thread-message/v1',
+  superseded: 'bantuo/edge/superseded-hash/v1',
+  seatMark: 'bantuo/edge/seat-mark/v1',
+  bucket: 'bantuo/edge/sender-bucket/v1',
+} as const;
+export type EdgeJob = keyof typeof EDGE_SUBKEY_INFO;
+
+/** One subkey of the store key (32 bytes). */
+export function edgeSubkey(storeKey: Buffer, job: EdgeJob): Buffer {
+  return Buffer.from(hkdfSync('sha256', storeKey, Buffer.from(EDGE_HKDF_SALT, 'utf8'), Buffer.from(EDGE_SUBKEY_INFO[job], 'utf8'), 32));
+}
+
+/** The key of each store job. Scheme 1 (a store made before GAP-198(e)): the store key itself for all six. Scheme 2: a subkey each. */
+export type StoreKeys = Readonly<Record<EdgeJob, Buffer>>;
+export function storeKeys(storeKey: Buffer, scheme: 1 | 2): StoreKeys {
+  const jobs = Object.keys(EDGE_SUBKEY_INFO) as EdgeJob[];
+  return Object.fromEntries(jobs.map((j) => [j, scheme === 2 ? edgeSubkey(storeKey, j) : storeKey])) as Record<EdgeJob, Buffer>;
+}
 
 /**
  * AES-256-GCM for the local store. Each value gets a fresh 12-byte nonce and is bound to its

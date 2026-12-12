@@ -28,6 +28,11 @@ With witnessing on (off by default), the hosted ledger answers each request of y
 a receipt: the hash of its log at that point. Your edge keeps its own record of what it sent
 and of every receipt. The verifier checks the ledger's log against that record (check 7,
 `--receipts`).
+
+**Testers:** start from the edge README's sample config, which turns witnessing on (`"witness": { "enabled": true }`), and
+send your receipts file (`bantuo-edge receipts export --out receipts.json`) together with your exported log, made at the
+same sitting. Without the receipts file the verifier can only read the ledger's word.
+
 Witnessing is built and switched off everywhere: it has not yet run against a live ledger.
 
 What can be said:

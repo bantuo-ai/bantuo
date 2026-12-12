@@ -110,7 +110,8 @@ export function recordsT3(): EventRecord[] {
 export function format2Folds(events: ChainedEvent[]) {
   const s = foldAll(events);
   // And the two tables of vocabulary version 4 (receipts, restores): empty for these logs too.
-  const { outcomes: _o, silentChecks: _s, epochs: _e, replays: _r, receipts: _w, restores: _x, ...rest } = s;
+  // And the kill-switch table (vocabulary version 6): empty too.
+  const { outcomes: _o, silentChecks: _s, epochs: _e, replays: _r, receipts: _w, restores: _x, killSwitches: _k, ...rest } = s;
   return rest;
 }
 
