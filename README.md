@@ -1,8 +1,11 @@
 # Bantuo
 
-Bantuo sorts the things that need you across your inboxes (email, LinkedIn, X), drafts the
-replies, and settles the routine ones for you only after it has shown, on your own decisions,
-that it gets them right. It runs as a Claude Code plugin on your machine.
+Bantuo is a decision inbox for builders who run agents. It sorts what needs you across your
+inboxes (starting with LinkedIn; email and X to follow), drafts the replies, and records what you
+then do with them, where it can see it, so its calls can be checked against yours. It never sends, posts, likes or connects for you: you make
+every send by hand. (Reading does leave traces: opening a LinkedIn conversation may show the other
+person LinkedIn's "Seen" receipt, and what leaves your machine is set out in the edge's README.)
+It runs as a Claude Code plugin on your machine.
 
 **Status:** pre-release. The code arrives here as it is built, milestone by milestone, starting
 with the ledger (T1). This repo is the build log: each milestone lands as a pull request, and
