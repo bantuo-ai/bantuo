@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { PageRead } from '@bantuo/packs';
+import type { CaptureOnlyKind, PageRead } from '@bantuo/packs';
 
 /**
  * Diagnostic capture (founder's call, 2026-12-02): for patching the pack when LinkedIn
@@ -72,7 +72,37 @@ export function writePrivate(file: string, text: string) {
   chmodSync(file, FILE_MODE);
 }
 
-export function captureReadme(sweepId: string, created: Date): string {
+/**
+ * 12/12, the thread-pane-text probe (`sweep --capture` only, on a page read structure first):
+ * the page text the reader took right after the navigate, before the structure, as every read
+ * did before 12/12 (`null`: the reader returned none). `pageText` in the same file is the text
+ * read after the structure, the one the parser used. Same privacy as the rest of the file.
+ */
+export interface CaptureProbes { readonly textBeforeLinks: string | null }
+
+/** A capture-only page kept in a capture folder (C4-1, C5-1): its file there and what it is. */
+export interface CaptureOnlyFile { readonly file: string; readonly kind: CaptureOnlyKind }
+
+/** The README's words for each capture-only kind. */
+const CAPTURE_ONLY_WHAT: Record<CaptureOnlyKind, string> = {
+  post: 'a post, loaded at one comment\'s own address (from its notification card\'s own link); it holds the post and every comment the page showed, by anyone',
+  profile: 'an inviter\'s profile page, loaded from their invitation card\'s own profile link; LinkedIn may show them that you viewed it',
+};
+
+/** The README's section on the capture-only pages (C4-1, C5-1): empty when there are none. */
+function captureOnlySection(files: readonly CaptureOnlyFile[]): string[] {
+  if (!files.length) return [];
+  return [
+    'Capture-only pages (reads.captureNewPages, with --capture): pages Bantuo does not read in',
+    'a normal sweep. They were loaded only to be kept here, to fit a parser that does not exist',
+    'yet. They were not parsed into items, not sent to the Bantuo plane, and not shown to any',
+    'model except the reader that loaded them:',
+    ...files.map((f) => `  ${f.file}: ${CAPTURE_ONLY_WHAT[f.kind]}`),
+    '',
+  ];
+}
+
+export function captureReadme(sweepId: string, created: Date, captureOnly: readonly CaptureOnlyFile[] = []): string {
   const until = new Date(created.getTime() + CAPTURE_TTL_MS);
   return [
     'Bantuo edge: diagnostic capture',
@@ -80,7 +110,8 @@ export function captureReadme(sweepId: string, created: Date): string {
     `Sweep ${sweepId} was run with --capture, so it kept the pages it read in this folder:`,
     'one JSON file per page, holding the page text, the page structure (when read) and the',
     'navigate result, exactly as the reader\'s tools returned them. They hold other people\'s',
-    'names and messages.',
+    'names and messages. A conversation page also holds `probes.textBeforeLinks`: a second',
+    'page text, read before the structure, kept only to compare with the first.',
     '',
     'They exist only on this machine, readable only by you, to fit the parsers to a changed',
     'LinkedIn layout. Nothing in this folder was sent to the Bantuo plane or anywhere else.',
@@ -88,6 +119,7 @@ export function captureReadme(sweepId: string, created: Date): string {
     'Read the structure; never copy the content into code, fixtures or tickets. An agent asked',
     'to read a capture sends its text to the model API it runs on.',
     '',
+    ...captureOnlySection(captureOnly),
     `This folder is deleted by the first sweep or \`bantuo-edge captures\` listing after`,
     `${until.toISOString()} (48 hours after it was made). To delete every capture now:`,
     'bantuo-edge captures --delete',
@@ -103,6 +135,8 @@ export class Capture {
   /** Set when the folder is made: whether the captures folder was excluded from backups. */
   backup?: BackupExclusion;
   private made = false;
+  /** The capture-only pages written so far (C4-1, C5-1): the README names each. */
+  private readonly captureOnly: CaptureOnlyFile[] = [];
   private readonly sweepId: string;
   private readonly created: Date;
   private readonly exclude: BackupExcluder;
@@ -113,7 +147,8 @@ export class Capture {
     this.root = capturesRoot(dataDir);
     this.dir = join(this.root, sweepId);
   }
-  write(pageId: string, read: PageRead) {
+  /** Keep one page read. `captureOnly`: the page is a capture-only page (C4-1, C5-1), and the README is written again to name it. */
+  write(pageId: string, read: PageRead, captureOnly?: CaptureOnlyKind, probes?: CaptureProbes) {
     if (!this.made) {
       mkdirPrivate(this.root);
       this.backup = this.exclude(this.root); // before any page is written into it
@@ -121,9 +156,14 @@ export class Capture {
       writePrivate(join(this.dir, 'README.txt'), captureReadme(this.sweepId, this.created));
       this.made = true;
     }
-    const rec = { pageId, pageText: read.pageText, navigateResult: read.navigateResult ?? null, links: read.links ?? null };
-    writePrivate(join(this.dir, captureFileName(pageId)), `${JSON.stringify(rec, null, 2)}\n`);
+    const rec = { pageId, pageText: read.pageText, navigateResult: read.navigateResult ?? null, links: read.links ?? null, ...(probes ? { probes } : {}) };
+    const file = captureFileName(pageId);
+    writePrivate(join(this.dir, file), `${JSON.stringify(rec, null, 2)}\n`);
     this.pages++;
+    if (captureOnly !== undefined) {
+      this.captureOnly.push({ file, kind: captureOnly });
+      writePrivate(join(this.dir, 'README.txt'), captureReadme(this.sweepId, this.created, this.captureOnly));
+    }
   }
 }
 

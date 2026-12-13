@@ -70,7 +70,8 @@ const Header = {
   // 3 (12/5: `adapt.started`, `adapt.stopped`) and 4 (12/5: `receipt.issued`, `log.restored`) likewise.
   // 5 (12/10, 0.18.0: `skips.reported`, the queue skip line) likewise.
   // 6 (12/11, 0.20.0: `killswitch.on`, `killswitch.off`, GAP-193(e)) likewise.
-  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4]), z.literal(VOCABULARY_VERSIONS[5])]),
+  // 7 (12/12, 0.21.0: `draft.redraft_requested`, `draft.redrafted`, cutover gap C6) likewise.
+  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4]), z.literal(VOCABULARY_VERSIONS[5]), z.literal(VOCABULARY_VERSIONS[6])]),
   chainVersion: z.literal(CHAIN_VERSION),
   personId: z.string().regex(UUID),
   genesis: hex,

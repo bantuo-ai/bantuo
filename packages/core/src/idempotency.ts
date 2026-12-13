@@ -36,6 +36,8 @@ export const idem = {
   replay: (runId: string) => `replay:${runId}`,
   /** Vocabulary version 5 (12/10): one skips report per sweep run id (a uuid the edge made). A repeat writes nothing. */
   skips: (runId: string) => `skips:${runId}`,
+  /** Vocabulary version 7 (cutover gap C6): the seat's one answer to a card's n-th re-draft request. */
+  redrafted: (card: string, request: number) => `redrafted:${card}:${request}`,
   /** @deprecated Never written. A receipt carries no sequence number: `receiptIssued` keys `receipt.issued`. */
   receipt: (seat: SeatId, seq: number) => `receipt:${seat}:${seq}`,
   // Plane-written
@@ -58,6 +60,10 @@ export const idem = {
   checkAnswered: (ruling: string) => `check:${ruling}`,
   checkReread: (ruling: string) => `reread:${ruling}`,
   missConfirmed: (ruling: string) => `miss:${ruling}`,
+  /** Vocabulary version 7 (cutover gap C6): a card's n-th re-draft request (from 1; the card fold counts them). */
+  redraftRequested: (card: string, request: number) => `redraft:${card}:${request}`,
+  /** Vocabulary version 7 (cutover gap C7): a card's n-th saved edit (from 1; the card fold counts them). */
+  draftEdited: (card: string, edit: number) => `edited:${card}:${edit}`,
   // T4 P5: the sampler. One draw per ruling; one open and one close per epoch.
   checkDrawn: (ruling: string) => `draw:${ruling}`,
   epochOpened: (epoch: number) => `epoch-open:${epoch}`,

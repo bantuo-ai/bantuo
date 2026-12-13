@@ -28,6 +28,33 @@ export interface PageSpec {
    * what the person would type into the site's own message search) and here; `id` never holds it.
    */
   readonly thread?: ThreadTarget;
+  /**
+   * Set on a CAPTURE-ONLY page (C4-1, C5-1; founder 12/12): a page loaded only so that an
+   * attended `sweep --capture` keeps it, to fit a parser that does not exist yet. `post`: the
+   * post a comment notification points to, at the comment's own address. `profile`: an
+   * inviter's profile. Such a page never yields anything: `parse` returns no item, no follow,
+   * no outcome and no thread for it, whatever it shows, and its wall check reads only the
+   * address the tab ended on and a title that IS a known wall title (its first lines and its
+   * title are a stranger's words). The pack only OFFERS these pages (`ParseResult.captureOffers`);
+   * the edge loads them only under `sweep --capture` with `reads.captureNewPages` on.
+   */
+  readonly captureOnly?: CaptureOnlyKind;
+}
+
+/** What a capture-only page is (C4-1 a post at a comment's own address, C5-1 an inviter's profile). */
+export type CaptureOnlyKind = 'post' | 'profile';
+
+/**
+ * A capture-only page offered for one item of the page just parsed (C4-1, C5-1). The address
+ * is built by code from parts the parser already validated on the card's OWN link (a comment's
+ * post kind, post id and comment ids; an inviter's profile id), never from text. Local only:
+ * never posted, never stored, never given to a model step.
+ */
+export interface CaptureOffer {
+  readonly kind: CaptureOnlyKind;
+  /** The external ref of the item it was offered for (keyed). */
+  readonly itemRef: string;
+  readonly page: PageSpec;
 }
 
 /** The list row a thread-search page was offered for. */
@@ -534,6 +561,13 @@ export interface ParseResult {
   readonly connections?: ConnectionsRead;
   /** The invitation manager's list as read (only from the structure-first layout of that page). */
   readonly invitationList?: InvitationListRead;
+  /**
+   * Capture-only pages this page offers (C4-1, C5-1), in the page's order: the notifications
+   * page offers a comment's post, the invitation manager (structure-first layout only) an
+   * inviter's profile. Only for an item this parse made. The edge ignores them unless the sweep
+   * runs with `--capture` AND `reads.captureNewPages` is on. Never in `follow`.
+   */
+  readonly captureOffers?: readonly CaptureOffer[];
 }
 
 export interface MarkedRead {

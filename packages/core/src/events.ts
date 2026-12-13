@@ -10,6 +10,8 @@ import { EPOCHS_MAX, PER_MILLE_MAX } from './sampler.ts';
 import { REPLAY_ITEMS_MAX, REPLAY_KINDS, REPLAY_STARTED_MAX, replayArithmeticProblem } from './replay.ts';
 import { SKIP_CODES, SKIP_COUNT_MAX, SKIP_SECTIONS, skipsFormProblem } from './skips.ts';
 import { KILL_SWITCH_FLIPS_MAX, KILL_SWITCH_SCOPES } from './killswitch.ts';
+import { REDRAFT_RESULTS, REDRAFT_VERSION_MAX, REDRAFTS_PER_CARD_MAX } from './redraft.ts';
+import { EDIT_SOURCES, EDITS_PER_CARD_MAX, editClassAgrees } from './edit.ts';
 
 /**
  * The closed event vocabulary, version 1 (design, "Event vocabulary and plane schema",
@@ -100,10 +102,22 @@ import { KILL_SWITCH_FLIPS_MAX, KILL_SWITCH_SCOPES } from './killswitch.ts';
  * PERSON events only (narrower than the design's D6, which lets a seat raise the switch: nothing in this vocabulary
  * gives a seat that, so a seat cannot flip it either way). The verifier that reads version 6 (0.20.0) is published
  * BEFORE any ledger writes either event.
+ *
+ * VERSION 7 (12/12, cutover gap C6: re-draft from a note; `redraft.ts`). Two names RESERVED since version 1 (the Drafts
+ * group of unit 13) get payloads: `draft.redraft_requested` (person) and `draft.redrafted` (seat). For the kill switch's
+ * reason a log that holds either states version 7, and every verifier from 0.18.0 on refuses it whole in one line. Both
+ * carry ids, a version and (the seat's) a closed result word; the note and the new draft are CONTENT, encrypted, never in
+ * the payload. `draft.redrafted`'s content went from `required` to `optional` (nothing was ever written under the reserved
+ * name): a re-draft that was not made has none. Nothing else changed: a version-6 log is a version-7 log. The verifier
+ * that reads version 7 (0.21.0) is published BEFORE any ledger writes either event.
+ * The same version (cutover gap C7, edit on the card; `edit.ts`) gives a payload to a third reserved name of the Drafts
+ * group, `draft.edited`, before 0.21.0 was published, so one verifier release reads all three. Its actors narrow from
+ * `seat`, `plane` to `plane` (the card's edit; an edit seen in the channel by a seat is not built) and its content from
+ * `required` to `optional` (none for an edit back to the draft).
  */
-export const VOCABULARY_VERSION = 6;
+export const VOCABULARY_VERSION = 7;
 /** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`; a version-5 log has no `killswitch.on` or `killswitch.off`. */
-export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6] as const;
+export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6, 7] as const;
 /** The most restores one log may record (`log.restored`). */
 export const LOG_RESTORES_MAX = 1000;
 /** The most times a log may switch adaptation. */
@@ -566,6 +580,53 @@ const payloads = {
     seatId: p.uuid(),
   }).refine((r) => skipsFormProblem(r) === null, { message: 'not the one form of a skips report', path: ['skips'] })
     .refine((r) => WHOLE_SECOND.test(r.at), { message: 'at is in whole seconds', path: ['at'] }),
+  /**
+   * Vocabulary version 7 (cutover gap C6): the person asks for the card's draft again, from a note. `version` is the draft
+   * version the note was written on (1: the ruling's own draft); `request` counts the card's requests from 1 (at most
+   * `REDRAFTS_PER_CARD_MAX`). The note is CONTENT (`{ note }`, encrypted). The key is `redraft:<cardId>:<request>`.
+   */
+  'draft.redraft_requested': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256(),
+    version: z.int().min(1).max(REDRAFTS_PER_CARD_MAX),
+    request: z.int().min(1).max(REDRAFTS_PER_CARD_MAX),
+  }),
+  /**
+   * Vocabulary version 7 (cutover gap C6): the seat's answer to the request for `version`. `result` is `drafted` (the
+   * card's draft is now `version + 1`; the new draft, its marks, its context note and a change line are CONTENT) or a
+   * closed word saying why none was made (no content). `hasContextNote` and `unsourcedMarks` as on `ruling.recorded`,
+   * written only with a draft. `request` is the request it answers. The key is `redrafted:<cardId>:<request>`.
+   */
+  'draft.redrafted': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256(),
+    version: z.int().min(1).max(REDRAFTS_PER_CARD_MAX),
+    request: z.int().min(1).max(REDRAFTS_PER_CARD_MAX),
+    result: z.enum(REDRAFT_RESULTS),
+    seatId: p.uuid(),
+    hasContextNote: z.literal(true).optional(),
+    unsourcedMarks: z.int().min(0).max(CAPS.draftMarks).optional(),
+  }).refine((r) => r.result === 'drafted' || (r.hasContextNote === undefined && r.unsourcedMarks === undefined), {
+    message: 'draft flags on a re-draft that was not made', path: ['result'],
+  }),
+  /**
+   * Vocabulary version 7 (cutover gap C7): the person saved an edit of the card's draft, on the card. Written by the
+   * PLANE, which compared the edit with the draft version the card showed (`version`). `edit` counts the card's saved
+   * edits from 1 (the key: `edited:<cardId>:<edit>`). The class and distance are the outcome's own measure; the edited
+   * text is CONTENT, encrypted, present exactly when the class is not `as-written`.
+   */
+  'draft.edited': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256(),
+    version: z.int().min(1).max(REDRAFT_VERSION_MAX),
+    edit: z.int().min(1).max(EDITS_PER_CARD_MAX),
+    source: z.enum(EDIT_SOURCES),
+    draftClass: z.enum(DRAFT_CLASSES),
+    distancePct: z.int().min(0).max(100),
+  }).refine((e) => editClassAgrees(e.draftClass, e.distancePct), { message: 'class and distance do not fit', path: ['draftClass'] }),
 } as const;
 
 function reserved(group: string, actors: readonly ActorKind[], content: EventSpec['content'] = 'none'): EventSpec {
@@ -654,10 +715,12 @@ export const EVENTS = {
   // Vocabulary version 5 (12/10): the queue skip line. Counts and closed words only, no content.
   'skips.reported': { group: 'sweeps', actors: ['seat'], payload: payloads['skips.reported'], content: 'none' },
   // Drafts (unit 13)
-  'draft.redrafted': reserved('drafts', ['seat'], 'required'),
+  // Vocabulary version 7 (cutover gap C6): reserved since version 1, given payloads. Content optional on the seat's answer.
+  'draft.redrafted': { group: 'drafts', actors: ['seat'], payload: payloads['draft.redrafted'], content: 'optional' },
   'draft.replaced': reserved('drafts', ['seat'], 'required'),
-  'draft.redraft_requested': reserved('drafts', ['person'], 'required'),
-  'draft.edited': reserved('drafts', ['seat', 'plane'], 'required'),
+  'draft.redraft_requested': { group: 'drafts', actors: ['person'], payload: payloads['draft.redraft_requested'], content: 'required' },
+  // Vocabulary version 7 (cutover gap C7): the card's edit, written by the plane. Content optional (none for `as-written`).
+  'draft.edited': { group: 'drafts', actors: ['plane'], payload: payloads['draft.edited'], content: 'optional' },
 } as const satisfies Record<string, EventSpec>;
 
 export type EventType = keyof typeof EVENTS;
@@ -667,14 +730,14 @@ export const IMPLEMENTED_EVENT_TYPES = Object.keys(payloads) as ImplementedEvent
 export type PayloadOf<T extends ImplementedEventType> = z.infer<(typeof payloads)[T]>;
 
 /** The event types each later vocabulary version added. Version 1 is every other name. */
-export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'] };
+export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'] };
 
 /**
  * The lowest vocabulary version that holds every one of these event types: what an export
  * states for its log. 1 for a log with no `epoch.abandoned`, whatever version wrote it; 4
  * only for a log that holds a `receipt.issued` or a `log.restored` (and no `skips.reported`);
  * 5 only for a log that holds a `skips.reported` (and no `killswitch.*`); 6 only for a log that holds a `killswitch.on` or
- * a `killswitch.off`.
+ * a `killswitch.off` (and no `draft.*`); 7 only for a log that holds a `draft.redraft_requested`, a `draft.redrafted` or a `draft.edited`.
  */
 export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY_VERSIONS)[number] {
   const v2 = EVENT_TYPES_SINCE[2] as readonly string[];
@@ -682,10 +745,12 @@ export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY
   const v4 = EVENT_TYPES_SINCE[4] as readonly string[];
   const v5 = EVENT_TYPES_SINCE[5] as readonly string[];
   const v6 = EVENT_TYPES_SINCE[6] as readonly string[];
+  const v7 = EVENT_TYPES_SINCE[7] as readonly string[];
   let v: (typeof VOCABULARY_VERSIONS)[number] = 1;
   for (const t of types) {
-    if (v6.includes(t)) return 6;
-    if (v5.includes(t)) v = 5;
+    if (v7.includes(t)) return 7;
+    if (v6.includes(t)) v = 6;
+    else if (v5.includes(t) && v < 5) v = 5;
     else if (v4.includes(t) && v < 4) v = 4;
     else if (v3.includes(t) && v < 3) v = 3;
     else if (v2.includes(t) && v < 2) v = 2;

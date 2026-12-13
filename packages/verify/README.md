@@ -1992,9 +1992,24 @@ draw or an epoch fails check 2.
 
 ## Versions
 
-The report's first line names the verifier (`bantuo-verify 0.20.0`). A patch is wording
+The report's first line names the verifier (`bantuo-verify 0.21.0`). A patch is wording
 only; a minor version reads something an earlier one refuses, checks something new, or
 changes a result.
+
+- **0.21.0 (re-draft from a note, cutover gap C6). Update the verifier first.** Before any
+  ledger turns `BANTUO_REDRAFT` on, update to this verifier: 0.18.0 to 0.20.0 refuse a log
+  that holds a re-draft event, whole, in one line ("a newer export (event vocabulary 7)",
+  exit 1), and a receipts file with a `/v1/redrafts` row ("not readable", exit 2). It reads
+  event vocabulary 7: `draft.redraft_requested` (the person) and `draft.redrafted` (a seat),
+  ids, a version, a request number and a closed result word; the note and the draft are
+  content, which an export never carries. Check 2 folds both (the card row's `redraft`
+  state). Check 7 matches each re-draft to the edge's journal by card, request and digest,
+  both ways, like a skips report; one not taken changes no count. It also reads
+  `draft.edited` (cutover gap C7): the person's edit saved on the card, written by the ledger,
+  with the class and the distance against the draft the card showed (the text is content).
+  Check 2 folds it; the class is the ledger's word (the verifier has no text). A log or file
+  without them reads exactly as under 0.20.0, but for the version line. Publish it before
+  `BANTUO_REDRAFT` or `BANTUO_CARD_EDIT` is turned on.
 
 - **0.20.0 (the kill switch, GAP-193(e)). Update the verifier first.** Before any ledger
   writes a kill-switch event, update to this verifier: 0.18.0 and 0.19.0 refuse a log that

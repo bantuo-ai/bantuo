@@ -1,6 +1,6 @@
 import {
   actionOf, canScore, drawU, EDGE_NEVER_SENT, EDGE_RECORD_BEHIND, epochTaint, epochWeekStart, foldAll, isConfirming, isDrawn, itemIdOf2, kindNoReplyDays, kindOutcomeSpec, manifestDecisionTypes, noReplyDueOf, outcomeRefusal, parseDecisionType, receiptsChainBreak, rulingId as rulingIdOf, silentResult,
-  witnessHoldDigest, witnessItemDigest, witnessOutcomeDigest, witnessReplayDigest, witnessRulingDigest, witnessSkipsDigest,
+  witnessHoldDigest, witnessItemDigest, witnessOutcomeDigest, witnessRedraftDigest, witnessReplayDigest, witnessRulingDigest, witnessSkipsDigest,
   type ChainedEvent, type FoldState, type GapScore, type PackManifest, type ReceiptsAck, type ReceiptsEntry, type ReceiptsFile, type ReceiptsRow, type WitnessMiss, type WitnessPricing,
 } from '@bantuo/core';
 import type { CheckResult } from './checks.ts';
@@ -368,6 +368,8 @@ export interface WitnessSent {
     replays: number;
     /** 0.18.0, present only above 0: skips reports (the queue skip line) not taken. No count changes. */
     skips?: number;
+    /** 0.21.0, present only above 0: re-drafts not taken. No count changes. */
+    redraft?: number;
     /** Rulings that rest on something no given file vouches for: a match on a check of one is not a match (`unvouchedMatches`). */
     unvouchedRulings: number;
     /** Piece 5d, each present only above 0. ITEMS not taken when first sent and recorded in a later week, whose ruling the first week's seed draws: one miss each (`DRAW_DODGED`). */
@@ -520,6 +522,8 @@ export interface WitnessRestore {
     replays: number;
     /** 0.18.0, present only above 0: skips reports lost and not back. No count changes. */
     skips?: number;
+    /** 0.21.0, present only above 0: re-drafts lost and not back. No count changes. */
+    redraft?: number;
   };
 }
 
@@ -557,15 +561,15 @@ export interface WitnessFileReport {
   retired?: true;
 }
 
-export const ENTRY_KINDS = ['item', 'ruling', 'outcome', 'hold', 'replay', 'skips'] as const;
+export const ENTRY_KINDS = ['item', 'ruling', 'outcome', 'hold', 'replay', 'skips', 'redraft'] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 /** How a report line names a kind: its own word, and `skips report` for the queue skip line's (0.18.0). */
-const kindWord = (k: EntryKind): string => (k === 'skips' ? 'skips report' : k);
+const kindWord = (k: EntryKind): string => (k === 'skips' ? 'skips report' : k === 'redraft' ? 're-draft' : k);
 /**
  * A count per kind of thing sent. `skips` (0.18.0) is there only above 0, so a report on a log or file without the queue
  * skip line is, key for key, what 0.17.0 wrote.
  */
-export type KindCounts = Record<Exclude<EntryKind, 'skips'>, number> & { skips?: number };
+export type KindCounts = Record<Exclude<EntryKind, 'skips' | 'redraft'>, number> & { skips?: number; redraft?: number };
 const kindZero = (): KindCounts => ({ item: 0, ruling: 0, outcome: 0, hold: 0, replay: 0 });
 const kindOf = (n: KindCounts, k: EntryKind): number => n[k] ?? 0;
 const kindAdd = (n: KindCounts, k: EntryKind): void => { n[k] = kindOf(n, k) + 1; };
@@ -630,6 +634,8 @@ interface LogView {
   replays: Map<string, SeatEvent[]>;
   /** 0.18.0: the queue skip line's reports, by run id. */
   skips: Map<string, SeatEvent[]>;
+  /** 0.21.0: the seat's re-drafts, by card and request. */
+  redrafts: Map<string, SeatEvent[]>;
   duplicates: Map<string, SeatEvent[]>;
   nonceItems: number;
   firstWitnessSeq: number | null;
@@ -640,10 +646,13 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** A re-draft's key in the log view and among the things sent: its card and the request it answers. */
+const redraftKey = (cardId: string, request: unknown): string => `${cardId}\n${String(request)}`;
+
 export function readLog(events: readonly ChainedEvent[]): LogView {
   const v: LogView = {
     receipts: new Map(), byPost: new Map(), ofSeat: new Map(), restores: [], voids: new Map(), seatEvents: [], observed: new Map(), rulings: new Map(), outcomes: new Map(), holds: new Map(),
-    replays: new Map(), skips: new Map(), duplicates: new Map(), nonceItems: 0, firstWitnessSeq: null, firstReceiptIdx: null,
+    replays: new Map(), skips: new Map(), redrafts: new Map(), duplicates: new Map(), nonceItems: 0, firstWitnessSeq: null, firstReceiptIdx: null,
   };
   events.forEach((ev, idx) => {
     const p = ev.payload;
@@ -675,6 +684,7 @@ export function readLog(events: readonly ChainedEvent[]): LogView {
     else if (ev.type === 'hold.raised' && itemId !== null) push(v.holds, itemId, se);
     else if (ev.type === 'replay.run' && str(p['runId']) !== null) push(v.replays, p['runId'] as string, se);
     else if (ev.type === 'skips.reported' && str(p['runId']) !== null) push(v.skips, p['runId'] as string, se);
+    else if (ev.type === 'draft.redrafted' && str(p['cardId']) !== null) push(v.redrafts, redraftKey(p['cardId'] as string, p['request']), se);
   });
   return v;
 }
@@ -900,6 +910,7 @@ function thingKey(e: ReceiptsEntry): string {
   if (e.type === 'outcome') return `outcome\n${e.rulingId}\n${e.outcome}\n${e.basis}`;
   if (e.type === 'hold') return `hold\n${e.itemId}\n${e.reason}`;
   if (e.type === 'skips') return `skips\n${e.runId}`;
+  if (e.type === 'redraft') return `redraft\n${redraftKey(e.cardId, e.request)}`;
   return `replay\n${e.runId}`;
 }
 
@@ -1127,7 +1138,7 @@ function stepFlags(c: Ctx): void {
 }
 
 const safe = (f: () => string): string | null => { try { return f(); } catch { return null; } };
-const WORD: Record<string, string> = { 'item.observed': 'item', 'item.duplicate': 'duplicate', 'ruling.recorded': 'ruling', 'outcome.observed': 'outcome', 'hold.raised': 'hold', 'replay.run': 'replay', 'skips.reported': 'skips' };
+const WORD: Record<string, string> = { 'item.observed': 'item', 'item.duplicate': 'duplicate', 'ruling.recorded': 'ruling', 'outcome.observed': 'outcome', 'hold.raised': 'hold', 'replay.run': 'replay', 'skips.reported': 'skips', 'draft.redrafted': 'redraft' };
 /** A seat's event says in its payload which seat wrote it (`seatId`; a hold: `raisedBy`). It is the event's own actor, or the event is not that seat's sending. */
 const saysItsOwnSeat = (ev: SeatEvent): boolean => { const s = ev.payload['seatId'] ?? ev.payload['raisedBy']; return s === undefined || s === ev.seatId; };
 
@@ -1233,6 +1244,9 @@ function matchWrite(c: Ctx, v: RowView, w: LogReceipt): void {
       return free('hold.raised').find((ev) => saysItsOwnSeat(ev) && ev.payload['itemId'] === e.itemId && safe(() => witnessHoldDigest({ itemId: String(ev.payload['itemId']), reason: String(ev.payload['reason']) })) === e.digest) ?? null;
     }
     if (e.type === 'skips') return free('skips.reported').find((ev) => saysItsOwnSeat(ev) && ev.payload['runId'] === e.runId && safe(() => witnessSkipsDigest(ev.payload as never)) === e.digest) ?? null;
+    if (e.type === 'redraft') {
+      return free('draft.redrafted').find((ev) => saysItsOwnSeat(ev) && ev.payload['cardId'] === e.cardId && ev.payload['request'] === e.request && safe(() => witnessRedraftDigest(ev.payload as never)) === e.digest) ?? null;
+    }
     return free('replay.run').find((ev) => saysItsOwnSeat(ev) && ev.payload['runId'] === e.runId && safe(() => witnessReplayDigest(ev.payload as never)) === e.digest) ?? null;
   }
 
@@ -1252,6 +1266,7 @@ function matchWrite(c: Ctx, v: RowView, w: LogReceipt): void {
     }
     if (e.type === 'hold') return free('hold.raised').find((x) => x.payload['itemId'] === e.itemId) ?? null;
     if (e.type === 'skips') return free('skips.reported').find((x) => x.payload['runId'] === e.runId) ?? null;
+    if (e.type === 'redraft') return free('draft.redrafted').find((x) => x.payload['cardId'] === e.cardId && x.payload['request'] === e.request) ?? null;
     return free('replay.run').find((x) => x.payload['runId'] === e.runId) ?? null;
   }
 
@@ -1310,6 +1325,7 @@ function matchWrite(c: Ctx, v: RowView, w: LogReceipt): void {
     } else if (e.type === 'outcome') by = before(c.log.outcomes.get(e.rulingId)).find((x) => x.payload['outcome'] === e.outcome && x.payload['basis'] === e.basis);
     else if (e.type === 'hold') by = before(c.log.holds.get(e.itemId))[0];
     else if (e.type === 'skips') by = before(c.log.skips.get(e.runId))[0];
+    else if (e.type === 'redraft') by = before(c.log.redrafts.get(redraftKey(e.cardId, e.request)))[0];
     else by = before(c.log.replays.get(e.runId))[0];
     if (by === undefined) { fail(c, 'SENT_NOT_IN_LOG', { ...at, seq: w.seq, why: `${a.ack}-${e.type}` }); return; }
     c.counts.entriesKnown++;
@@ -1432,7 +1448,7 @@ const before = (list: readonly SeatEvent[] | undefined, idx: number) => (list ??
  * clear), a refusal of a whole request, and anything about an item or a replay report.
  */
 function refusalAt(c: Shared, o: PricingInput, e: ReceiptsEntry, sentAt: string, at: number, rulingMs: number | null = null): string | null {
-  if (e.type === 'item' || e.type === 'replay' || e.type === 'skips') return null;
+  if (e.type === 'item' || e.type === 'replay' || e.type === 'skips' || e.type === 'redraft') return null;
   const item = before(c.log.observed.get(e.itemId), at).at(-1);
   // Not "right" for an item a restore lost and the log does not hold again (piece 5c): the ledger had told the edge it
   // held the item. Refusing what rests on it would otherwise cost nothing, since the refusal follows from the ledger's own loss.
@@ -1744,6 +1760,7 @@ function stepRestore(cs: readonly Ctx[], c: Shared, o: PricingInput): void {
   const notBack = (kind: EntryKind) => all.filter((l) => l.thing.kind === kind && !l.back);
   pr.replays = notBack('replay').length;
   if (notBack('skips').length > 0) pr.skips = notBack('skips').length;
+  if (notBack('redraft').length > 0) pr.redraft = notBack('redraft').length;
   const { state } = o;
   if (state === undefined) { pr.cannotTell += all.filter((l) => l.thing.kind === 'ruling').length + notBack('item').length + notBack('outcome').length + notBack('hold').length; return; }
   const weeks = weeksOf(c.events, c.countAt < 0 ? Infinity : c.countAt);
@@ -2154,7 +2171,8 @@ function priceNotTaken(c: Shared, o: PricingInput, notTaken: ReadonlyArray<{ thi
   const of = (k: EntryKind) => notTaken.filter((x) => x.thing.kind === k);
   pr.replays += of('replay').length;
   if (of('skips').length > 0) pr.skips = (pr.skips ?? 0) + of('skips').length;
-  if (state === undefined) { pr.cannotTell += notTaken.length - of('replay').length - of('skips').length; return; }
+  if (of('redraft').length > 0) pr.redraft = (pr.redraft ?? 0) + of('redraft').length;
+  if (state === undefined) { pr.cannotTell += notTaken.length - of('replay').length - of('skips').length - of('redraft').length; return; }
   const weeks = weeksOf(c.events, c.countAt < 0 ? Infinity : c.countAt);
   const onItem = rulingsOn(c);
   const charge = (word: Redrawn, miss: WitnessMiss): boolean => { if (word === 'drawn') { c.extraMisses.push(miss); pr.misses++; } else if (word === 'not-yet') pr.notYet++; else pr.notDrawn++; return word === 'drawn'; };
@@ -3122,7 +3140,7 @@ function lookedLines(n: WitnessCounts, several = false, restingInOwnRange = 0, s
     `What was not taken costs the ledger this, in the counts below: ${pr.misses + pr.drawDodged} counted as missed in the rate (${plural(pr.misses, 'ruling or item', 'rulings or items')} the week's seed draws, or sent in a week the ledger then abandoned${pr.drawDodged > 0 ? `; and ${plural(pr.drawDodged, 'ruling')} not taken when first sent and recorded a week later, that the first week's seed draws` : ''}); `
     + `${plural(pr.withheldDifferences, 'silent check')} counted as missed because the outcome your edge sent differs from the ruling; ${plural(pr.outcomesAgree, 'outcome')} that agree${pr.outcomesAgree === 1 ? 's' : ''} (no credit); `
     + `${plural(pr.holds, 'hold')} (a match on a check of that item is not counted as a match). `
-    + `No charge: ${pr.notDrawn} the seed does not draw or that could not have been drawn, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.notYet} whose week has not closed or is in no rate, ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} (a run of the noise floor may be missing)` : ''}${(pr.skips ?? 0) > 0 ? `, ${plural(pr.skips ?? 0, 'skips report')} (no count changes)` : ''}.`,
+    + `No charge: ${pr.notDrawn} the seed does not draw or that could not have been drawn, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.notYet} whose week has not closed or is in no rate, ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} (a run of the noise floor may be missing)` : ''}${(pr.skips ?? 0) > 0 ? `, ${plural(pr.skips ?? 0, 'skips report')} (no count changes)` : ''}${(pr.redraft ?? 0) > 0 ? `, ${plural(pr.redraft ?? 0, 're-draft')} (no count changes)` : ''}.`,
   ];
   const unvouched = pr === undefined || pr.unvouchedRulings === 0 ? [] : [
     `Rulings that rest on something no receipts file given here vouches for (written by a seat no file knows or before a file's record began, on an item such a seat sent first, or under a hold that was not vouched for): ${pr.unvouchedRulings}. A match on a silent check of one is not counted as a match in the counts below; it stays in the lower bound as a miss.`,
@@ -3236,7 +3254,7 @@ function restoreCostLines(r: WitnessRestore): string[] {
     + `${plural(pr.holds, 'hold')} not back (a match on a check of that item is not counted as a match). `
     + `Counted once: ${plural(pr.countedOnce, 'lost ruling')} recorded again (the week it was FIRST sent in decides; what the log itself would charge for the second recording is left out). `
     + `No charge: ${pr.notDrawn} the seed does not draw or that could never have been drawn, ${pr.notYet} whose week has not closed (its seed is not in the log yet), ${pr.noRate} in a week that was in no rate before the backup (or in a log that has never opened a week), `
-    + `${pr.hasCheck} recorded again with a silent check of its own, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} not back (a run of the noise floor may be missing)` : ''}${(pr.skips ?? 0) > 0 ? `, ${plural(pr.skips ?? 0, 'skips report')} not back (no count changes)` : ''}.`,
+    + `${pr.hasCheck} recorded again with a silent check of its own, ${pr.outcomesNoCheck} outcomes on a ruling with no silent check (or one left out anyway), ${pr.cannotTell} that cannot be placed${pr.replays > 0 ? `, ${plural(pr.replays, 'replay report')} not back (a run of the noise floor may be missing)` : ''}${(pr.skips ?? 0) > 0 ? `, ${plural(pr.skips ?? 0, 'skips report')} not back (no count changes)` : ''}${(pr.redraft ?? 0) > 0 ? `, ${plural(pr.redraft ?? 0, 're-draft')} not back (no count changes)` : ''}.`,
   ];
 }
 

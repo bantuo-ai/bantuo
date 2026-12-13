@@ -93,6 +93,17 @@ export const ev = {
     idempotency_key: idem.cardExpired(cardOf(n)), payload: { cardId: cardOf(n), itemId: itemOf(n), rulingId: ridOf(n), checkDropped } }),
   declined: (n: number, t = at(6 * day)): EventRecord => ({ ...person, type: 'card.declined', at: t, idempotency_key: idem.cardDeclined(cardOf(n)),
     payload: { cardId: cardOf(n), itemId: itemOf(n) } }),
+  /** Vocabulary version 7 (cutover gap C6): the person asks for card n's draft again, from a note (content). */
+  redraftAsk: (n: number, version = 1, t = at(10), request = version): EventRecord => ({ ...person, type: 'draft.redraft_requested', at: t, idempotency_key: idem.redraftRequested(cardOf(n), request),
+    payload: { cardId: cardOf(n), itemId: itemOf(n), rulingId: ridOf(n), version, request }, content_hash: h(`redraft note cipher ${n} ${request}`) }),
+  /** The seat's answer: `drafted` with content, anything else without. */
+  redrafted: (n: number, version = 1, result = 'drafted', t = at(20), over: Record<string, unknown> = {}, request = version): EventRecord => ({ ...seat, type: 'draft.redrafted', at: t,
+    idempotency_key: idem.redrafted(cardOf(n), request), content_hash: result === 'drafted' ? h(`redraft cipher ${n} ${request}`) : null,
+    payload: { cardId: cardOf(n), itemId: itemOf(n), rulingId: ridOf(n), version, request, result, seatId: SEAT, ...over } }),
+  /** Vocabulary version 7 (cutover gap C7): the plane records the person's `edit`-th saved edit of card n's draft. Text (content) unless `as-written`. */
+  edited: (n: number, edit = 1, version = 1, draftClass = 'edited', distancePct = 20, t = at(15)): EventRecord => ({ ...plane, type: 'draft.edited', actor_id: 'plane:queue', at: t,
+    idempotency_key: idem.draftEdited(cardOf(n), edit), content_hash: draftClass === 'as-written' ? null : h(`edit cipher ${n} ${edit}`),
+    payload: { cardId: cardOf(n), itemId: itemOf(n), rulingId: ridOf(n), version, edit, source: 'card', draftClass, distancePct } }),
   hold: (n: number, t = at(30)): EventRecord => ({ ...seat, type: 'hold.raised', at: t, idempotency_key: idem.hold(itemOf(n), 1),
     payload: { holdId: holdOf(n), itemId: itemOf(n), reason: 'instruction', raisedBy: SEAT }, content_hash: h(`hold cipher ${n}`) }),
 };

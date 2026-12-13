@@ -94,7 +94,10 @@ follow its rules: the pinned browser first; then exactly one `navigate`, to the 
 given, with input `{ url, tabId }`; then reads (`get_page_text`, `read_page`, `find`) only on
 that tab and only after the navigate's result arrived. The page text is taken from a read on
 that tab after that navigate, from the tool result in the stream, never from what the model
-writes. A reader that breaks a rule is killed (`READER_RULE`, `BROWSER_PIN` or
+writes. **On a thread page the text must also come after the structure** (12/12, #12390): the reader
+calls `read_page` first and `get_page_text` after it, because LinkedIn draws the conversation pane a
+few seconds after the list. Text read before the last good `read_page` never counts; a thread page
+with none after it gets `NO_PAGE_TEXT`. List pages keep the old order. A reader that breaks a rule is killed (`READER_RULE`, `BROWSER_PIN` or
 `TOOL_REFUSED`), and any other reader failure (a timeout, an error, no page text) stops
 LinkedIn reading for the rest of the sweep too.
 
@@ -1992,6 +1995,21 @@ report any counts, and the ledger cannot check them. The queue page shows the ne
 journaled first, and the copy guard asks before it, like every new request. Publish verifier
 0.18.0 first: older verifiers cannot read a log that holds the report.
 
+**Re-draft from a note (`draft.redraft.enabled`, off by default; cutover gap C6).** With it on,
+and only when the ledger's sweep plan says `capabilities.redraft`, every sweep that drafts reads
+the person's open re-draft requests (`GET /v1/redrafts`: the card, the few words they wrote on it,
+and the draft they wrote them on) and drafts each again under every guard a first draft has: the
+hold, the do-not-engage list, the skip file, the drafting notes and rules, the instruction screen
+on the input and on the previous draft, the fact check (an unsourced claim is marked, never
+dropped), the copy check. The answer goes back on `POST /v1/redrafts`: the new draft with a
+one-line change note, or a closed code saying why none was made. A reason that may pass (the
+model budget, `maxPerSweep`, which re-drafts share with first drafts, an unreadable notes file)
+leaves the request open for the next sweep. The note is the person's own words: it goes to the
+drafter above the input fence, like the drafting notes, and is never written to the settled log,
+a run record or the summary. With witnessing on, the answer is journaled first and the copy guard
+asks before it. Publish verifier 0.21.0 first: older verifiers cannot read a log that holds a
+re-draft event.
+
 **The copy guard (`witness.copyGuard`, off by default).** The edge cannot tell a copy of its
 data folder from the folder itself by its own files. The ledger knows which request of your
 sign-in it took last, and the guard asks it. With `witness.copyGuard`
@@ -2355,6 +2373,10 @@ page; it does nothing with `outcomes.enabled` off. An outcome thread read needs
 `reads.maxThreads` above 0 and `self.profileSlug`; with the step on and either missing, the
 config is valid and every sweep's summary says that replies are recorded from the list only.
 
+`reads.captureNewPages` (default off; absent is off): the capture-only reads of C4 and C5
+(founder 12/12). It does nothing unless the sweep also runs with `--capture`, and it never turns
+capture on. See "Capture-only pages" under "Diagnostic capture".
+
 `baseline` (all optional; see "The baseline replay"): `enabled` (default `false`), `maxItems`
 (default 26, from 20 to 40: the most stored turns one run reports; 4 model calls each, and one
 for the canary), `maxMinutes` (default 10, from 1 to 60: the wall-clock cap of one replay).
@@ -2511,12 +2533,17 @@ When LinkedIn changes a page's layout, the summary says so (`layoutDrift`, or a
 `parse_ambiguous` section) and that page yields no items. To fit the parser to the new shape
 you need the page as the reader saw it. `sweep --capture` keeps it, on this machine only:
 
-- **On for one run only.** The flag is the only switch. The config has no capture setting
-  (its schema refuses one), nothing turns it on by default, and only `sweep` takes the flag.
+- **On for one run only.** The flag is the only switch that turns capture on. Nothing turns it
+  on by default, and only `sweep` takes the flag. The one capture-related config key,
+  `reads.captureNewPages`, only adds the capture-only pages to a run that already has the flag
+  (see "Capture-only pages"); it never turns capture on.
   **A scheduled sweep must never pass `--capture`**: the schedule's job runs plain `sweep`,
   and capture is for an attended run you start by hand.
 - **What it keeps.** Each page read, exactly as the reader's tools returned it (`pageText`,
-  `navigateResult`, `links`), as JSON in `<dataDir>/captures/<sweepId>/<pageId>.json`. The
+  `navigateResult`, `links`), as JSON in `<dataDir>/captures/<sweepId>/<pageId>.json`. A thread
+  page's file also holds `probes.textBeforeLinks`: the text read before the structure (the old
+  order), kept only to show whether the order mattered. It is parsed once for a code (the summary's
+  `thread probe` line) and is never posted or given to a model. The
   folders are 0700 and the files 0600, whatever your umask. A `README.txt` in the folder says
   what it is and when it will be deleted. These files hold other people's names and
   messages: read their structure, never copy their content into code or fixtures.
@@ -2534,6 +2561,43 @@ you need the page as the reader saw it. `sweep --capture` keeps it, on this mach
   deleted. `captures --delete` deletes them all at once.
 
 The summary says plainly when a sweep captured, how many pages, and where.
+
+### Capture-only pages (C4-1, C5-1)
+
+Two pages Bantuo has never read need a parser before C4 (comment context) and C5 (invite
+evidence) can be built: the post a comment notification points to, and an inviter's profile
+(the C4/C5 new-reads spec, kept with the design documents). The parser is fitted to what
+Bantuo's own reader sees, so one attended capture sweep loads a few of them first. With
+`"reads": { ..., "captureNewPages": true }` in the config AND `sweep --capture` on the command
+line (both; either alone changes nothing, tested), the sweep does this, as its LAST step, after
+every post to the plane:
+
+- **Which pages.** At most 2 inviters' profiles, then at most 2 posts (C5 first). A profile's
+  address is `https://www.linkedin.com/in/<id>/`, the id taken only from the invitation card's
+  own inviter link (the one the parser binds to the inviter). A post's address is
+  `https://www.linkedin.com/feed/update/urn:li:<kind>:<post id>/?commentUrn=<comment>`, plus
+  `&replyUrn=<reply>` for a reply, each part taken only from the notification card's own link,
+  as `commentIdOf` reads it, and checked to read back as the item's own comment id. Nothing is
+  ever built from text. An item that is held, from someone on `doNotEngage`, or on the cutover
+  skip file (`draft.skipFile`; set and unreadable means none) gets no read.
+- **How many loads.** A sweep makes at most 10 page loads (every reader process counts); the
+  capture-only pages take only what the sweep left, and the caps of 2 are hard. Each load takes
+  the list pacing command (`pacing.command`, the 90-second slot).
+- **The reader.** The same read-only reader as every page: one navigate to exactly that address,
+  then the page text and the structure, no click, no scroll. Its model sees the page, as for any
+  page; nothing else does. A checkpoint or login wall (read from the address the tab ended on and
+  a title that IS a known wall title, never from the page's first lines, which are the person's
+  name and headline or the post's author's words) writes the stop file and stops the sweep, as on
+  any page. A reader failure stops the rest of the capture-only reads.
+- **What is done with them.** Kept in the capture folder (`<pageId>.json`, the same 0700/0600
+  modes, the same 48 hours) and named in its `README.txt`. Never parsed (no item, no field, no
+  outcome), never sent to the plane, never given to the extractor, ruler, summarizer or drafter.
+  The run record lists their page ids (`capture-profile:<ref>`, `capture-post:<ref>`: a keyed ref,
+  never a name or an address) and `captureOnly` counts; the summary says kind and count only.
+- **What the other person may see.** A profile view may be shown to the inviter, under your
+  name, depending on your LinkedIn profile-viewing setting. Opening a post is not opening a
+  conversation (no "Seen" receipt); whether it marks the matching notification read is not known:
+  look at the notification before and after the capture sweep.
 
 ## Tests
 

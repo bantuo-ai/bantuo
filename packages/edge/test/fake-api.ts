@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { HoldsPost, idem, itemIdOf2, ItemsPost, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OutcomesPost, PackPost, parseDecisionType, ReceiptsPost, ReplaysPost, ReplaysPreflightPost, rulingId as coreRulingId, RulingsPost, tupleHash, type Hex256, type ItemId, type Outcome, type PackManifest, type ReplayPreflight, type ReplayReport } from '@bantuo/core';
+import { HoldsPost, idem, itemIdOf2, ItemsPost, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OutcomesPost, PackPost, parseDecisionType, ReceiptsPost, ReplaysPost, ReplaysPreflightPost, rulingId as coreRulingId, RulingsPost, tupleHash, type Hex256, type ItemId, type Outcome, type PackManifest, type ReplayPreflight, type ReplayReport, RedraftsPost, RedraftsPostUnwitnessed } from '@bantuo/core';
 
 /** The person and the seats of the fake ledger when it issues receipts. Made up. */
 export const FAKE_PERSON = '0f0e0d0c-0b0a-4908-8706-050403020100';
@@ -9,7 +9,7 @@ export const fakeSeatOf = (auth: string | undefined) => {
   const h = createHash('sha256').update(`seat of ${auth ?? ''}`).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
-const WITNESSED = ['/v1/receipts', '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays'];
+const WITNESSED = ['/v1/receipts', '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays', '/v1/redrafts'];
 /** One text for one request whatever its key order (as the ledger's own check has it). */
 const stable = (v: unknown): string => (Array.isArray(v) ? `[${v.map(stable).join(',')}]`
   : v !== null && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v) ?? 'null');
@@ -86,6 +86,13 @@ export interface FakeApiOptions {
    * missing (`post`: 404 or 501), or answers under another run id (`answerRunId`), or
    * refuses the body (`refuseBody`: a 400 or 413 with that `code`).
    */
+  /**
+   * Cutover gap C6: re-drafts. Absent: the plan does not offer them and both routes are 404. An object: the plan says
+   * `capabilities.redraft`; `GET /v1/redrafts` answers `open` (any JSON: a test may give a malformed one); `POST` checks the
+   * body with core's schema and answers each `recorded` (or `replayed` for a card and request it holds), or `rejected` with
+   * the code `reject` gives.
+   */
+  redraft?: { open: unknown; reject?: (r: Record<string, unknown>) => string | null };
   replays?: 501 | {
     reject?: string; post?: 404 | 501; answerRunId?: string; refuseBody?: { status: 400 | 413; code: unknown };
     preflight?: 'missing' | Record<string, unknown>;
@@ -98,6 +105,8 @@ export class FakeApi {
   /** `contentKeyed`: the word the digest of the item's latest observation carried (only ever `true`). */
   readonly items = new Map<string, { itemId: string; kind: string; contentHash: string; manifestHash: string; contentKeyed?: true }>();
   readonly holds = new Map<string, string>();
+  /** Cutover gap C6: the re-drafts this ledger took, by `cardId:request`. */
+  readonly redrafted = new Map<string, Record<string, unknown>>();
   readonly rulings: unknown[] = [];
   /** T4 P5: the ruling ids this plane gave, with their item; and every outcome it took. */
   readonly rulingIds = new Map<string, string>();
@@ -257,7 +266,7 @@ export class FakeApi {
         vocabularyVersion: 1, rules: [], decisionTypes: [], precedents: [], plantedMarkers: [], killSwitch: 'killSwitch' in this.opts ? this.opts.killSwitch : { person: false, channels: { linkedin: false, email: false, x: false } }, cursors: {}, budget: null, labels: {},
         ...((): { capabilities?: Record<string, true> } => {
           // As the real ledger: `contentKeyed` whenever it takes the word (every ledger since K2), `witness` when it issues receipts.
-          const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}) };
+          const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}), ...(this.opts.redraft ? { redraft: true as const } : {}) };
           return Object.keys(caps).length ? { capabilities: caps } : {};
         })(),
       }];
@@ -401,6 +410,23 @@ export class FakeApi {
           if (this.outcomeKeys.has(key)) return { ...echo, status: 'replayed' };
           this.outcomeKeys.add(key);
           this.outcomes.push(x);
+          this.seq++;
+          return { ...echo, status: 'recorded' };
+        }),
+      }];
+    }
+    if (path === '/v1/redrafts' && this.opts.redraft) {
+      if (method === 'GET') return [200, this.opts.redraft.open];
+      const p = (this.opts.witness ? RedraftsPost : RedraftsPostUnwitnessed).safeParse(body);
+      if (!p.success) return bad(p.error.issues.map((i) => i.path.join('.')).join(', '));
+      return [200, {
+        redrafts: p.data.redrafts.map((r) => {
+          const echo = { cardId: r.cardId, request: r.request };
+          const code = this.opts.redraft!.reject?.(r as unknown as Record<string, unknown>) ?? null;
+          if (code !== null) return { ...echo, status: 'rejected', code };
+          const key = `${r.cardId}:${r.request}`;
+          if (this.redrafted.has(key)) return { ...echo, status: 'replayed' };
+          this.redrafted.set(key, r as unknown as Record<string, unknown>);
           this.seq++;
           return { ...echo, status: 'recorded' };
         }),

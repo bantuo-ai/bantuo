@@ -1,4 +1,4 @@
-import type { PageSpec, RefMaker, ThreadAnchor, ThreadBinding } from '../types.ts';
+import type { CaptureOffer, CaptureOnlyKind, PageSpec, RefMaker, ThreadAnchor, ThreadBinding } from '../types.ts';
 import { NODE_CUT } from './structure.ts';
 import { normSpace } from './text.ts';
 
@@ -219,6 +219,39 @@ const PARTY_HREF_MAX = 2400;
 export const PROFILE_ID = /^[\p{L}\p{N}_-]{3,100}$/u;
 /** A profile's address in one form. */
 export const profileHref = (id: string) => `${LINKEDIN_ORIGIN}/in/${encodeURIComponent(id)}/`;
+
+// ── Capture-only pages (C4-1, C5-1; founder 12/12) ─────────────────────────────────────
+//
+// Two pages Bantuo has never read: the post a comment notification points to (C4) and an
+// inviter's profile (C5). Before a parser is written for either, ONE attended `sweep --capture`
+// loads a few of them so the parser can be fitted to what the reader really sees
+// (`2026-12-12-c4-c5-new-reads-spec.md`, section 3.3). Until then such a page yields nothing.
+
+/** A capture-only page's id: its kind and the keyed ref of the item it was offered for (never a name, never an address). */
+export const CAPTURE_PAGE_ID = /^capture-(post|profile):/;
+export const isCaptureOnlyPageId = (id: string): boolean => CAPTURE_PAGE_ID.test(id);
+
+/**
+ * The capture-only page of one item. `url` must already be the address built by code from
+ * validated parts (`commentCaptureOffer`, `inviterCaptureOffer`); this only wraps it. A full
+ * page load (the 90-second list slot), with the structure, as every list page.
+ */
+export function captureOffer(kind: CaptureOnlyKind, itemRef: string, url: string): CaptureOffer {
+  return { kind, itemRef, page: { id: `capture-${kind}:${itemRef}`, url, pace: 'list', wantLinks: true, captureOnly: kind } };
+}
+
+/**
+ * C5-1: an inviter's profile, `https://www.linkedin.com/in/<id>/`, built ONLY by
+ * `profileHref` from the id the invitation parser read off the card's own inviter link and put
+ * in one form (`partyProfileId`). Null when the id is not one, or when the address built does
+ * not read back as the same id: nothing is ever built from a name.
+ */
+export function inviterCaptureOffer(itemRef: string, inviterId: string | null): CaptureOffer | null {
+  if (inviterId === null || !PROFILE_ID.test(inviterId)) return null;
+  const url = profileHref(inviterId);
+  if (partyProfileId(url) !== inviterId) return null;
+  return captureOffer('profile', itemRef, url);
+}
 
 /** Where the person acts by hand on an item of this kind (roadmap P4.4). */
 export function deepLink(kind: string, ref: { threadId?: string } = {}): string {

@@ -559,6 +559,27 @@ The reason `killswitch` is refused on any other ruling. A log that holds either 
 that reads 1 to 5 refuses it whole in one line. `planKillSwitch(plan, channel)` is what the edge reads before anything
 else: it sweeps only when the plan's `killSwitch` parses and says exactly `false` for the person and the channel.
 
+## Vocabulary version 7: re-draft from a note (12/12, cutover gap C6)
+
+`draft.redraft_requested` (person) and `draft.redrafted` (seat), reserved since version 1 in the Drafts group of unit 13,
+get payloads (`redraft.ts`): `{ cardId, itemId, rulingId, version, request }` and the same with `result` (`drafted`, or a
+closed code saying why no draft was made), `seatId` and, with a draft, `hasContextNote` and `unsourcedMarks`. The note
+(the person's own words) and the new draft are CONTENT, encrypted, never in a payload. `request` counts a card's requests
+from 1 and is the key (`idem.redraftRequested`, `idem.redrafted`); at most `REDRAFTS_PER_CARD_MAX` (3) per card. The card
+fold keeps `redraft: { version, pending, requests }` on the card's row, only once a request was made: one open request at
+a time, on the version the card shows, on an open, unheld, shown card of the ruling it names; the answer only to the open
+request, with content exactly when a draft was made, and then the card's draft is one version on. A card updated to
+another ruling drops it. `draft.redrafted` needs `rulings:write`. A log that holds either event states vocabulary 7, so a
+verifier that reads 1 to 6 refuses it whole in one line. The witness gains a seventh locked write, `/v1/redrafts`, with a
+`redraft` journal entry (`witnessRedraftDigest`: the payload's facts, never the draft).
+
+The same version gives a payload to `draft.edited` (cutover gap C7, edit on the card; `edit.ts`), a PLANE event: the
+person's edit saved on the card, compared with the draft version the card shows. `{ cardId, itemId, rulingId, version,
+edit, source: 'card', draftClass, distancePct }`: the class and the distance are the outcome's own measure
+(`replyDistance`) and must agree; the edited text is content, present exactly when the class is not `as-written`. The card
+fold keeps `edit: { version, n, kept }`. Actors narrowed to the plane (an edit seen in the channel is not built). The edge
+never receives the text: its outcome step keeps classing a sent reply against the draft the card showed.
+
 ## Test vectors
 
 `test/vectors/chain-v1.json` holds a short chain with the canonical text and the hashes

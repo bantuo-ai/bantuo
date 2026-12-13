@@ -95,7 +95,12 @@ export const DIGEST_VERSION = 1;
  */
 export const WITNESS_HELLO_ROUTE = '/v1/receipts';
 export const SKIPS_ROUTE = '/v1/skips';
-export const WITNESS_ROUTES = [WITNESS_HELLO_ROUTE, '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays', SKIPS_ROUTE] as const;
+/**
+ * Vocabulary version 7 (cutover gap C6): the seat's re-drafts. The seventh locked write. A file that holds a row of it is
+ * refused whole by a verifier before 0.21.0 ("not readable", exit 2): the verifier is published before the edge posts it.
+ */
+export const REDRAFTS_ROUTE = '/v1/redrafts';
+export const WITNESS_ROUTES = [WITNESS_HELLO_ROUTE, '/v1/items', '/v1/rulings', '/v1/holds', '/v1/outcomes', '/v1/replays', SKIPS_ROUTE, REDRAFTS_ROUTE] as const;
 export type WitnessRoute = (typeof WITNESS_ROUTES)[number];
 /**
  * The copy guard's question (F7, piece CG-a): `GET` it with the seat token and the ledger answers `{ post }`, the post id
@@ -180,6 +185,8 @@ export const ReceiptsEntry = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('replay'), digest: hex, runId: uuid }),
   /** A skips report (12/10): its run id and the digest of what `skips.reported` holds. Counts and closed words only. */
   z.strictObject({ type: z.literal('skips'), digest: hex, runId: uuid }),
+  /** A re-draft (vocabulary version 7): its card, the request it answers, and the digest of what `draft.redrafted` holds. No text. */
+  z.strictObject({ type: z.literal('redraft'), digest: hex, cardId: uuid, request: z.int().min(1).max(1000) }),
 ]);
 export type ReceiptsEntry = z.infer<typeof ReceiptsEntry>;
 
@@ -530,5 +537,19 @@ export function witnessReplayDigest(r: Omit<ReplayReport, 'tuple'> & { readonly 
 export function witnessSkipsDigest(r: Pick<SkipsReport, 'runId' | 'at' | 'read' | 'notRead' | 'skips'>): Hex256 {
   return hashCanonical({
     runId: r.runId, at: r.at, read: [...r.read], notRead: [...r.notRead], skips: r.skips.map((x) => ({ section: x.section, code: x.code, count: x.count })),
+  });
+}
+
+/**
+ * A re-draft's digest (vocabulary version 7): its card, item, ruling, version, result and draft flags, as `draft.redrafted`
+ * holds them (the seat id aside). Never over the draft: that is content.
+ */
+export function witnessRedraftDigest(r: {
+  readonly cardId: string; readonly itemId: string; readonly rulingId: string; readonly version: number; readonly request: number; readonly result: string;
+  readonly hasContextNote?: true | undefined; readonly unsourcedMarks?: number | undefined;
+}): Hex256 {
+  return hashCanonical({
+    cardId: r.cardId, itemId: r.itemId, rulingId: r.rulingId, version: r.version, request: r.request, result: r.result,
+    ...(r.hasContextNote === true ? { hasContextNote: true } : {}), ...(r.unsourcedMarks !== undefined ? { unsourcedMarks: r.unsourcedMarks } : {}),
   });
 }

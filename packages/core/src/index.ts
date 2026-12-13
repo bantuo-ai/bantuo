@@ -18,6 +18,8 @@ export * from './sampler.ts';
 export * from './escalation.ts';
 export * from './replay.ts';
 export * from './skips.ts';
+export * from './redraft.ts';
+export * from './edit.ts';
 export * from './folds/index.ts';
 export * from './folds/measures.ts';
 export * from './adapt.ts';

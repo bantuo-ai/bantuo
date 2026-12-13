@@ -109,6 +109,15 @@ import { footerAt, frameOf, normSpace } from '../text.ts';
 //
 // Speakers: `other` is the pane title's profile; `self` is the person's own profile. Never
 // "whoever is not the participant".
+//
+// The pane renders LATE (12/12, the thread-pane-text fix): the site draws the narrowed list
+// first and the opened conversation a few seconds after (a DOM reader of this page waits
+// 4.5 seconds for it). From 12/11 every read ended `thread_no_text`: the page text, taken right
+// after the navigate, held the list row and short lines only, while the structure, taken one
+// call later, held the whole pane. Nothing here changed for it: the edge now reads a
+// thread-search page's structure FIRST and its text after (`structureFirst` in the edge's
+// sweep), so the text shows at least what the structure shows. The rule stays: a message is
+// named by the structure and its text taken from the page text, never from a cut name.
 
 export const THREAD_PANE_2026_12S_MARKERS = {
   heading: 'Messaging',

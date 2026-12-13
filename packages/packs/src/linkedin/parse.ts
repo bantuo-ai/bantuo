@@ -1,6 +1,6 @@
 import type { LayoutDrift, PageRead, PageSpec, ParseResult, RefMaker, WallKind } from '../types.ts';
 import { LAYOUTS, parseThreadSearch } from './layouts/index.ts';
-import { CONNECTIONS_PAGE_ID } from './pages.ts';
+import { CONNECTIONS_PAGE_ID, isCaptureOnlyPageId } from './pages.ts';
 import { frameOf } from './text.ts';
 
 /**
@@ -125,7 +125,9 @@ export function detectWall(read: PageRead, page?: PageSpec): WallKind | null {
   const frame = frameOf(read.pageText);
   // T4 P5: the connections page too. Its first lines are the page's count and filter chips today, but right after them
   // stand the newest connection's name and headline, which that person wrote: a headline must not write the stop file.
-  if (page?.thread || page?.id === CONNECTIONS_PAGE_ID) {
+  // C4-1, C5-1: a capture-only page too. A profile's title and first lines are the person's own name and headline; a
+  // post's first lines are its author's words. Neither may write the stop file.
+  if (page?.thread || page?.id === CONNECTIONS_PAGE_ID || page?.captureOnly !== undefined || (page !== undefined && isCaptureOnlyPageId(page.id))) {
     const paths = endedOnPaths(read);
     if (paths.some((p) => CHECKPOINT_AT.test(p))) return 'checkpoint';
     if (isWallTitle(frame.title)) return 'checkpoint';
@@ -155,6 +157,9 @@ function drift(page: string, layout: string, reason: LayoutDrift['reason'], deta
 }
 
 export function parsePage(page: PageSpec, read: PageRead, now: Date, ref: RefMaker): ParseResult {
+  // C4-1, C5-1 (founder 12/12): a capture-only page yields NOTHING, whatever it shows: no item, no follow, no layout, no
+  // drift, no outcome. It is loaded only so that an attended `sweep --capture` keeps it; no parser is fitted to it yet.
+  if (page.captureOnly !== undefined || isCaptureOnlyPageId(page.id)) return { items: [], follow: [] };
   // T4 P2: a thread-search page yields one conversation or a refusal, never an item.
   if (page.thread) return parseThreadSearch(page, read, ref);
   const layouts = LAYOUTS[page.id];

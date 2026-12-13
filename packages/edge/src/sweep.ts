@@ -2,9 +2,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, planKillSwitch, Ruling, SKIPS_ROUTE, skipsReportOf, toWholeSecond, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
-import { keyedRef, type BrowserPin, type ChannelPack, type InvitationListRead, type LayoutDrift, type MarkedRead, type OutcomeRow, type PageRead, type PageSpec, type ParseResult, type RawItem, type ReaderToolRoles, type ThreadRefusalCode } from '@bantuo/packs';
-import { PlaneClient, planTakesKeyed, planTakesSkipLine, replyCode, type Reply } from './api.ts';
+import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, planKillSwitch, Ruling, SKIPS_ROUTE, skipsReportOf, toWholeSecond, REDRAFTS_ROUTE, Redraft, RedraftRequests, type RedraftResult, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
+import { keyedRef, type BrowserPin, type CaptureOffer, type CaptureOnlyKind, type ChannelPack, type InvitationListRead, type LayoutDrift, type MarkedRead, type OutcomeRow, type PageRead, type PageSpec, type ParseResult, type RawItem, type ReaderToolRoles, type ThreadRefusalCode } from '@bantuo/packs';
+import { PlaneClient, planTakesKeyed, planTakesRedraft, planTakesSkipLine, replyCode, type Reply } from './api.ts';
+import { parseRedrafterAnswer, redrafterPrompt, redraftNoteRefused } from './redraft.ts';
 import { baselineStep, type BaselineReport } from './baseline.ts';
 import { acquireSweepLock, LOCK_LOST_MESSAGE, lockedMessage, type SweepLock } from './lock.ts';
 import { Capture, deleteExpiredCaptures, excludeFromBackups, mkdirPrivate, sweepIdTime, type BackupExcluder } from './captures.ts';
@@ -13,7 +14,7 @@ import { pace, runCommand } from './commands.ts';
 import { configNotes, outcomeNotes, type EdgeConfig } from './config.ts';
 import { refKey } from './crypto.ts';
 import {
-  commentDraftInput, draftFromAnswer, drafterPrompt, DRAFTER_PROMPT_HASH, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, newestOf, onSkipList, parseDrafterAnswer,
+  commentDraftInput, DRAFT_KINDS, draftFromAnswer, drafterPrompt, DRAFTER_PROMPT_HASH, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, newestOf, onSkipList, parseDrafterAnswer,
   rulingWantsDraft, screenDraftInput, threadDraftInput, threadFitsWhole, type DrafterInput, type DrafterOut, type FactCorpus, type SkipList,
 } from './draft.ts';
 import { loadDraftNotes, NOTES_FIX, NOTES_REFUSAL_WORDS, RULE_KINDS, ruleKindsOf, standingBlock, unsourcedRuleHits, type NotesRefusal, type RuleKind } from './draft-rules.ts';
@@ -23,7 +24,7 @@ import { repairSlots } from './slots.ts';
 import { boundSelfRows, isSelfRow, selfRowOnSkipList } from './selfrows.ts';
 import { emptyOutcomeReport, outcomePlan, outcomeReadBackedOff, outcomeStep, patternFieldsAllowed, postOutcomes, replyOwedCap, watchAcknowledged, type ItemMeta, type OutcomeCtx, type OutcomePlan, type OutcomeReport } from './outcome.ts';
 import { kindDecisionTypes, nullRuling, parseRulingResult, rulerPrompt, senderUnverified, validateRuling, type RulerInvalidCode, type RulerNormalization } from './rule.ts';
-import { screenIncoming, screenMessageHits } from './screen.ts';
+import { screenIncoming, screenMessageHits, screenPlain } from './screen.ts';
 import { SECRET, storeKey, type SecretStore } from './secrets.ts';
 import { prepareSettled, SettledLog } from './settled-log.ts';
 import { CONDUCT_FAILURES, runStep, type StepFailure, type StepName, type StepResult, type ToolResult, type ToolUse, type WatchVerdict } from './step-runner.ts';
@@ -168,9 +169,34 @@ import { EDGE_GUARD_NO_ANSWER, newItemNonce, openWitness, retiredDataFolder, unk
  * detail) and its ruler's rules server is frozen at empty. With it off (the default) nothing
  * of it runs: no step, no post, no state file.
  *
+ * Capture-only reads (C4-1, C5-1; founder 12/12), only under `sweep --capture` AND with
+ * `reads.captureNewPages` on: the LAST thing a sweep does, after everything was posted (so
+ * nothing of them can reach a post). At most `CAPTURE_ONLY_MAX` profiles (an inviter's, from the
+ * invitation card's own profile link), then at most that many posts (at a comment's own address,
+ * from its notification card's own link), only in the page loads left under `SWEEP_PAGE_LOADS_MAX`
+ * (every reader process of the sweep counts). Each is one reader process at the list pace, with
+ * the same wall check (address and whole title only) and the same stops; the page is written to
+ * the capture folder and NOT parsed: no item, no field, no model step after the reader. An item
+ * held, on the do-not-engage list or on the cutover skip file gets no read. Off, nothing of it
+ * runs and the page list is the one it was.
+ *
  * Any startup refusal stops every agent step for the rest of the sweep: a process that
  * starts with more than its allowlist means the machine is not as expected.
  */
+
+/**
+ * X-1 (founder 12/12): the most page loads one sweep makes, every reader process counted (list pages, threads, the
+ * connections page, capture-only pages). Today only the capture-only reads are held to it: they take only what is left.
+ */
+export const SWEEP_PAGE_LOADS_MAX = 10;
+/** C4-3, C5-2 (founder 12/12): the most capture-only pages of each kind one sweep loads. A hard cap. */
+export const CAPTURE_ONLY_MAX: Readonly<Record<CaptureOnlyKind, number>> = { profile: 2, post: 2 };
+/** X-2 (founder 12/12): which capture-only kind takes a spare load first. */
+export const CAPTURE_ONLY_ORDER: readonly CaptureOnlyKind[] = ['profile', 'post'];
+/** Why an offered capture-only page was not loaded. */
+export type CaptureOnlySkip = 'notStored' | 'held' | 'doNotEngage' | 'skipList' | 'overCap' | 'overCeiling' | 'readingStopped';
+/** What the capture-only reads did this sweep: counts only, never an address, a name or a ref. */
+export interface CaptureOnlyReport { profiles: number; posts: number; readonly notLoaded: Partial<Record<CaptureOnlySkip, number>> }
 
 export interface SweepDeps {
   readonly config: EdgeConfig;
@@ -343,6 +369,14 @@ export interface SweepReport {
    * `status`: the ledger's word (`recorded`, `replayed`, `rejected`), or `failed` with the reply's code.
    */
   skipLine?: { skipped: number; sectionsUnread: number; notRead: number; status: string; code?: string };
+  /**
+   * Cutover gap C6, re-draft from a note: present only when this sweep looked (`draft.redraft.enabled` and the plan's
+   * `capabilities.redraft`). `asked`: open requests read; `drafted`: new drafts made; `notMade`: answers without a draft, by
+   * code; `waiting`: requests left open for a later sweep (the budget, the agent steps, the notes file); `status`: `none`
+   * (nothing to post), `posted`, or `failed` with the reply's code; `refused`: answers the ledger refused, by its code.
+   * Counts and codes only: never a note or a draft.
+   */
+  redrafts?: { asked: number; drafted: number; notMade: Record<string, number>; waiting: number; status: 'none' | 'posted' | 'failed'; code?: string; refused?: Record<string, number> };
   /** Notes on the config (e.g. drafting on with threads off). */
   readonly notices: string[];
   /** The drafter's prompt hash, when drafting was on. */
@@ -379,6 +413,14 @@ export interface SweepReport {
   capture?: { dir: string; pages: number; backup?: 'excluded' | 'not-macos' | 'failed'; backupError?: string };
   /** Capture folders older than 48 hours that this sweep deleted at its start. */
   readonly capturesDeleted: string[];
+  /** C4-1, C5-1: present only when the sweep ran with `--capture` AND `reads.captureNewPages`: the capture-only pages loaded, by kind, and why others were not. Counts only. */
+  captureOnly?: CaptureOnlyReport;
+  /**
+   * 12/12, present only when the sweep ran with `--capture` and opened a thread: per thread page, the parse's verdict
+   * (`ok` or a refusal code) on the text read after the structure (the read itself) and on the probe text read before
+   * it (`absent` when the reader did not return one). Codes only, never content.
+   */
+  threadProbes?: Array<{ readonly page: string; readonly read: string; readonly textBeforeLinks: string }>;
   /** The layout each page was recognized as (`unrecognized` when none matched). */
   readonly layouts: Array<{ page: string; layout: string }>;
   /** LinkedIn's layout may have changed: run record only, never sent to the plane. */
@@ -602,27 +644,53 @@ export function newSweepId(now: Date) {
  * the list qualifies; this function still checks the tab and the order itself rather than
  * take "the last good get_page_text from any tab".
  */
-export function pageFromStream(r: Extract<StepResult, { ok: true }>, roles: Pick<ReaderToolRoles, 'navigate' | 'getPageText' | 'readPage'>): PageRead | null {
+export function pageFromStream(r: Extract<StepResult, { ok: true }>, roles: Pick<ReaderToolRoles, 'navigate' | 'getPageText' | 'readPage'>, opts?: { readonly textAfterLinks?: boolean }): PageRead | null {
+  const reads = navigatedReads(r, roles);
+  if (!reads) return null;
+  const { after, navigateResult } = reads;
+  // The last good result of a tool, at or after position `from` of the reads.
+  const resultOf = (name: string, from = 0) => {
+    let text: string | undefined;
+    let at = -1;
+    after.forEach((x, i) => { if (i >= from && x.name === name && x.text !== undefined) { text = x.text; at = i; } });
+    return { text, at };
+  };
+  const links = resultOf(roles.readPage);
+  // 12/12 (`structureFirst`): on a page read structure first, only a text read AFTER the structure counts. A text from
+  // before it may predate the pane the structure shows; without a later one there is no page text.
+  const pageText = opts?.textAfterLinks === true ? (links.at < 0 ? undefined : resultOf(roles.getPageText, links.at + 1).text) : resultOf(roles.getPageText).text;
+  if (pageText === undefined) return null;
+  return { pageText, ...(links.text !== undefined ? { links: links.text } : {}), navigateResult };
+}
+
+/** The reads on the ONE navigate's tab after its result, in order (a failed read has no text), or null. */
+function navigatedReads(r: Extract<StepResult, { ok: true }>, roles: Pick<ReaderToolRoles, 'navigate'>): { after: Array<{ name: string; text?: string }>; navigateResult: string } | null {
   const navs = r.toolUses.filter((u) => u.name === roles.navigate);
   if (navs.length !== 1) return null;
   const nav = navs[0]!;
   const navRes = r.toolResults.get(nav.id);
   if (!navRes || navRes.isError) return null;
   const tab = tabIdOf(nav.input);
-  const after = r.toolUses.slice(r.toolUses.indexOf(nav) + 1);
-  const resultOf = (name: string) => {
-    let text: string | undefined;
-    for (const u of after) {
-      if (u.name !== name || tabIdOf(u.input) !== tab) continue;
-      const res = r.toolResults.get(u.id);
-      if (res && !res.isError) text = res.text;
-    }
-    return text;
-  };
-  const pageText = resultOf(roles.getPageText);
-  if (pageText === undefined) return null;
-  const links = resultOf(roles.readPage);
-  return { pageText, ...(links !== undefined ? { links } : {}), navigateResult: navRes.text };
+  const after = r.toolUses.slice(r.toolUses.indexOf(nav) + 1).filter((u) => tabIdOf(u.input) === tab).map((u) => {
+    const res = r.toolResults.get(u.id);
+    return { name: u.name, ...(res && !res.isError ? { text: res.text } : {}) };
+  });
+  return { after, navigateResult: navRes.text };
+}
+
+/**
+ * The capture probe (12/12, `readerPrompt` with `probe`): the page text read right after the
+ * navigate and BEFORE the structure, as every read did before 12/12. Only for an attended
+ * capture to show whether that early text lacked the pane the later one holds. Never parsed
+ * into an item, a thread or a field: it goes into the capture file, and only a refusal code
+ * from parsing it goes into the run record.
+ */
+export function probeFromStream(r: Extract<StepResult, { ok: true }>, roles: Pick<ReaderToolRoles, 'navigate' | 'getPageText' | 'readPage'>): { textBeforeLinks?: string } {
+  const reads = navigatedReads(r, roles);
+  if (!reads) return {};
+  const first = reads.after.findIndex((x) => x.name === roles.readPage);
+  const early = reads.after.slice(0, first < 0 ? reads.after.length : first).find((x) => x.name === roles.getPageText && x.text !== undefined);
+  return early?.text !== undefined && first >= 0 ? { textBeforeLinks: early.text } : {};
 }
 
 /** The tab a browser tool call names, or null. */
@@ -730,7 +798,27 @@ export function browserPinWatch(pin: BrowserPin, deviceId: string) {
   };
 }
 
-export function readerPrompt(page: PageSpec, deviceId?: string): string {
+/**
+ * Whether a page's structure is read BEFORE its text (12/12, the thread-pane-text fix). On a
+ * thread-search page the site renders the narrowed list first and the opened conversation's
+ * pane a few seconds later (a DOM reader of this page waits 4.5 seconds for it). A page text
+ * taken right after the navigate held the list row and not the pane, while the structure read
+ * one call later held the whole pane: every thread read since 12/11 ended `thread_no_text`.
+ * Text read AFTER the structure was read shows at least what the structure showed (the pane
+ * does not go away), so the parser's rule (messages named in the structure, found in the text)
+ * can hold. List pages keep the old order.
+ */
+export function structureFirst(page: PageSpec): boolean {
+  return page.thread !== undefined && page.wantLinks;
+}
+
+/**
+ * The reader's steps for one page. `probe` (only under `sweep --capture`, only on a page read
+ * structure first): also read the page text once right after the navigate, as every read did
+ * before 12/12, so one attended capture shows both texts (`probeFromStream`). That early text
+ * is kept in the capture and never parsed into anything.
+ */
+export function readerPrompt(page: PageSpec, deviceId?: string, opts?: { readonly probe?: boolean }): string {
   const steps: string[] = [];
   if (deviceId) {
     steps.push('You may call list_connected_browsers once to see the connected browsers.');
@@ -738,8 +826,18 @@ export function readerPrompt(page: PageSpec, deviceId?: string): string {
   }
   steps.push('Call tabs_context_mcp with createIfEmpty true, and take the tab id it gives.');
   steps.push(`Call navigate ONCE, with only the url and that tabId, and with exactly this url: ${page.url}`);
-  steps.push('Wait for its result. Then call get_page_text with the same tabId.');
-  if (page.wantLinks) steps.push('Call read_page with the same tabId.');
+  if (structureFirst(page)) {
+    if (opts?.probe === true) {
+      steps.push('Wait for its result. Then call get_page_text with the same tabId.');
+      steps.push('Call read_page with the same tabId.');
+    } else {
+      steps.push('Wait for its result. Then call read_page with the same tabId.');
+    }
+    steps.push(`Then call get_page_text${opts?.probe === true ? ' again' : ''} with the same tabId.`);
+  } else {
+    steps.push('Wait for its result. Then call get_page_text with the same tabId.');
+    if (page.wantLinks) steps.push('Call read_page with the same tabId.');
+  }
   // Close the tab when done (12/2: every sweep left one tab per reader behind).
   steps.push('Then call tabs_close_mcp with the same tabId, to close the tab you used.');
   return `You are a page reader. Open one page and return its text. Do nothing else.
@@ -1094,7 +1192,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       // E1 (second look of 12/4): ONE time for this read, taken before its reader starts. Every relative day of the page
       // (`TODAY`, a weekday, `3h`) is turned into a date with it, here and by whoever stores or compares the read.
       const readAt = now();
-      const r = await step('reader', readerStep(cfg.models.reader, pack, mcp.permit), readerPrompt(page, pack.readerBrowser ? cfg.chromeDeviceId : undefined), watch, page.id, contained ? { navigated: watch.navigated, what: isThread ? 'thread' : 'connections' } : undefined);
+      // 12/12: a thread-search page is read structure first; under `--capture` its early text is read too, as a probe.
+      const probe = capture !== null && structureFirst(page);
+      const r = await step('reader', readerStep(cfg.models.reader, pack, mcp.permit), readerPrompt(page, pack.readerBrowser ? cfg.chromeDeviceId : undefined, { probe }), watch, page.id, contained ? { navigated: watch.navigated, what: isThread ? 'thread' : 'connections' } : undefined);
       if (!r.ok) {
         // A startup refusal or a killed call is already in the report (`step` said what it stopped).
         if (r.failure.startup || agentsStopped) return { stop: 'agents' };
@@ -1102,15 +1202,16 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (!CONDUCT_FAILURES.has(r.failure.code)) stopReading(page.id, r.failure.code, stepDetailKept('reader', watch.navigated(), r.failure.code) ? r.failure.detail : MODEL_STEP_DETAIL, isThread);
         return { stop: 'reader' };
       }
-      const read = pageFromStream(r, pack.readerRoles);
+      const read = pageFromStream(r, pack.readerRoles, { textAfterLinks: structureFirst(page) });
       if (!read) {
         report.refusals.push({ step: 'reader', page: page.id, code: 'NO_PAGE_TEXT', detail: 'no page text from a read on the navigated tab after its navigate' });
         stopReading(page.id, 'NO_PAGE_TEXT', 'no page text', isThread);
         return { stop: 'reader' };
       }
       report.pagesRead.push(page.id);
+      const probed = probe ? probeFromStream(r, pack.readerRoles) : {};
       if (capture) {
-        capture.write(page.id, read);
+        capture.write(page.id, read, page.captureOnly, probe ? { textBeforeLinks: probed.textBeforeLinks ?? null } : undefined);
         const b = capture.backup;
         report.capture = { dir: capture.dir, pages: capture.pages, ...(b ? { backup: b.status } : {}), ...(b?.status === 'failed' ? { backupError: b.detail } : {}) };
       }
@@ -1129,7 +1230,15 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         report.status = 'stopped';
         return { stop: 'wall' };
       }
-      const parsed = pack.parse(page, read, readAt, ref);
+      // C4-1, C5-1: a capture-only page is kept (above) and never parsed: not even the pack sees it.
+      const parsed: ParseResult = page.captureOnly !== undefined ? { items: [], follow: [] } : pack.parse(page, read, readAt, ref);
+      // 12/12, the capture probe: what the parse would have said of the early text. Its refusal code only, in the run
+      // record; the parse of it is dropped here and nothing of it is kept, stored or sent.
+      if (probe) {
+        const verdict = (x: ParseResult) => (x.thread ? 'ok' : x.threadRefused?.code ?? 'thread_unreadable');
+        const early = probed.textBeforeLinks !== undefined ? verdict(pack.parse(page, { ...read, pageText: probed.textBeforeLinks }, readAt, ref)) : 'absent';
+        (report.threadProbes ??= []).push({ page: page.id, read: verdict(parsed), textBeforeLinks: early });
+      }
       // E1: a thread read that began on one calendar day and is parsed on the next cannot say which day its labels mean.
       // The caller refuses it (`thread_day_changed`): nothing is stored from it and no outcome is taken from it.
       const dayChanged = isThread && !sameLocalDay(readAt, now());
@@ -1161,6 +1270,10 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // 12/12 (founder decision): the cutover skip file (`draft.skipFile`), read once for the "You:" rows. Not configured, or
     // missing or unreadable: no row is skipped for it (the draft step reports an unreadable file and drafts for nobody).
     const selfSkipList = cfg.draft.skipFile !== undefined ? loadSkipList(cfg.draft.skipFile) : null;
+    // C4-1, C5-1: the capture-only pages the list pages offered, for items this sweep kept. Only under `--capture` with
+    // `reads.captureNewPages`; otherwise nothing is collected and nothing below differs.
+    const captureNew = capture !== null && cfg.reads.captureNewPages === true;
+    const captureOffers: CaptureOffer[] = [];
     while (queue.length) {
       const page = queue.shift()!;
       if (!mayRead()) { readingStopped = true; break; }
@@ -1194,6 +1307,10 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       const unique = parsed.items.filter((it) => refCount.get(keyOf(it)) === 1);
       if (unique.length < parsed.items.length) report.duplicateRef.push({ page: page.id, code: 'duplicate_ref', count: parsed.items.length - unique.length });
       raws.push(...unique);
+      if (captureNew) {
+        const kept = new Set(unique.map((it) => it.externalRef));
+        captureOffers.push(...(parsed.captureOffers ?? []).filter((o) => kept.has(o.itemRef) && o.page.captureOnly === o.kind));
+      }
       if (outcomesOn) {
         listOutcomeRows.push(...(parsed.outcomeRows ?? []));
         for (const row of parsed.outcomeRows ?? []) if (row.kind === 'dm' && row.outcome === 'replied') repliedRows.add(itemKey(pack.manifest.channel, row.itemRef));
@@ -1845,6 +1962,97 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (parts.contextNote) report.contextNotes++;
         decide(parts, version, hasDraftParts(parts) ? draftFor : null);
       }
+
+      // ── 8b. Re-draft from a note (cutover gap C6): the person's open requests, each drafted again ──────────────
+      // Only with `draft.redraft.enabled` AND a ledger that offers it. Every guard of a first draft, in the same order:
+      // the hold, the do-not-engage list, the skip file, the drafting notes, the stored conversation and its staleness,
+      // the instruction screen on the input (and on the previous draft), the budget, then the drafter's answer made safe
+      // (`draftFromAnswer`: the screen, the fact check, the copy check) and the drafting rules. A reason that may pass by
+      // the next sweep (the budget, the agent steps, the notes file) leaves the request open; any other is answered with
+      // its code, so the card stops waiting. The note goes only into the drafter's prompt (`redrafterPrompt`).
+      if (cfg.draft.redraft.enabled && planTakesRedraft(planBody)) {
+        const rd: NonNullable<SweepReport['redrafts']> = { asked: 0, drafted: 0, notMade: {}, waiting: 0, status: 'none' };
+        report.redrafts = rd;
+        const got = await plane.get(REDRAFTS_ROUTE);
+        const open = got.ok ? RedraftRequests.safeParse(got.body) : null;
+        if (!open?.success) {
+          rd.status = 'failed';
+          rd.code = got.ok ? 'BAD_ANSWER' : (replyCode(got.body) || (got.status === null ? 'NO_ANSWER' : `HTTP_${got.status}`));
+        } else {
+          const answers: Redraft[] = [];
+          const made = new Map<string, { rulingId: string; draft: string }>();
+          for (const req of open.data.redrafts) {
+            rd.asked++;
+            const answer = (result: Exclude<RedraftResult, 'drafted'>) => { answers.push({ cardId: req.cardId, itemId: req.itemId, rulingId: req.rulingId, version: req.version, request: req.request, result }); rd.notMade[result] = (rd.notMade[result] ?? 0) + 1; };
+            const key = store.keyOfItemId(req.itemId);
+            const it = key === null ? null : store.get(key);
+            if (!it || !DRAFT_KINDS.includes(it.kind)) { answer('unknownItem'); continue; }
+            if (it.state === 'held' || holdOf(it.body, it.extract) !== null) { answer('held'); continue; }
+            const th = it.kind === 'dm' ? store.getThread(it.key) : null;
+            if (doNotEngage(it, th)) { answer('doNotEngage'); continue; }
+            if (listed(it, th)) { answer('list'); continue; }
+            if (notesBroken) { rd.waiting++; continue; }
+            if (redraftNoteRefused(req.note)) { answer('noteRefused'); continue; }
+            const extract = it.extract?.ok ? it.extract.out : null;
+            let prep: { input: DrafterInput; corpus: FactCorpus };
+            if (it.kind === 'dm') {
+              if (!th || th.participantHref === null || th.messages.length === 0) { answer('noThread'); continue; }
+              if (th.screenHit !== null) { answer('inputScreened'); continue; }
+              // L1, as for a kept draft: the conversation must still end on the message the first draft answered.
+              const forMsg = it.ruling?.draftFor;
+              const newest = newestOf(th);
+              if (th.readFor !== it.contentHash || th.messages[th.messages.length - 1]!.speaker !== 'other' || !forMsg || !newest || newest.hash !== forMsg.hash || newest.time !== forMsg.time) {
+                answer('stale');
+                continue;
+              }
+              if (!threadFitsWhole(th, cfg.draft.recentChars) && (th.summary === null || th.summaryStale)) { answer('noThread'); continue; }
+              prep = threadDraftInput(it, extract, th, cfg.draft.recentChars);
+            } else {
+              prep = commentDraftInput(it, extract, cfg.draft.recentChars);
+            }
+            // The screen on what the drafter would be given, and on the previous draft (model-written: it goes below the fence).
+            if (screenDraftInput(prep.input) !== null || screenPlain(req.draft) !== null) { answer('inputScreened'); continue; }
+            if (runs >= cfg.draft.maxPerSweep || agentsStopped || !budgetLeft()) { rd.waiting++; continue; }
+            runs++;
+            let got2: ReturnType<typeof parseRedrafterAnswer> = null;
+            let cut = false;
+            for (let attempt = 1; attempt <= 2 && !got2; attempt++) {
+              if (agentsStopped || !budgetLeft()) { cut = true; break; }
+              const r = await step('drafter', drafterStep(cfg.models.drafter), redrafterPrompt({ ...prep.input, previousDraft: req.draft }, standing, req.note));
+              if (!r.ok) { if (agentsStopped) { cut = true; break; } continue; }
+              got2 = parseRedrafterAnswer(r.resultText);
+            }
+            if (!got2) { if (cut) rd.waiting++; else answer('failed'); continue; }
+            const since = new Date(now().getTime() - MARK_SOURCE_WINDOW_MS);
+            const res = (deps.draftFromAnswer ?? draftFromAnswer)(got2.out, prep.corpus, Math.max(0, MARK_SOURCE_BUDGET - store.markSourceCharsSince(it.key, since)));
+            if (res.dropped === 'screened' || res.dropped === 'overCap' || res.dropped === 'overMarks' || res.dropped === 'copied') { answer(res.dropped); continue; }
+            if (res.draft === undefined) { answer('failed'); continue; }
+            if (unsourcedRuleHits(res.draft, prep.corpus, cfg.draft.rules).length > 0) { answer('rules'); continue; }
+            const candidate: Redraft = {
+              cardId: req.cardId, itemId: req.itemId, rulingId: req.rulingId, version: req.version, request: req.request, result: 'drafted',
+              draft: res.draft, draftMarks: res.draftMarks ?? [], ...(res.contextNote ? { contextNote: res.contextNote } : {}), ...(got2.change !== undefined ? { change: got2.change } : {}),
+            };
+            // The wire's own schema is the last word: one re-draft the ledger refuses would refuse the whole post.
+            if (!Redraft.safeParse(candidate).success) { answer('failed'); continue; }
+            answers.push(candidate);
+            made.set(`${req.cardId}\n${req.request}`, { rulingId: req.rulingId, draft: res.draft });
+            store.noteMarkSourceChars(it.key, res.check?.sourceChars ?? 0, now(), since);
+            rd.drafted++;
+          }
+          if (answers.length > 0) {
+            const res = await plane.post(REDRAFTS_ROUTE, { redrafts: answers }, { redrafts: 're-drafts: the drafts as a ruling carries them; never the note' }, [404, 501]);
+            const said = res.ok && res.body && typeof res.body === 'object' ? (res.body as { redrafts?: unknown }).redrafts : undefined;
+            rd.status = res.ok && Array.isArray(said) ? 'posted' : 'failed';
+            if (!res.ok) rd.code = replyCode(res.body) || (res.status === null ? 'NO_ANSWER' : `HTTP_${res.status}`);
+            // A recorded re-draft is the draft the card shows from now on: a reply is classed against it (the outcome step).
+            for (const a of Array.isArray(said) ? said as Array<Record<string, unknown>> : []) {
+              if (a['status'] !== 'recorded' && a['status'] !== 'replayed') { if (typeof a['code'] === 'string' && /^[A-Z_]{1,40}$/.test(a['code'])) rd.refused = { ...rd.refused, [a['code']]: (rd.refused?.[a['code']] ?? 0) + 1 }; continue; }
+              const m = made.get(`${String(a['cardId'])}\n${String(a['request'])}`);
+              if (m) store.setSnapshotDraft(m.rulingId, m.draft);
+            }
+          }
+        }
+      }
     }
 
     // ── T4 P5. The outcome step: its page reads and its post, after this sweep's own work, before its rulings post ──
@@ -2004,6 +2212,32 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       const status = typeof said?.status === 'string' && /^[a-z]{1,20}$/.test(said.status) ? said.status : 'failed';
       const code = status === 'failed' ? (replyCode(res.body) || (res.status === null ? 'NO_ANSWER' : `HTTP_${res.status}`)) : replyCode(said);
       report.skipLine = { skipped: skips.skips.filter((s) => s.code !== 'section_unread').reduce((t, s) => t + s.count, 0), sectionsUnread: skips.skips.filter((s) => s.code === 'section_unread').length, notRead: skips.notRead.length, status, ...(code ? { code } : {}) };
+    }
+
+    // ── C4-1, C5-1. Capture-only reads: last of all, after everything was posted, under `--capture` only ──
+    if (captureNew) {
+      const co: CaptureOnlyReport = { profiles: 0, posts: 0, notLoaded: {} };
+      report.captureOnly = co;
+      const notLoaded = (why: CaptureOnlySkip) => { co.notLoaded[why] = (co.notLoaded[why] ?? 0) + 1; };
+      const taken: Record<CaptureOnlyKind, number> = { profile: 0, post: 0 };
+      // A wall, a failed or killed reader, a possible wall on a thread page: no capture-only page either.
+      let stopped = readingStopped || report.status === 'stopped' || report.threadPossibleWall > 0;
+      for (const o of CAPTURE_ONLY_ORDER.flatMap((k) => captureOffers.filter((x) => x.kind === k))) {
+        const it = store.get(itemKey(pack.manifest.channel, o.itemRef));
+        if (!it) { notLoaded('notStored'); continue; }
+        if (it.state === 'held' || holdOf(it.body, it.extract) !== null) { notLoaded('held'); continue; }
+        const profiles = o.kind === 'profile' ? [o.page.url] : [];
+        if (onDoNotEngage({ party: it.party }, cfg.doNotEngage, { profiles })) { notLoaded('doNotEngage'); continue; }
+        // The cutover skip file: the console has these people. Set and unreadable: nobody is read (fail closed).
+        if (cfg.draft.skipFile !== undefined && (selfSkipList === null || onSkipList(selfSkipList, { names: [it.party.name], profiles }))) { notLoaded('skipList'); continue; }
+        if (taken[o.kind] >= CAPTURE_ONLY_MAX[o.kind]) { notLoaded('overCap'); continue; }
+        if (report.callsByStep.reader >= SWEEP_PAGE_LOADS_MAX) { notLoaded('overCeiling'); continue; }
+        if (stopped || !mayRead()) { stopped = true; notLoaded('readingStopped'); continue; }
+        taken[o.kind]++;
+        const res = await readOne(o.page);
+        if ('stop' in res) { stopped = true; continue; }
+        if (o.kind === 'profile') co.profiles++; else co.posts++;
+      }
     }
 
     report.holdSummary = `${report.holds ? `holds today: ${report.holds} (${[...new Set(flagged.filter((f) => store.get(f.key)!.state === 'held').map((f) => f.kind))].join(', ')})` : 'holds today: 0'}${report.holdsLocal ? `; held on this machine only, the plane did not take the hold: ${report.holdsLocal}` : ''}${report.holdsRequeued ? `; hold refused because the plane did not know the item, posted again by the next sweep: ${report.holdsRequeued}` : ''}`;

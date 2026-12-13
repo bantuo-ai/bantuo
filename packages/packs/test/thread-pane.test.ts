@@ -370,6 +370,32 @@ describe('thread reads that are refused whole (T4 P2.1; each is a guard)', () =>
     expect(refusal(plantedThreadSearch({ ...PANE, noPaneText: true }), 'Rowan Madeup')).toBe('thread_no_text');
   });
 
+  it('12/12, a pane that renders late: the text taken before it rendered is refused, the text taken after the structure is read whole, never from the cut structure names', () => {
+    // The 12/11 shape (masked): a title headline over 100 characters, the opening card, two messages over 100 characters.
+    const late: PlantedPane = {
+      participant: 'Nova Placeholder', slug: 'madeup-nova-placeholder-p1', threadId: '2-ZmFrZS1wYW5lLXRleHQ=',
+      headline: 'Head of platform operations at Contoso Example, building agent tooling for finance teams across three regions',
+      messages: [
+        { from: 'self', day: 'MONDAY', time: '9:19 AM', text: `Thanks for connecting. ${'We keep one ledger line per decision, with the rule that made it. '.repeat(2)}Would that format fit?` },
+        { from: 'other', day: 'TODAY', time: '7:07 AM', text: `Yes, it would. ${'Our auditors ask for the rule and the evidence next to each decision. '.repeat(3)}Can we talk on Thursday?` },
+      ],
+    };
+    const preview = previewOf(late);
+    const early = plantedThreadSearch({ ...late, noPaneText: true });
+    const rendered = plantedThreadSearch(late);
+    // The structure is the same in both reads: the pane is there, every long name cut at about 100 characters.
+    expect(early.links).toBe(rendered.links);
+    expect(early.links!.split('\n').some((l) => l.includes(late.headline))).toBe(false);
+    expect(refusal(early, late.participant, preview)).toBe('thread_no_text');
+    const r = parseThreadPane(rendered, target(late.participant, preview));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // The whole texts, from the page text: longer than any structure name.
+    expect(r.thread.messages.map((m) => [m.speaker, m.text])).toEqual(late.messages.map((m) => [m.from, m.text]));
+    expect(r.thread.messages.every((m) => m.text.length > 100)).toBe(true);
+    expect(r.thread.startMissing).toBe(false);
+  });
+
   it('thread_ambiguous: a message\'s text is not in the page text as its node shows it', () => {
     const read = plantedThreadSearch(PANE);
     const changed = { ...read, pageText: read.pageText.replace(`Do you replace a wrong ruling or keep it?\n\n${PLANTED_ACTIONS}`, `Do you replace a wrong ruling, or keep it?\n\n${PLANTED_ACTIONS}`) };

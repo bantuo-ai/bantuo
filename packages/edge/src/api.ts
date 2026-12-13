@@ -51,6 +51,15 @@ export function planTakesSkipLine(plan: unknown): boolean {
 }
 
 /**
+ * Whether a sweep plan says its ledger takes re-drafts (`capabilities.redraft === true`; cutover gap C6). Only then does the
+ * edge read the open requests and answer them: a ledger without it has no such routes.
+ */
+export function planTakesRedraft(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { redraft?: unknown }).redraft === true;
+}
+
+/**
  * The edge as witness (F7 piece 3; `witness.ts`): what the client asks of the journal. Absent
  * (`witness.enabled` off, or a ledger that issues no receipts), `post` is exactly what it was.
  *   `begin`     journals the request BEFORE it is sent and gives the fields it carries: a new

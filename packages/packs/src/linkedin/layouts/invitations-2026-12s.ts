@@ -1,5 +1,5 @@
-import type { InvitationListRead, PageRead, RawItem, RefMaker } from '../../types.ts';
-import { deepLink, PARTY_PROFILE_LINK, partyProfileId } from '../pages.ts';
+import type { CaptureOffer, InvitationListRead, PageRead, RawItem, RefMaker } from '../../types.ts';
+import { deepLink, inviterCaptureOffer, PARTY_PROFILE_LINK, partyProfileId } from '../pages.ts';
 import { ItemSkips, TextCursor, descendants, either, exact, isText, nodeText, ownIds, ownLinks, seq, structureTree, structureUnusable, under, type Matcher, type Tree, type TreeNode } from '../structure.ts';
 import { footerAt, frameOf, sectionResult, tally, type Line, type SectionParse } from '../text.ts';
 import type { PageLayout } from './layout.ts';
@@ -200,7 +200,7 @@ export function recognizeInvitationsStructure(read: PageRead): boolean {
   return sec.cards.some((c) => descendants(c).some(isButton(M.acceptButton)));
 }
 
-export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker, links: string | undefined): SectionParse & { itemSkips: ItemSkips; list?: InvitationListRead } {
+export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker, links: string | undefined): SectionParse & { itemSkips: ItemSkips; list?: InvitationListRead; captureOffers?: CaptureOffer[] } {
   const S = 'invitations';
   const skips = new ItemSkips(S);
   const fail = (reason: string) => ({ items: [], itemSkips: skips, ambiguous: { section: S, code: 'parse_ambiguous' as const, reason } });
@@ -219,6 +219,7 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
   const cursor = new TextCursor(ls, receivedRegion(ls), { lead: M.lead, slack: M.slack, per: M.perCard });
   const items: RawItem[] = [];
   const kinds: string[] = [];
+  const offers: CaptureOffer[] = [];
   for (const card of sec.cards) {
     const skip = (code: Parameters<ItemSkips['add']>[0]) => { skips.add(code); cursor.pass(); };
     const all = descendants(card);
@@ -258,9 +259,13 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
     const mutuals = mutualsOf(card, before);
     // F6: the party as the connections page keys it, in one form. Absent when the id is not one `profileId` reads.
     const party = partyProfileId(`/in/${ids[0]!}/`);
+    // C5-1 (capture only): the inviter's profile, from that same id and nothing else.
+    const externalRef = ref('invite', `in/${ids[0]!}`);
+    const offer = inviterCaptureOffer(externalRef, party);
+    if (offer) offers.push(offer);
     items.push({
       kind: 'invite',
-      externalRef: ref('invite', `in/${ids[0]!}`),
+      externalRef,
       body: text.slice(ls[at.start]!.start, ls[end]!.end),
       party: { name },
       deepLink: deepLink('invite'),
@@ -275,7 +280,7 @@ export function parseInvitationsStructure(text: string, now: Date, ref: RefMaker
     ...(sec.count !== undefined ? { count: sec.count } : {}),
     complete: sec.count !== undefined && sec.count === sec.cards.length && skips.total === 0,
   };
-  return { items, itemSkips: skips, list, ...(skipped ? { skipped } : {}) };
+  return { items, itemSkips: skips, list, ...(skipped ? { skipped } : {}), ...(offers.length ? { captureOffers: offers } : {}) };
 }
 
 /** The invitation manager, structure-first (12/2), fitted to its real structure. */
@@ -286,6 +291,6 @@ export const INVITATIONS_2026_12S: PageLayout = {
   parse: (_page, read, now, ref) => {
     const r = parseInvitationsStructure(read.pageText, now, ref, read.links);
     const itemSkipped = r.itemSkips.list();
-    return { ...sectionResult(r), ...(itemSkipped ? { itemSkipped } : {}), ...(r.list ? { invitationList: r.list } : {}) };
+    return { ...sectionResult(r), ...(itemSkipped ? { itemSkipped } : {}), ...(r.list ? { invitationList: r.list } : {}), ...(r.captureOffers ? { captureOffers: r.captureOffers } : {}) };
   },
 };

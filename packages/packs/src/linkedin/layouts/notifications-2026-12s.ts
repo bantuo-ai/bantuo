@@ -1,5 +1,5 @@
-import type { RawItem, RefMaker } from '../../types.ts';
-import { deepLink, PARTY_PROFILE_LINK } from '../pages.ts';
+import type { CaptureOffer, RawItem, RefMaker } from '../../types.ts';
+import { captureOffer, deepLink, LINKEDIN_ORIGIN, PARTY_PROFILE_LINK } from '../pages.ts';
 import { ItemSkips, TextCursor, either, exact, isText, nodeText, ownIds, seq, showsNode, structureTree, structureUnusable, type Matcher, type TreeNode } from '../structure.ts';
 import { footerAt, frameOf, normSpace, relativeTime, sectionResult, tally, type Line, type SectionParse } from '../text.ts';
 import type { PageLayout } from './layout.ts';
@@ -57,9 +57,10 @@ export const NOTIFICATIONS_2026_12S_MARKERS = {
   counts: /^\d[\d,]* reactions?(?: • \d[\d,]* comments?)?$|^\d[\d,]* comments?$/,
   /**
    * A comment's own link: the post (an activity, a ugcPost or a share) with the comment's id in
-   * its query, and an optional fragment. Whole href.
+   * its query, and an optional fragment. Whole href. Groups: 1 the post kind, 2 the post id, 3
+   * the query.
    */
-  commentLink: /^(?:https:\/\/www\.linkedin\.com)?\/feed\/update\/urn:li:(?:activity|ugcPost|share):\d{1,30}\/?\?([^#\s]{1,2000})(?:#[^\s]{0,200})?$/,
+  commentLink: /^(?:https:\/\/www\.linkedin\.com)?\/feed\/update\/urn:li:(activity|ugcPost|share):(\d{1,30})\/?\?([^#\s]{1,2000})(?:#[^\s]{0,200})?$/,
   /**
    * A follower's own link: their profile address, the WHOLE href; group 1 is the id as written.
    * B1 (12/10): the rule the invitation and connections readers already use (`PARTY_PROFILE_LINK`):
@@ -139,7 +140,9 @@ const COMMENT_URN = /^urn:li:comment:([A-Za-z0-9(),:_-]{1,200})$/;
  * `urn:li:comment:<comment id>` and the dash form holds the same id, so a link with only the
  * dash form keys to exactly what the plain form would.
  */
-const DASH_COMMENT_URN = /^urn:li:fsd_comment:\((\d{1,30}),urn:li:(?:activity|ugcPost|share):\d{1,30}\)$/;
+const DASH_COMMENT_URN = /^urn:li:fsd_comment:\((\d{1,30}),(urn:li:(?:activity|ugcPost|share):\d{1,30})\)$/;
+/** 12/12: a reply's id as bare digits (`replyUrn` only; see `commentIdOf`). */
+const BARE_REPLY_ID = /^\d{1,30}$/;
 
 /**
  * The comment's id from its own link's query: the reply's own id (`replyUrn`, else
@@ -147,22 +150,77 @@ const DASH_COMMENT_URN = /^urn:li:fsd_comment:\((\d{1,30}),urn:li:(?:activity|ug
  * decides when it is there: a plain form that does not fit is no id (never a fall back to the
  * dash form beside it). A dash form is read only when its plain form is absent (B1: a card
  * whose link carried only the dash form was skipped as `item_no_link`).
+ *
+ * One exception, for replies only (12/12): `replyUrn` may be BARE digits (`<id>`, no
+ * `urn:li:comment:` prefix), the form a "mentioned you in a comment." reply card was seen to
+ * carry; that card was skipped as `item_no_link` on every sweep. A bare `replyUrn` means
+ * `urn:li:comment:<id>`. When `dashReplyUrn` is there too, it must fit the dash form, name the
+ * SAME id, and name the link's own post (the post id in the link's path); else no id, never a
+ * pick between two forms that disagree. Without `dashReplyUrn`, the bare id stands on its own.
+ * `commentUrn` is never read bare.
  */
 export function commentIdOf(href: string): string | undefined {
   const q = M.commentLink.exec(href);
   if (!q) return undefined;
   let params: URLSearchParams;
-  try { params = new URLSearchParams(q[1]!); } catch { return undefined; }
-  const one = (plain: string, dash: string): string | undefined | null => {
-    const v = params.get(plain);
-    if (v !== null) { const m = COMMENT_URN.exec(v); return m ? `urn:li:comment:${m[1]}` : undefined; }
-    const d = params.get(dash);
-    if (d !== null) { const m = DASH_COMMENT_URN.exec(d); return m ? `urn:li:comment:${m[1]}` : undefined; }
-    return null;
-  };
+  try { params = new URLSearchParams(q[3]!); } catch { return undefined; }
+  const one = (plain: string, dash: string) => urnParam(params, plain, dash);
+  const bare = params.get('replyUrn');
+  if (bare !== null && BARE_REPLY_ID.test(bare)) {
+    const d = params.get('dashReplyUrn');
+    if (d === null) return `urn:li:comment:${bare}`;
+    const m = DASH_COMMENT_URN.exec(d);
+    if (!m || m[1] !== bare || m[2] !== `urn:li:${q[1]!}:${q[2]!}`) return undefined;
+    return `urn:li:comment:${bare}`;
+  }
   const reply = one('replyUrn', 'dashReplyUrn');
   if (reply !== null) return reply;
   return one('commentUrn', 'dashCommentUrn') ?? undefined;
+}
+
+/**
+ * One comment id from a link's query, under `commentIdOf`'s rules: the plain form decides when
+ * it is there (one that does not fit is no id, `undefined`); the dash form is read only when the
+ * plain one is absent; `null` when neither is there.
+ */
+function urnParam(params: URLSearchParams, plain: string, dash: string): string | undefined | null {
+  const v = params.get(plain);
+  if (v !== null) { const m = COMMENT_URN.exec(v); return m ? `urn:li:comment:${m[1]}` : undefined; }
+  const d = params.get(dash);
+  if (d !== null) { const m = DASH_COMMENT_URN.exec(d); return m ? `urn:li:comment:${m[1]}` : undefined; }
+  return null;
+}
+
+/**
+ * C4-1 (founder 12/12, capture only): the post a comment card points to, at the comment's own
+ * address, rebuilt by code from parts this parser already validated on the card's OWN link:
+ * `https://www.linkedin.com/feed/update/urn:li:<kind>:<postId>/?commentUrn=<the comment>`, and
+ * for a reply card `&replyUrn=<the reply>` as well, as on the card (spec 1.3). Each id is one
+ * `commentIdOf` reads, written as `urn:li:comment:<id>` and percent-encoded; nothing of the
+ * card's text and nothing else of its query goes in.
+ *
+ * Null (no offer) when the link gives no item id, when it names no top-level comment (`commentUrn`
+ * or its dash form: the spec's form needs one), or when the address built does not read back, by
+ * `commentIdOf`, as the item's own id on the same post.
+ */
+export function commentCaptureOffer(itemRef: string, href: string): CaptureOffer | null {
+  const id = commentIdOf(href);
+  if (!id) return null;
+  const q = M.commentLink.exec(href);
+  if (!q) return null;
+  let params: URLSearchParams;
+  try { params = new URLSearchParams(q[3]!); } catch { return null; }
+  const top = urnParam(params, 'commentUrn', 'dashCommentUrn');
+  if (!top) return null;
+  const isReply = params.has('replyUrn') || params.has('dashReplyUrn');
+  // Without a reply, the item IS the top-level comment.
+  if (!isReply && top !== id) return null;
+  const post = `${LINKEDIN_ORIGIN}/feed/update/urn:li:${q[1]!}:${q[2]!}/`;
+  const url = `${post}?commentUrn=${encodeURIComponent(top)}${isReply ? `&replyUrn=${encodeURIComponent(id)}` : ''}`;
+  // The address must read back as the item's own id, on the post the card named.
+  const back = M.commentLink.exec(url);
+  if (!back || back[1] !== q[1] || back[2] !== q[2] || commentIdOf(url) !== id) return null;
+  return captureOffer('post', itemRef, url);
 }
 
 /** The page text shows a comment node: as the node does, or `<mention> <comment>` when the mention is the node's child. */
@@ -180,7 +238,7 @@ function commentText(node: TreeNode): Matcher {
   return either(withMention, plain);
 }
 
-export function parseNotifications(text: string, now: Date, ref: RefMaker, links?: string): SectionParse & { itemSkips: ItemSkips } {
+export function parseNotifications(text: string, now: Date, ref: RefMaker, links?: string): SectionParse & { itemSkips: ItemSkips; captureOffers?: CaptureOffer[] } {
   const S = 'notifications';
   const skips = new ItemSkips(S);
   const fail = (reason: string) => ({ items: [], itemSkips: skips, ambiguous: { section: S, code: 'parse_ambiguous' as const, reason } });
@@ -193,6 +251,7 @@ export function parseNotifications(text: string, now: Date, ref: RefMaker, links
   const cursor = new TextCursor(ls, cardsRegion(ls), { lead: M.lead, slack: M.slack, per: M.perCard });
   const items: RawItem[] = [];
   const kinds: string[] = [];
+  const offers: CaptureOffer[] = [];
   for (const card of cards) {
     const skip = (code: Parameters<ItemSkips['add']>[0]) => { skips.add(code); cursor.pass(); };
     const headNode = card.nodes.find(isText);
@@ -214,8 +273,11 @@ export function parseNotifications(text: string, now: Date, ref: RefMaker, links
       if (!id) { skip('item_no_link'); continue; }
       const at = cursor.find(seq(headLine, commentText(content[0]!)));
       if (typeof at === 'string') { skips.add(at); continue; }
+      const externalRef = ref('comment', id);
+      const offer = commentCaptureOffer(externalRef, own!.href ?? '');
+      if (offer) offers.push(offer);
       items.push({
-        kind: 'comment', externalRef: ref('comment', id),
+        kind: 'comment', externalRef,
         body: text.slice(ls[at.start]!.start, ls[at.end]!.end),
         party: { name }, deepLink: deepLink('comment'), personWritten: true,
         ...cardTime(card, content, now),
@@ -236,7 +298,7 @@ export function parseNotifications(text: string, now: Date, ref: RefMaker, links
     }
   }
   const skipped = tally(S, kinds);
-  return { items, itemSkips: skips, ...(skipped ? { skipped } : {}) };
+  return { items, itemSkips: skips, ...(skipped ? { skipped } : {}), ...(offers.length ? { captureOffers: offers } : {}) };
 }
 
 /**
@@ -280,6 +342,6 @@ export const NOTIFICATIONS_2026_12S: PageLayout = {
   parse: (_page, read, now, ref) => {
     const r = parseNotifications(read.pageText, now, ref, read.links);
     const itemSkipped = r.itemSkips.list();
-    return { ...sectionResult(r), ...(itemSkipped ? { itemSkipped } : {}) };
+    return { ...sectionResult(r), ...(itemSkipped ? { itemSkipped } : {}), ...(r.captureOffers ? { captureOffers: r.captureOffers } : {}) };
   },
 };
