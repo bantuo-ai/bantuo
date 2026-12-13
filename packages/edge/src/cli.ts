@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toWholeSecond } from '@bantuo/core';
-import { linkedinPack } from '@bantuo/packs';
+import { linkedin, linkedinPack } from '@bantuo/packs';
 import { baselineSummary } from './baseline.ts';
 import { NOTES_FIX, NOTES_REFUSAL_WORDS } from './draft-rules.ts';
 import { PlaneClient } from './api.ts';
@@ -182,7 +182,7 @@ export function summary(r: SweepReport): string {
     r.status === 'kill-switch' ? `sweep ${r.sweepId}: stopped (kill switch)` : `sweep ${r.sweepId}: ${r.status} (${r.mode}${r.offlineReason ? `: ${r.offlineReason}` : ''})`,
     ...(r.killSwitch ? [`  kill switch: ${r.killSwitch.line}`] : []),
     ...(r.capturesDeleted.length ? [`  deleted ${r.capturesDeleted.length} diagnostic capture folder(s) older than 48 hours: ${r.capturesDeleted.join(', ')}`] : []),
-    `  pages read: ${r.pagesRead.join(', ') || 'none'}${r.threadsOpened.length ? ` (threads opened: ${r.threadsOpened.length}; each is now marked read on LinkedIn, and LinkedIn may have shown the other person a "Seen" receipt under your name)` : ''}`,
+    `  pages read: ${r.pagesRead.filter((p) => !linkedin.isCaptureOnlyPageId(p)).join(', ') || 'none'}${r.threadsOpened.length ? ` (threads opened: ${r.threadsOpened.length}; each is now marked read on LinkedIn, and LinkedIn may have shown the other person a "Seen" receipt under your name)` : ''}`,
     ...(r.pagesLoadedThenDropped.length ? [`  loaded and then dropped when this sweep lost its lock (nothing of it was kept; it may now be marked read on LinkedIn): ${r.pagesLoadedThenDropped.join(', ')}`] : []),
     ...r.mayMarkRead.map((m) => `  may be marked read on LinkedIn by the ${m.page} load: ${m.basis === 'unknown' ? 'its top conversation (not identified)' : `${m.threadId ? `thread ${m.threadId}` : `item ${m.itemRef}`} (${m.basis}${m.unread === undefined ? '' : m.unread ? ', was unread' : ', already read'})`}`),
     `  items: ${r.items.new} new, ${r.items.changed} changed, ${r.items.unchanged} unchanged, ${r.items.dropped} dropped`,
@@ -205,6 +205,7 @@ export function summary(r: SweepReport): string {
     // 12/11 fix round: the "You:" rows, one counted line, when any was carded, counted at the first sweep, or over the cap.
     ...(r.selfRows.carded || r.selfRows.baseline || r.selfRows.overCap || r.selfRows.console ? [`  "You:" rows (the list shows your message last): carded ${r.selfRows.carded} (conversations never seen; at most ${SELF_CARDS_MAX} a sweep), over the cap ${r.selfRows.overCap} (left for a later sweep), counted at the first sweep ${r.selfRows.baseline} (no card; remembered), known conversations ${r.selfRows.known} (no card)${r.selfRows.console ? `, skipped (console) ${r.selfRows.console} (on the cutover skip file: the console has these threads)` : ''}`] : []),
     ...(r.itemSkipped.length ? [`  items skipped (did not fit; the rest of the section read): ${r.itemSkipped.map((k) => `${k.page} ${k.code} ${k.count}`).join(', ')}`] : []),
+    ...(r.redrafts ? [`  re-drafts: ${r.redrafts.asked} asked, ${r.redrafts.drafted} drafted${Object.keys(r.redrafts.notMade).length ? `, not made: ${Object.entries(r.redrafts.notMade).map(([k, n]) => `${k} ${n}`).join(', ')}` : ''}${r.redrafts.waiting ? `, ${r.redrafts.waiting} left for the next sweep` : ''} (${r.redrafts.status}${r.redrafts.code ? ` ${r.redrafts.code}` : ''}${r.redrafts.refused ? `; refused: ${Object.entries(r.redrafts.refused).map(([k, n]) => `${k} ${n}`).join(', ')}` : ''})`] : []),
     ...(r.skipLine ? [`  skip line: ${r.skipLine.skipped} skipped, ${r.skipLine.sectionsUnread} section(s) unreadable, ${r.skipLine.notRead} expected section(s) not read; reported to the queue (${r.skipLine.status}${r.skipLine.code ? ` ${r.skipLine.code}` : ''})`] : []),
     ...(r.draftsOn ? [
       `  drafts: made ${r.drafts} (posted with their ruling ${r.draftsPosted}), notes ${r.contextNotes}${r.contextNotesCut ? ` (${r.contextNotesCut} cut or dropped for a link, an address or a number no message has)` : ''}${r.contextNotesCopied ? ` (${r.contextNotesCopied} dropped for copying the other person's words)` : ''}, marks ${r.draftMarks} (no source ${r.draftUnsourcedMarks}), rulings held back for a thread ${r.draftsHeldBack}`,
@@ -241,6 +242,10 @@ export function summary(r: SweepReport): string {
     ...r.allowedPlugins.map((a) => `  allowed by your config: ${a.name} (${a.source})`),
     ...r.refusals.map((x) => `  refused: ${x.step}${x.page ? ` ${x.page}` : ''} ${x.code}: ${x.detail}`),
     ...r.stops.map((s) => `  stop: ${s}`),
+    // C4-1, C5-1: the capture-only pages, by kind and count only (never which ones).
+    ...(r.captureOnly ? [`  capture-only pages loaded: ${r.captureOnly.profiles} profile(s), ${r.captureOnly.posts} post(s); kept in the capture folder only: not parsed, not sent, shown to no model but the reader that loaded them${r.captureOnly.profiles ? '. A profile view may be visible to the inviter (your LinkedIn profile-viewing setting decides what they see)' : ''}${Object.keys(r.captureOnly.notLoaded).length ? `; not loaded: ${counts(r.captureOnly.notLoaded)}` : ''}`] : []),
+    // 12/12: the thread-pane-text probe, codes only: the read (text after the structure) and the early text (before it).
+    ...(r.threadProbes?.length ? [`  thread probe (text after the structure / text before it): ${r.threadProbes.map((x) => `${x.read} / ${x.textBeforeLinks}`).join('; ')}`] : []),
     ...(r.capture ? [r.capture.pages
       ? `  CAPTURED ${r.capture.pages} page read(s) to ${r.capture.dir} (this machine only, never sent; deleted by the first sweep or captures listing after 48 hours, or now with: bantuo-edge captures --delete)${r.capture.backup === 'failed' ? `\n  WARNING: the captures folder could not be excluded from Time Machine (${r.capture.backupError ?? 'unknown'}); a backup may keep these pages past 48 hours` : ''}`
       : `  capture was on, but no page was read: nothing kept`] : []),

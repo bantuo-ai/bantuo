@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commentIdOf, cut, node, parsePage as parsePageRaw, PLANTED_PAGES, START_PAGES, URLS } from '../src/linkedin/index.ts';
+import { commentIdOf, cut, node, parseNotifications, parsePage as parsePageRaw, PLANTED_NOTIFICATIONS_MENTION, PLANTED_PAGES, START_PAGES, URLS } from '../src/linkedin/index.ts';
 import { keyedRef } from '../src/index.ts';
 import type { PageRead, ParseResult } from '../src/types.ts';
 
@@ -191,6 +191,68 @@ describe('B1 notifications: a comment link with only the dash form of the id', (
     expect(commentIdOf(`https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000101/?commentUrn=${encodeURIComponent('urn:li:comment:7000000000000000202')}&dashCommentUrn=${dash('7000000000000000999')}`)).toBe('urn:li:comment:7000000000000000202');
     expect(commentIdOf(`https://evil.example/feed/update/urn:li:activity:7000000000000000101/?dashCommentUrn=${dash('7000000000000000202')}`)).toBeUndefined();
     expect(commentIdOf(`https://www.linkedin.com/feed/?highlightedUpdateUrn=urn%3Ali%3Aactivity%3A7000000000000000101&dashCommentUrn=${dash('7000000000000000202')}`)).toBeUndefined();
+  });
+});
+
+// 12/12: a "mentioned you in a comment." card that is a REPLY carries `replyUrn` as bare digits
+// (no `urn:li:comment:` prefix) beside `dashReplyUrn`; it was skipped as `item_no_link` on every
+// sweep. Shapes only; every id below is invented.
+describe('B1 notifications: a reply whose replyUrn is bare digits', () => {
+  const POST = '7000000000000000104';
+  const PARENT = '7000000000000000203';
+  const REPLY = '7000000000000000001';
+  const href = (query: string, post = POST) => `https://www.linkedin.com/feed/update/urn:li:activity:${post}/?${query}`;
+  const atPost = (id: string, post = POST) => dash(id, `urn:li:activity:${post}`);
+  const parent = `commentUrn=${encodeURIComponent(`urn:li:comment:${PARENT}`)}&dashCommentUrn=${atPost(PARENT)}`;
+  const replyQuery = (dashReply?: string, bare = REPLY) => `${parent}&replyUrn=${encodeURIComponent(bare)}${dashReply === undefined ? '' : `&dashReplyUrn=${dashReply}`}`;
+
+  it('a bare replyUrn with an agreeing dashReplyUrn: the reply\'s own id', () => {
+    expect(commentIdOf(href(replyQuery(atPost(REPLY))))).toBe(`urn:li:comment:${REPLY}`);
+  });
+
+  it('a bare replyUrn with a dashReplyUrn naming another comment: no id', () => {
+    expect(commentIdOf(href(replyQuery(atPost('7000000000000000002'))))).toBeUndefined();
+  });
+
+  it('a bare replyUrn whose dashReplyUrn names another post: no id', () => {
+    expect(commentIdOf(href(replyQuery(atPost(REPLY, '7000000000000000999'))))).toBeUndefined();
+    // Another post kind with the same digits is another post too.
+    expect(commentIdOf(href(replyQuery(dash(REPLY, `urn:li:ugcPost:${POST}`))))).toBeUndefined();
+  });
+
+  it('a bare replyUrn with a dashReplyUrn out of shape: no id', () => {
+    expect(commentIdOf(href(replyQuery(dash('abc'))))).toBeUndefined();
+    expect(commentIdOf(href(replyQuery(encodeURIComponent(`urn:li:comment:${REPLY}`))))).toBeUndefined();
+  });
+
+  it('a bare replyUrn alone (no dashReplyUrn): its id', () => {
+    expect(commentIdOf(href(replyQuery()))).toBe(`urn:li:comment:${REPLY}`);
+    expect(commentIdOf(href(`replyUrn=${REPLY}`))).toBe(`urn:li:comment:${REPLY}`);
+  });
+
+  it('unchanged: a replyUrn that is neither a comment urn nor digits is no id; a bare commentUrn is no id; a prefixed replyUrn still decides', () => {
+    for (const bad of ['7000000000000000001x', 'x7000000000000000001', '-7000000000000000001', '7000000000000000001 ', '', '1'.repeat(31), 'urn:li:mallory:1']) {
+      expect(commentIdOf(href(replyQuery(atPost(REPLY), bad)))).toBeUndefined();
+      expect(commentIdOf(href(replyQuery(undefined, bad)))).toBeUndefined();
+    }
+    expect(commentIdOf(href(`commentUrn=${PARENT}`))).toBeUndefined();
+    expect(commentIdOf(href(`commentUrn=${PARENT}&dashCommentUrn=${atPost(PARENT)}`))).toBeUndefined();
+    expect(commentIdOf(href(`${parent}&replyUrn=${encodeURIComponent(`urn:li:comment:${REPLY}`)}&dashReplyUrn=${atPost('7000000000000000002')}`))).toBe(`urn:li:comment:${REPLY}`);
+  });
+
+  it('end to end: a "mentioned you in a comment." reply card is one comment item keyed to the reply\'s id, no item_no_link', () => {
+    const rowanQuery = 'commentUrn=urn%3Ali%3Acomment%3A%287000000000000000104%2C7000000000000000203%29';
+    const read = PLANTED_NOTIFICATIONS_MENTION;
+    expect(read.links).toContain(`urn:li:activity:${POST}/?${rowanQuery}"`);
+    const r = parseNotifications(read.pageText, NOW, REF, read.links!.replace(rowanQuery, replyQuery(atPost(REPLY))));
+    expect(r.ambiguous).toBeUndefined();
+    expect(r.items.map((i) => `${i.kind}:${i.party.name}`)).toEqual(['comment:Devon Testcase', 'comment:Rowan Fixture', 'follower:Emery Fixture', 'comment:Finley Mock']);
+    expect(r.items[1]!.externalRef).toBe(REF('comment', `urn:li:comment:${REPLY}`));
+    expect(r.itemSkips.list()).toBeUndefined();
+    // The same card with a disagreeing dash form: that card alone is item_no_link.
+    const off = parseNotifications(read.pageText, NOW, REF, read.links!.replace(rowanQuery, replyQuery(atPost('7000000000000000002'))));
+    expect(off.items.map((i) => i.party.name)).toEqual(['Devon Testcase', 'Emery Fixture', 'Finley Mock']);
+    expect(off.itemSkips.list()).toEqual([{ section: 'notifications', code: 'item_no_link', count: 1 }]);
   });
 });
 

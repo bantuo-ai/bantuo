@@ -27,7 +27,8 @@ export const FAKE_CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.met
 chmodSync(FAKE_CLAUDE, 0o755);
 
 export interface Scenario {
-  pages?: Record<string, { pageText: string; links?: string; navigateResult?: string }>;
+  /** `earlyText` (12/12): what a get_page_text made before any read_page returns (a pane that renders late). */
+  pages?: Record<string, { pageText: string; links?: string; navigateResult?: string; earlyText?: string }>;
   checkpoint?: { pageText: string; navigateResult?: string };
   init?: Partial<Record<'reader' | 'extractor' | 'ruler' | 'summarizer' | 'drafter', {
     extraTools?: readonly string[]; dropTools?: readonly string[]; extraMcp?: readonly string[]; model?: string; permissionMode?: string;
@@ -38,6 +39,8 @@ export interface Scenario {
   reader?: {
     checkpointAt?: string; navigateTo?: string; modelText?: string; actingTool?: string;
     /** Browser pin: select another id, skip the select (navigate first), skip the list, pass other input, fail the select, select twice, navigate in the select's turn. */
+    /** `textFirst` (12/12): read the text before the structure whatever the prompt says (the pre-12/12 order). */
+    textFirst?: boolean;
     selectDevice?: string; skipSelect?: boolean; skipList?: boolean; selectInput?: unknown; selectError?: boolean; selectTwice?: boolean; navigateWithSelect?: boolean;
     navigateTwice?: boolean; secondUrl?: string; readOtherTab?: boolean; otherTabText?: string; readWithNavigate?: boolean; navigateExtraKey?: boolean;
     failNavigate?: boolean; skipPageText?: boolean; createTab?: boolean; hangOn?: string;

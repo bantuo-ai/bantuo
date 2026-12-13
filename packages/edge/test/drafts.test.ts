@@ -1004,7 +1004,7 @@ describe('the config (P3b item 7)', () => {
   const base = { planeUrl: 'http://127.0.0.1:1', pacing: { command: ['a'], threadCommand: ['b'] }, checkpointStopFile: '/x/stop', checkpointReportCommand: ['c'], budget: { maxModelCalls: 5 } };
   it('drafting is off by default; its defaults; `~` in the skip file\'s path is expanded', () => {
     const c = parseConfig(base);
-    expect(c.draft).toEqual({ enabled: false, maxPerSweep: 6, recentChars: 6000, rules: { offers: true, commitments: true, dates: true, bannedWords: [...DEFAULT_BANNED_WORDS] } });
+    expect(c.draft).toEqual({ enabled: false, maxPerSweep: 6, recentChars: 6000, redraft: { enabled: false }, rules: { offers: true, commitments: true, dates: true, bannedWords: [...DEFAULT_BANNED_WORDS] } });
     expect(c.models.drafter).toBe('claude-sonnet-5-5');
     expect(configNotes(c)).toEqual([]);
     const d = parseConfig({ ...base, draft: { enabled: true, skipFile: '~/private/skip.json' } });

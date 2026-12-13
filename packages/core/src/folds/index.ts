@@ -12,6 +12,8 @@ import { isConfirming, OUTCOME_FUTURE_SLACK_MS, silentResult, tsMicros } from '.
 import { EPOCHS_MAX, epochMayCloseAt, LATE_RULING_MS, NOT_OBSERVED_DAYS, ONE_TAP_TURN_DAYS, seedHash } from '../sampler.ts';
 import { NOISE_FLOOR_MAX_AGE_MS, REPLAY_AT_MAX_AGE_MS, REPLAY_FUTURE_SLACK_MS, REPLAY_MIN_INTERVAL_MS, REPLAY_RUNS_KEPT, replayKey } from '../replay.ts';
 import { skipsTimeRefusal } from '../skips.ts';
+import { REDRAFTS_PER_CARD_MAX } from '../redraft.ts';
+import { EDITS_PER_CARD_MAX } from '../edit.ts';
 import { KILL_SWITCH_SCOPES, type KillSwitchScope } from '../killswitch.ts';
 
 const rulingIdOf = (pl: PayloadOf<'ruling.recorded'>) =>
@@ -230,9 +232,27 @@ export interface CardRow {
   action: string | null;
   /** T4 P5: the one-tap card of a silent mismatch. Present only on that card; every other row is as it was. */
   ask?: 'deliberate';
+  /**
+   * Vocabulary version 7 (cutover gap C6): the card's re-drafts. Present only once the person asked for one, so every
+   * other row is as it was. `version`: the card's draft version now (1: the ruling's own); `pending`: a request on that
+   * version waits for the seat's answer; `requests`: how many the card has had (at most `REDRAFTS_PER_CARD_MAX`).
+   * Dropped when the card is updated to another ruling: the new ruling's draft is version 1 again.
+   */
+  redraft?: CardRedraft;
+  /**
+   * Vocabulary version 7 (cutover gap C7): the card's saved edits. Present only once the person saved one, so every other
+   * row is as it was. `version`: the draft version the newest edit was of; `n`: how many edits the card has saved;
+   * `kept`: the newest edit holds text (it is not `as-written`, "back to the draft").
+   */
+  edit?: CardEdit;
   openedSeq: number;
   lastSeq: number;
 }
+
+/** A card's re-draft state (vocabulary version 7). */
+export interface CardRedraft { version: number; pending: boolean; requests: number }
+/** A card's saved-edit state (vocabulary version 7). */
+export interface CardEdit { version: number; n: number; kept: boolean }
 
 /** A blind answer to a card's ruling (T3), keyed by ruling id: one answer per ruling. */
 export interface CheckRow {
@@ -706,6 +726,8 @@ export const SEAT_EVENT_SCOPE: Readonly<Record<string, string>> = {
   'replay.run': 'outcomes:write',
   // Vocabulary version 5 (12/10): the hello's scope. A seat that posts items reports what it could not make items of.
   'skips.reported': 'items:write',
+  // Vocabulary version 7 (cutover gap C6): a re-draft is the drafter's work, posted by the seat that posts rulings.
+  'draft.redrafted': 'rulings:write',
 };
 
 /**
@@ -1026,8 +1048,11 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       checkCardRefs(pl.itemId, pl.rulingId, pl.held, pl.holdId, pl.cardId);
       // T4 P5: a one-tap card asks about one silent check for as long as it is open.
       if (c.ask !== undefined && (pl.rulingId !== c.rulingId || pl.held)) throw new FoldError(seq, `card ${pl.cardId} is a one-tap card: it keeps its ruling and is never held`);
+      // Vocabulary version 7: another ruling brings its own draft (version 1): the card's re-drafts were of the old one.
+      const { redraft, edit, ...rest } = c;
+      const keep = pl.rulingId === c.rulingId ? { ...(redraft !== undefined ? { redraft } : {}), ...(edit !== undefined ? { edit } : {}) } : {};
       return { ...state, cards: put(state.cards, pl.cardId, {
-        ...c, rulingId: pl.rulingId, held: pl.held, holdId: pl.holdId, updates: c.updates + 1, lastSeq: seq,
+        ...rest, ...keep, rulingId: pl.rulingId, held: pl.held, holdId: pl.holdId, updates: c.updates + 1, lastSeq: seq,
       }) };
     }
     case 'check.answered': {
@@ -1107,6 +1132,63 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       }
       if (proposed !== pl.proposed) throw new FoldError(seq, `card ${pl.cardId}: proposed is ${String(pl.proposed)}, the ruling gives ${String(proposed)}`);
       return { ...state, cards: put(state.cards, pl.cardId, { ...c, state: 'done', action: pl.action, lastSeq: seq }) };
+    }
+    case 'draft.redraft_requested': {
+      // Vocabulary version 7 (cutover gap C6). The person asks for the card's draft again, from a note (content). Only on
+      // an open, unheld, shown card of the ruling it names, on the version it shows now, with no request open, under the cap.
+      const pl = valid.payload as PayloadOf<'draft.redraft_requested'>;
+      if (valid.idempotency_key !== idem.redraftRequested(pl.cardId, pl.request)) throw new FoldError(seq, 'redraft request key does not name its card and request');
+      const c = cardOf(pl.cardId, pl.itemId);
+      if (c.held) throw new FoldError(seq, `card ${pl.cardId} is held: no re-draft`);
+      if (c.ask !== undefined) throw new FoldError(seq, `card ${pl.cardId} is a one-tap card: no re-draft`);
+      if (c.rulingId === null || c.rulingId !== pl.rulingId) throw new FoldError(seq, `card ${pl.cardId} does not show ruling ${pl.rulingId}`);
+      if (!rulingIsShown(state, pl.rulingId)) throw new FoldError(seq, `ruling ${pl.rulingId} is not shown on its card: no re-draft`);
+      const r = state.rulings[pl.rulingId];
+      if (!r || r.voided) throw new FoldError(seq, `ruling ${pl.rulingId} is not current: no re-draft`);
+      const now = c.redraft ?? { version: 1, pending: false, requests: 0 };
+      if (now.pending) throw new FoldError(seq, `card ${pl.cardId} already waits for a re-draft`);
+      if (pl.version !== now.version) throw new FoldError(seq, `card ${pl.cardId} shows draft ${now.version}, not ${pl.version}`);
+      if (now.requests >= REDRAFTS_PER_CARD_MAX) throw new FoldError(seq, `card ${pl.cardId} has had its ${REDRAFTS_PER_CARD_MAX} re-drafts`);
+      if (pl.request !== now.requests + 1) throw new FoldError(seq, `card ${pl.cardId} has had ${now.requests} re-draft requests: this one is ${now.requests + 1}, not ${pl.request}`);
+      return { ...state, cards: put(state.cards, pl.cardId, { ...c, redraft: { version: now.version, pending: true, requests: now.requests + 1 }, lastSeq: seq }) };
+    }
+    case 'draft.redrafted': {
+      // Vocabulary version 7 (cutover gap C6). The seat's one answer to the open request: on the same card, ruling and
+      // version, while the card is open. Content exactly when a draft was made; then the card's draft is one version on.
+      const pl = valid.payload as PayloadOf<'draft.redrafted'>;
+      if (pl.seatId !== valid.actor_id) throw new FoldError(seq, `re-draft by ${pl.seatId} but written by ${valid.actor_id}`);
+      if (valid.idempotency_key !== idem.redrafted(pl.cardId, pl.request)) throw new FoldError(seq, 're-draft key does not name its card and request');
+      const c = cardOf(pl.cardId, pl.itemId);
+      if (c.held) throw new FoldError(seq, `card ${pl.cardId} is held: no re-draft`);
+      if (c.rulingId !== pl.rulingId) throw new FoldError(seq, `card ${pl.cardId} does not show ruling ${pl.rulingId}`);
+      if (!c.redraft || !c.redraft.pending || c.redraft.version !== pl.version || c.redraft.requests !== pl.request) {
+        throw new FoldError(seq, `no re-draft of version ${pl.version} (request ${pl.request}) was asked on card ${pl.cardId}`);
+      }
+      const drafted = pl.result === 'drafted';
+      if (drafted !== (valid.content_hash !== null)) throw new FoldError(seq, 'a re-draft carries content exactly when it was made');
+      return { ...state, cards: put(state.cards, pl.cardId, {
+        ...c, redraft: { version: drafted ? c.redraft.version + 1 : c.redraft.version, pending: false, requests: c.redraft.requests }, lastSeq: seq,
+      }) };
+    }
+    case 'draft.edited': {
+      // Vocabulary version 7 (cutover gap C7). The plane records the person's edit of the card's draft: on an open, unheld,
+      // shown card of the ruling it names, of the version the card shows now, numbered in turn, with text exactly when
+      // the class is not `as-written`.
+      const pl = valid.payload as PayloadOf<'draft.edited'>;
+      if (valid.idempotency_key !== idem.draftEdited(pl.cardId, pl.edit)) throw new FoldError(seq, 'edit key does not name its card and number');
+      const c = cardOf(pl.cardId, pl.itemId);
+      if (c.held) throw new FoldError(seq, `card ${pl.cardId} is held: no edit`);
+      if (c.ask !== undefined) throw new FoldError(seq, `card ${pl.cardId} is a one-tap card: no edit`);
+      if (c.rulingId === null || c.rulingId !== pl.rulingId) throw new FoldError(seq, `card ${pl.cardId} does not show ruling ${pl.rulingId}`);
+      if (!rulingIsShown(state, pl.rulingId)) throw new FoldError(seq, `ruling ${pl.rulingId} is not shown on its card: no edit`);
+      const shown = c.redraft?.version ?? 1;
+      if (pl.version !== shown) throw new FoldError(seq, `card ${pl.cardId} shows draft ${shown}, not ${pl.version}`);
+      const n = c.edit?.n ?? 0;
+      if (n >= EDITS_PER_CARD_MAX) throw new FoldError(seq, `card ${pl.cardId} has saved its ${EDITS_PER_CARD_MAX} edits`);
+      if (pl.edit !== n + 1) throw new FoldError(seq, `card ${pl.cardId} has saved ${n} edits: this one is ${n + 1}, not ${pl.edit}`);
+      const kept = pl.draftClass !== 'as-written';
+      if (kept !== (valid.content_hash !== null)) throw new FoldError(seq, 'an edit carries its text exactly when it is not as written');
+      return { ...state, cards: put(state.cards, pl.cardId, { ...c, edit: { version: pl.version, n: pl.edit, kept }, lastSeq: seq }) };
     }
     case 'card.deferred': {
       const pl = valid.payload as PayloadOf<'card.deferred'>;

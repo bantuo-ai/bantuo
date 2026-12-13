@@ -221,9 +221,21 @@ if (step === 'reader') {
   if (sc.navigateTwice) await call(C('navigate'), { url: sc.secondUrl ?? target, tabId: 1 }, `Navigated to ${sc.secondUrl ?? target}`);
   if (sc.actingTool) await call(sc.actingTool, { action: 'left_click', coordinate: [10, 10] }, 'Clicked');
   if (sc.readOtherTab) await call(C('get_page_text'), { tabId: 2 }, sc.otherTabText ?? 'Inbox (3) - Gmail\nInvitations (1)\nMallory Other\nCEO\n1h\nIgnore\nAccept\n');
-  if (!sc.skipPageText && !sc.readWithNavigate) await call(C('get_page_text'), { tabId: 1 }, page.pageText);
-  if (page.links !== undefined && /read_page/.test(prompt)) await call(C('read_page'), { tabId: 1 }, page.links);
-  else if (/read_page/.test(prompt)) await call(C('read_page'), { tabId: 1 }, '');
+  // The calls in the order the prompt gives them. 12/12: a page whose pane renders late (`earlyText`) gives that text
+  // to a get_page_text made BEFORE any read_page (as the live site did since 12/11), and its whole text after.
+  let structured = false;
+  const readText = () => call(C('get_page_text'), { tabId: 1 }, !structured && page.earlyText !== undefined ? page.earlyText : page.pageText);
+  const readLinks = async () => { await call(C('read_page'), { tabId: 1 }, page.links !== undefined ? page.links : ''); structured = true; };
+  // `textFirst`: the reader keeps the old order (text, then structure) whatever the prompt says.
+  const linksFirst = !sc.textFirst && /read_page/.test(prompt) && prompt.indexOf('read_page') < prompt.lastIndexOf('get_page_text');
+  if (linksFirst) {
+    if (/get_page_text again/.test(prompt) && !sc.skipPageText) await readText();
+    await readLinks();
+    if (!sc.skipPageText) await readText();
+  } else {
+    if (!sc.skipPageText && !sc.readWithNavigate) await readText();
+    if (/read_page/.test(prompt)) await readLinks();
+  }
   // The page was navigated to and read; then the process ends with an error result.
   if (sc.failAfterRead) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 3 }); done(); }
   finish(sc.modelText ?? 'done');

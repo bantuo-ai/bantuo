@@ -60,8 +60,8 @@ const rulingRow = (s: FoldState, n: number) => s.rulings[ridOf(n)]!;
 
 describe('vocabulary version 4: `receipt.issued` (and `log.restored`, below)', () => {
   it('is version 4, and the version before it was 3 (F6 took 3 for adapt.started and adapt.stopped)', () => {
-    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
-    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(VOCABULARY_VERSION).toBe(7); // 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(EVENT_TYPES_SINCE[4]).toEqual(['receipt.issued', 'log.restored']);
     expect(EVENTS['receipt.issued']).toMatchObject({ group: 'witness', actors: ['plane'], content: 'none' });
     expect(lintPayloadSchema(EVENTS['receipt.issued'].payload)).toEqual([]);

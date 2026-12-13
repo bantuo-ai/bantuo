@@ -49,7 +49,7 @@ const preP5 = (s: FoldState) => Object.fromEntries(PRE_P5_FOLD_NAMES.map((f) => 
 
 describe('GUARD: every event written before P5 validates, hashes and folds exactly as it did', () => {
   it('P5 gave payloads to four reserved names; the one name added after it (epoch.abandoned) is vocabulary version 2, and a log without it is still version 1', () => {
-    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(VOCABULARY_VERSION).toBe(7); // 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
     expect(EVENT_TYPES).toHaveLength(59);
     expect(EVENT_TYPES.filter((t) => t !== 'epoch.abandoned' && t !== 'adapt.started' && t !== 'adapt.stopped' && t !== 'receipt.issued' && t !== 'log.restored' && t !== 'skips.reported')).toHaveLength(53);
     expect(vocabularyVersionOf([...t3Story(), ...p4Story()].map((r) => r.type))).toBe(1);

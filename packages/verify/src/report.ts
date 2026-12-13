@@ -254,8 +254,26 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  * `KILL_SWITCH_SEAT_WRITES` by the write's own plan read, and `KILL_SWITCH_PLAN_CONTRADICTS_LOG` (FAIL). A verifier before
  * 0.20.0 refuses a receipts file that holds a `plan` row ("not readable", exit 2), so this verifier is published before the
  * edge that writes them.
+ *
+ * 0.21.0 (cutover gap C6, re-draft from a note; 12/12). A minor version: it reads something every earlier version refuses.
+ * It reads core's vocabulary version 7 (`draft.redraft_requested`, a person event; `draft.redrafted`, a seat event; ids, a
+ * version, a request number and a closed result word: the note and the new draft are content, which an export never
+ * carries) and a receipts file whose rows post to `/v1/redrafts` with a `redraft` entry. Check 2 folds both with core's
+ * reducer (the card row's `redraft` state: one open request at a time, on the version shown, at most three per card, an
+ * answer only to the open request, content exactly when a draft was made). Check 7 matches a re-draft like a skips report
+ * (by card, request and digest, both ways: a re-draft of the seat with no entry is `SEAT_EVENT_NOT_SENT`, an entry
+ * recorded and missing is `SENT_NOT_IN_LOG`), and one not taken changes no count. A log or file without them reads exactly
+ * as under 0.20.0, but for the version line. 0.18.0 to 0.20.0 refuse a version-7 log whole in one line ("a newer export
+ * (event vocabulary 7)", exit 1) and a receipts file with a `/v1/redrafts` row ("not readable", exit 2). Publish this
+ * verifier before any ledger turns BANTUO_REDRAFT on.
+ * STILL 0.21.0 (unpublished; cutover gap C7, edit on the card): vocabulary 7 also gives a payload to `draft.edited`, a
+ * PLANE event (the person's edit saved on the card: ids, the draft version, the edit's number, the class and the
+ * distance; the text is content). Check 2 folds it (the card row's `edit` state: of the version the card shows, numbered
+ * in turn, text exactly when not `as-written`, the class agreeing with the distance). The class itself is the ledger's
+ * word: the verifier has no text to recompute it. It is not a seat's write, so check 7 does not read it. Publish this
+ * verifier before any ledger turns BANTUO_REDRAFT or BANTUO_CARD_EDIT on.
  */
-export const VERIFIER_VERSION = '0.20.0';
+export const VERIFIER_VERSION = '0.21.0';
 
 export interface Report {
   verifier: string;

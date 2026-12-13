@@ -36,7 +36,7 @@ const rec = (i: number): EventRecord => story()[i]!;
 
 describe('the vocabulary is closed at version 3: version 1, one name (version 2) and two names (version 3)', () => {
   it('lists exactly the design\'s event types, epoch.abandoned, and adapt.started and adapt.stopped', () => {
-    expect(VOCABULARY_VERSION).toBe(6); // 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(VOCABULARY_VERSION).toBe(7); // 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
     expect([...EVENT_TYPES].sort()).toEqual([...DESIGN_EVENTS].sort());
   });
 
@@ -44,7 +44,7 @@ describe('the vocabulary is closed at version 3: version 1, one name (version 2)
     expect([...IMPLEMENTED_EVENT_TYPES].sort()).toEqual([
       'adapt.started', 'adapt.stopped',
       'card.acted', 'card.declined', 'card.deferred', 'card.expired', 'card.opened', 'card.updated',
-      'check.answered', 'check.drawn', 'check.reread', 'epoch.abandoned', 'epoch.closed', 'epoch.opened',
+      'check.answered', 'check.drawn', 'check.reread', 'draft.edited', 'draft.redraft_requested', 'draft.redrafted', 'epoch.abandoned', 'epoch.closed', 'epoch.opened',
       'hold.raised', 'hold.released', 'item.duplicate', 'item.observed', 'killswitch.off', 'killswitch.on', 'log.restored', 'miss.confirmed', 'outcome.observed', 'receipt.issued', 'replay.run', 'ruling.recorded', 'ruling.voided',
       'seat.created', 'seat.revoked', 'skips.reported', 'type.created', 'verdict.issued',
     ]);

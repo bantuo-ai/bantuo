@@ -170,6 +170,17 @@ export const EdgeConfig = z.strictObject({
      * read and has no outcome yet. Most sweeps do not load it.
      */
     connections: z.boolean().optional(),
+    /**
+     * The capture-only reads (C4-1, C5-1; founder 12/12). Off unless `true` (absent is off), and
+     * even on it does NOTHING unless the sweep runs with `--capture` (attended, by hand; never
+     * scheduled). It does not turn capture on. With both, at the end of the sweep, after
+     * everything was posted, the edge loads at most 2 inviters' profiles (from their invitation
+     * card's own profile link) and then at most 2 posts at a comment's own address (from its
+     * notification card's own link), only in the page loads left under 10 for the sweep, each
+     * at the list pace. Those pages are kept in the capture folder and nothing else: no item, no
+     * post to the plane, no model step after the reader that loaded them.
+     */
+    captureNewPages: z.boolean().optional(),
   }).default({ maxPages: 3, maxThreads: 0 }),
   /**
    * The person the edge works for, as LinkedIn names them (review of #11362, M2).
@@ -228,13 +239,24 @@ export const EdgeConfig = z.strictObject({
      *   - `bannedWords`: words and phrases a draft may never hold, sourced or not. `[]` turns
      *     this check off.
      */
+    /**
+     * Re-draft from a note (cutover gap C6). Off by default: nothing is read or posted. On, AND only when the ledger's sweep
+     * plan says `capabilities.redraft`, each sweep reads the person's open re-draft requests (`GET /v1/redrafts`: the card,
+     * the note they wrote on it, and the draft it was written on), drafts each again under every guard a first draft has
+     * (the do-not-engage list, the skip file, the drafting notes and rules, the instruction screen, the fact check, the copy
+     * check), and posts the answer (`POST /v1/redrafts`; journaled first and asked of the copy guard, like every witnessed
+     * request). The note is the person's own words: it is given to the drafter above the input fence, like the drafting
+     * notes, and never written to the settled log or the run record. Drafter runs share `maxPerSweep` with first drafts.
+     * Publish verifier 0.21.0 or later first.
+     */
+    redraft: z.strictObject({ enabled: z.boolean().default(false) }).default({ enabled: false }),
     rules: z.strictObject({
       offers: z.boolean().default(true),
       commitments: z.boolean().default(true),
       dates: z.boolean().default(true),
       bannedWords: z.array(bannedWord).max(500).default(() => [...DEFAULT_BANNED_WORDS]),
     }).default(draftRulesDefault),
-  }).default(() => ({ enabled: false, maxPerSweep: 6, recentChars: 6_000, rules: draftRulesDefault() })),
+  }).default(() => ({ enabled: false, maxPerSweep: 6, recentChars: 6_000, redraft: { enabled: false }, rules: draftRulesDefault() })),
   /**
    * Observed outcomes (T4 P5). Off by default: no outcome step, no post, no extra page read,
    * nothing written to the outcome tables. On, the sweep watches each ruling the plane

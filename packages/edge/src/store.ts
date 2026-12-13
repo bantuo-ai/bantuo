@@ -1305,6 +1305,23 @@ export class Store {
     }
   }
 
+  /**
+   * Cutover gap C6: a re-draft the ledger recorded is the draft the card shows from then on, so a reply is classed against
+   * it. Only a snapshot that already holds a draft (a bound one, made when the ruling was acknowledged) is changed: a watch
+   * with no binding never gets one this way. True when a row was changed.
+   */
+  setSnapshotDraft(rulingId: string, draft: string): boolean {
+    const r = this.db.prepare('select draft_enc from draft_snapshot where ruling_id = ?').get(rulingId) as { draft_enc: Uint8Array | null } | undefined;
+    if (!r || r.draft_enc === null) return false;
+    return Number(this.db.prepare('update draft_snapshot set draft_enc = ? where ruling_id = ?').run(this.sealCol(rulingId, 'snapshot-draft', draft), rulingId).changes) > 0;
+  }
+
+  /** Cutover gap C6: the key of the item the ledger knows by this id, or null. */
+  keyOfItemId(itemId: string): string | null {
+    const r = this.db.prepare('select key from item where item_id = ? limit 1').get(itemId) as { key: string } | undefined;
+    return r?.key ?? null;
+  }
+
   /** The snapshot of one posted ruling, its draft and profile opened; null when none is kept. */
   snapshot(rulingId: string): DraftSnapshot | null {
     const r = this.db.prepare('select * from draft_snapshot where ruling_id = ?').get(rulingId) as {
