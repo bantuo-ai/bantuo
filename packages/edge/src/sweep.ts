@@ -2,13 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ADAPT_KINDS, CAPS, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, planKillSwitch, Ruling, SKIPS_ROUTE, skipsReportOf, toWholeSecond, REDRAFTS_ROUTE, Redraft, RedraftRequests, type RedraftResult, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
-import { keyedRef, type BrowserPin, type CaptureOffer, type CaptureOnlyKind, type ChannelPack, type InvitationListRead, type LayoutDrift, type MarkedRead, type OutcomeRow, type PageRead, type PageSpec, type ParseResult, type RawItem, type ReaderToolRoles, type ThreadRefusalCode } from '@bantuo/packs';
-import { PlaneClient, planTakesKeyed, planTakesRedraft, planTakesSkipLine, replyCode, type Reply } from './api.ts';
+import { ADAPT_KINDS, CAPS, CARD_CLOSES_PER_POST, CARD_CLOSES_ROUTE, deepLinkHostsOf, DRAFT_CHECK_CODES, ItemDigest, manifestHash, planKillSwitch, Ruling, SKIPS_ROUTE, skipsReportOf, toWholeSecond, REDRAFTS_ROUTE, Redraft, RedraftRequests, type RedraftResult, type ContextNote, type DraftMark, type Hold } from '@bantuo/core';
+import { keyedRef, linkedin, x, type BrowserPin, type CaptureOffer, type CaptureOnlyKind, type ChannelPack, type InvitationListRead, type LayoutDrift, type MarkedRead, type OutcomeRow, type PageRead, type PageSpec, type ParseResult, type RawItem, type ReaderToolRoles, type ThreadRefusalCode } from '@bantuo/packs';
+import { PlaneClient, planTakesCardClose, planTakesKeyed, planTakesRedraft, planTakesSkipLine, replyCode, type Reply } from './api.ts';
 import { parseRedrafterAnswer, redrafterPrompt, redraftNoteRefused } from './redraft.ts';
 import { baselineStep, type BaselineReport } from './baseline.ts';
 import { acquireSweepLock, LOCK_LOST_MESSAGE, lockedMessage, type SweepLock } from './lock.ts';
-import { Capture, deleteExpiredCaptures, excludeFromBackups, mkdirPrivate, sweepIdTime, type BackupExcluder } from './captures.ts';
+import { Capture, deleteExpiredCaptures, deleteExpiredCorpora, excludeFromBackups, mkdirPrivate, sweepIdTime, type BackupExcluder } from './captures.ts';
 import { codeChecks, dneDeadEntries, DO_NOT_ENGAGE, onDoNotEngage, onDoNotEngageHold } from './checks.ts';
 import { pace, runCommand } from './commands.ts';
 import { configNotes, outcomeNotes, type EdgeConfig } from './config.ts';
@@ -17,8 +17,8 @@ import {
   commentDraftInput, DRAFT_KINDS, draftFromAnswer, drafterPrompt, DRAFTER_PROMPT_HASH, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, newestOf, onSkipList, parseDrafterAnswer,
   rulingWantsDraft, screenDraftInput, threadDraftInput, threadFitsWhole, type DrafterInput, type DrafterOut, type FactCorpus, type SkipList,
 } from './draft.ts';
-import { loadDraftNotes, NOTES_FIX, NOTES_REFUSAL_WORDS, RULE_KINDS, ruleKindsOf, standingBlock, unsourcedRuleHits, type NotesRefusal, type RuleKind } from './draft-rules.ts';
-import { basisSpans, checkedSpans, extractorPrompt, holdOf, parseExtract, sentSpans, type ExtractRecord } from './extract.ts';
+import { loadDraftNotes, NOTES_FIX, NOTES_REFUSAL_WORDS, offerLabelsOf, RULE_KINDS, ruleKindsOf, standingBlock, unsourcedRuleHits, withOfferMarks, type NotesRefusal, type RuleHit, type RuleKind } from './draft-rules.ts';
+import { basisSpans, checkedSpans, extractorPrompt, holdOf, jsonAnswerOf, parseExtract, sentSpans, type ExtractRecord } from './extract.ts';
 import { cutExcerpt, partyDigest } from './excerpt.ts';
 import { repairSlots } from './slots.ts';
 import { boundSelfRows, isSelfRow, selfRowOnSkipList } from './selfrows.ts';
@@ -32,6 +32,7 @@ import { drafterStep, extractorStep, readerStep, rulerStep, summarizerStep, writ
 import { DRAFT_WAIT_SWEEPS, itemKey, sameLocalDay, Store, THREAD_BACKOFF_MS, THREAD_MAX_ATTEMPTS, type RulingRecord, type StoredItem, type StoredThread, type UpsertStatus } from './store.ts';
 import { parseSummary, summarizerPrompt, summaryInput } from './thread-summary.ts';
 import { Journal } from './journal.ts';
+import { readX, X_POST_MAX, xWeightedLength, type XReadReport } from './x-read.ts';
 import { EDGE_GUARD_NO_ANSWER, newItemNonce, openWitness, retiredDataFolder, unkeyedWritesNotice, WITNESS_OFF_NOTICE, WITNESS_REQUIRED, WITNESS_REQUIRED_LINE, WITNESS_RETIRED_LINE, type WitnessBlock, type WitnessSession } from './witness.ts';
 
 /**
@@ -204,6 +205,8 @@ export interface SweepDeps {
   readonly pack: ChannelPack;
   readonly now?: () => Date;
   readonly fetch?: typeof fetch;
+  /** X (12/14): the fetch the X read uses (`api.x.com` only, through `xGet`); the plane's is `fetch`. Tests pass a fake. */
+  readonly xFetch?: typeof fetch;
   /**
    * Keep every page this sweep reads, on this machine only (`bantuo-edge sweep --capture`).
    * Per run only: never from the config, never by default. See `captures.ts`.
@@ -219,6 +222,9 @@ export interface SweepDeps {
    */
   readonly draftFromAnswer?: typeof draftFromAnswer;
 }
+
+/** X: sweeps a ruling over the drafter's cap may wait for its draft before it is posted without one. */
+export const X_DRAFT_WAIT_SWEEPS = 4;
 
 /** Where a sweep's run record is written: `runs/` in the data folder, 0700, one file a sweep, 0600 (D9f). */
 export const RUNS_DIR_MODE = 0o700;
@@ -288,6 +294,13 @@ export interface SweepReport {
    */
   readonly threadRefused: Partial<Record<ThreadRefusedCode, number>>;
   /**
+   * 12/13: why the pack refused those reads, by code and then by reason, with counts. Only a reason the pack's guard
+   * passes (`linkedin.shownThreadReason`: one of the parser's fixed sentences, or a role template with a known ARIA role)
+   * is kept as written; any other is kept as `(reason withheld)`, so no name, message text, address or headline is ever
+   * here. LOCAL ONLY: the run record and the CLI summary. Never posted to the plane (the skip line takes codes only).
+   */
+  readonly threadRefusedReasons: Partial<Record<ThreadRefusedCode, Record<string, number>>>;
+  /**
    * Threads backed off (second review of #11362, N1): their read failed twice or more, so they
    * are skipped for 24 hours from the last failure and then get one attempt per 24 hours. Only a
    * read that is stored resets the count; a row that changes does not.
@@ -349,8 +362,16 @@ export interface SweepReport {
   draftNotes?: 'loaded' | NotesRefusal;
   /** B4: drafts dropped by the rules check (`draftsSkipped.rules`), by what they held. One draft may count under several kinds. Counts, never words. */
   readonly draftRuleHits: Record<RuleKind, number>;
+  /**
+   * Founder 2026-12-13 (option a): drafts and re-drafts posted with their offer hits marked (no source) instead of
+   * dropped, and how many of them each offer pattern fired in, by its fixed label (`OfferLabel`). Absent when none was.
+   * LOCAL ONLY (the run record and the summary): labels and counts, never the words.
+   */
+  draftOfferMarks?: { drafts: number; labels: Record<string, number> };
   /** T4 P5: `outcomes.enabled` was on for this sweep. With it off `outcomes` stays all zero and no outcome step runs. */
   outcomesOn: boolean;
+  /** X (12/14): what the X read did (`sweep --channel x` only): counts, codes and dollars, never a handle, id or text. */
+  x?: XReadReport;
   /** The outcome step's counts and codes (never a name, a text or a length). */
   readonly outcomes: OutcomeReport;
   /**
@@ -413,6 +434,8 @@ export interface SweepReport {
   capture?: { dir: string; pages: number; backup?: 'excluded' | 'not-macos' | 'failed'; backupError?: string };
   /** Capture folders older than 48 hours that this sweep deleted at its start. */
   readonly capturesDeleted: string[];
+  /** 12/13: thread corpus folders (`capture-threads`) deleted at the start because their keep-until date had passed. Present only when one was. */
+  corporaDeleted?: string[];
   /** C4-1, C5-1: present only when the sweep ran with `--capture` AND `reads.captureNewPages`: the capture-only pages loaded, by kind, and why others were not. Counts only. */
   captureOnly?: CaptureOnlyReport;
   /**
@@ -421,6 +444,11 @@ export interface SweepReport {
    * it (`absent` when the reader did not return one). Codes only, never content.
    */
   threadProbes?: Array<{ readonly page: string; readonly read: string; readonly textBeforeLinks: string }>;
+  /**
+   * 12/12, fix round 2: per thread page read structure first, the `read_page` calls the reader made (the bounded wait,
+   * at most `THREAD_STRUCTURE_READS_MAX`) and whether the structure the edge used shows the open pane. Codes only.
+   */
+  threadStructureReads?: Array<{ readonly page: string; readonly reads: number; readonly pane: 'shown' | 'missing' }>;
   /** The layout each page was recognized as (`unrecognized` when none matched). */
   readonly layouts: Array<{ page: string; layout: string }>;
   /** LinkedIn's layout may have changed: run record only, never sent to the plane. */
@@ -449,6 +477,14 @@ export interface SweepReport {
   modelCalls: number;
   readonly callsByStep: Record<StepName, number>;
   budgetHit: boolean;
+  /** Ruler answers that were not one JSON object and were asked once more (12/14). Absent when none was. */
+  rulerRetries?: number;
+  /**
+   * New items left `new` because extraction was capped (12/14): the budget was kept for ruling what already waits and
+   * what this sweep extracted, and for drafting. Not a budget stop: they are extracted by a later sweep. Absent when
+   * extraction was not capped (the run record of a sweep with an ample budget is what it was).
+   */
+  extractCapped?: number;
   readonly claudeCodeVersions: string[];
   /**
    * What the startup check passed but reported (version policy, 12/2), run record and summary
@@ -568,6 +604,24 @@ export function killSwitchStopLine(scope: 'person' | 'unreadable' | string, chan
 }
 
 /** Whether a ruling as posted carries any of the drafter's parts. */
+/**
+ * The drafting rules' verdict on a cleaned draft (founder 2026-12-13, option a). Any hit but an offer: `keep` false (the
+ * draft is dropped). Only offers, or none: `keep` true, with the fact check's marks and one no-source mark per offer
+ * hit (`withOfferMarks`), and the offer patterns' labels. No draft: not kept.
+ */
+export function applyRules(draft: string | undefined, draftMarks: readonly DraftMark[] | undefined, hits: readonly RuleHit[]): { keep: boolean; marks: DraftMark[]; offers: string[] } {
+  if (draft === undefined || hits.some((h) => h.kind !== 'offer')) return { keep: false, marks: [], offers: [] };
+  const offers = offerLabelsOf(hits);
+  return { keep: true, marks: offers.length ? withOfferMarks(draft, draftMarks ?? [], hits) : [...(draftMarks ?? [])], offers };
+}
+
+/** One draft posted with its offers marked: counted, and each label once. */
+function countOfferMarks(report: SweepReport, labels: readonly string[]): void {
+  const o = (report.draftOfferMarks ??= { drafts: 0, labels: {} });
+  o.drafts++;
+  for (const l of labels) o.labels[l] = (o.labels[l] ?? 0) + 1;
+}
+
 const hasDraftParts = (r: { draft?: unknown; draftMarks?: unknown; contextNote?: unknown }) => r.draft !== undefined || r.draftMarks !== undefined || r.contextNote !== undefined;
 
 /**
@@ -597,6 +651,8 @@ export function draftRefusalOf(reply: { readonly status: number | null; readonly
 const NO_ITEM = '00000000-0000-4000-8000-000000000000';
 
 /** Why a thread read yielded nothing: the pack's codes, the store's, and (E1 of 12/4) `thread_day_changed`: the read ran across local midnight, so its day labels name no one day. */
+/** What the run record and the summary say for a thread refusal's reason the pack's guard did not pass (12/13). */
+export const THREAD_REASON_WITHHELD = '(reason withheld)';
 export type ThreadRefusedCode = ThreadRefusalCode | 'thread_other_conversation' | 'thread_day_changed';
 
 /**
@@ -678,6 +734,11 @@ function navigatedReads(r: Extract<StepResult, { ok: true }>, roles: Pick<Reader
   return { after, navigateResult: navRes.text };
 }
 
+/** How many `read_page` calls the reader made on the navigated tab after the navigate (failed ones count: each was an attempt). */
+export function structureReadsOf(r: Extract<StepResult, { ok: true }>, roles: Pick<ReaderToolRoles, 'navigate' | 'readPage'>): number {
+  return navigatedReads(r, roles)?.after.filter((x) => x.name === roles.readPage).length ?? 0;
+}
+
 /**
  * The capture probe (12/12, `readerPrompt` with `probe`): the page text read right after the
  * navigate and BEFORE the structure, as every read did before 12/12. Only for an attended
@@ -719,6 +780,9 @@ export function readerWatch(page: PageSpec, roles: ReaderToolRoles, pin?: { pin:
   const pinWatch = pin ? browserPinWatch(pin.pin, pin.deviceId) : null;
   let nav: { id: string; tabId: number } | null = null;
   let navDone = false;
+  // 12/12, fix round 2: the bounded wait's hard cap, on a page read structure first only.
+  const structureCap = structureFirst(page) ? THREAD_STRUCTURE_READS_MAX : Infinity;
+  let structureReads = 0;
   const reads = new Set([roles.getPageText, roles.readPage, ...roles.otherReads, roles.tabsClose]);
   const short = (n: string) => n.replace(/^mcp__[^_]+(?:-[^_]+)*__/, '');
   const refuse = (detail: string): WatchVerdict => ({ code: 'READER_RULE', detail });
@@ -741,6 +805,7 @@ export function readerWatch(page: PageSpec, roles: ReaderToolRoles, pin?: { pin:
       if (reads.has(u.name)) {
         if (!nav || !navDone) return refuse(`${short(u.name)} before the navigate's result arrived`);
         if (tabIdOf(u.input) !== nav.tabId) return refuse(`${short(u.name)} on a tab other than the navigated one`);
+        if (u.name === roles.readPage && ++structureReads > structureCap) return refuse(`more than ${structureCap} read_page calls on a conversation page`);
         return null;
       }
       return null;
@@ -813,6 +878,34 @@ export function structureFirst(page: PageSpec): boolean {
 }
 
 /**
+ * The most `read_page` calls a reader makes on a page read structure first (12/12, fix round 2:
+ * the bounded wait). With the structure read first, the first live read came back
+ * `thread_no_pane`: now the STRUCTURE was taken before the pane rendered. The reader has no
+ * sleep tool, so it waits the only read-only way it can: it reads the structure again while the
+ * open conversation is not in it. Each call is one model turn plus the read (several seconds), so
+ * a second read is about where the old order took its structure, which held the pane on every
+ * sweep since 12/11, and a third gives the margin of a DOM reader of this page, which waits
+ * about 4.5 seconds for the pane. The cap is hard: the edge refuses a fourth `read_page` on such
+ * a page (`readerWatch`), which ends that thread's read like any killed thread reader. A pane
+ * that never shows stays `thread_no_pane`: the parse decides, never the reader.
+ */
+export const THREAD_STRUCTURE_READS_MAX = 3;
+/**
+ * The words the reader looks for to see the open conversation: its messages' actions buttons (a
+ * DOM reader of this page finds the thread list by its "Show message actions" buttons too).
+ * Ledger L1 (review of #12411): only on a BUTTON line of the structure (`button "…message
+ * actions…" [ref_N]`), never on any line. The narrowed list's row for the same name shows the
+ * newest message as its preview, a text node; with the cue on any line, a preview holding these
+ * words ended the wait at once on every sweep, and that conversation was never read. A
+ * stranger's words can still sit in a button's name only inside the pane (an actions button
+ * named for its message), which is the pane showing. Either way the edge's title check and the
+ * parse decide, never the cue.
+ */
+export const PANE_MARKER = 'message actions';
+/** The cue as the reader is told it, and as the fake reader in the tests applies it: a button line whose quoted name holds `PANE_MARKER`. */
+export const PANE_CUE = /^\s*button "(?:[^"\\]|\\.)*message actions(?:[^"\\]|\\.)*"/im;
+
+/**
  * The reader's steps for one page. `probe` (only under `sweep --capture`, only on a page read
  * structure first): also read the page text once right after the navigate, as every read did
  * before 12/12, so one attended capture shows both texts (`probeFromStream`). That early text
@@ -833,6 +926,7 @@ export function readerPrompt(page: PageSpec, deviceId?: string, opts?: { readonl
     } else {
       steps.push('Wait for its result. Then call read_page with the same tabId.');
     }
+    steps.push(`If that read_page result has no button line whose name contains the words "${PANE_MARKER}" (a line starting with: button "), the conversation has not appeared yet: call read_page again with the same tabId. Words in any other line (a text, a link, a list row's preview) do not count. Call read_page at most ${THREAD_STRUCTURE_READS_MAX} times in all; after that, go on whatever it shows.`);
     steps.push(`Then call get_page_text${opts?.probe === true ? ' again' : ''} with the same tabId.`);
   } else {
     steps.push('Wait for its result. Then call get_page_text with the same tabId.');
@@ -865,11 +959,11 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
   const sweepId = newSweepId(t0);
   const report: SweepReport = {
     sweepId, startedAt: t0.toISOString(), finishedAt: '', status: 'ok', mode: 'online', stops: [], refusals: [],
-    pagesRead: [], pagesLoadedThenDropped: [], threadsOpened: [], threadsWaiting: 0, threadsRead: 0, threadMessagesAdded: 0, threadRefused: {}, threadsBackedOff: 0, threadPageFailures: 0, threadPossibleWall: 0, threadScreened: 0, threadSummaries: 0, threadSummariesSkipped: 0, threadSummaryInvalid: 0,
+    pagesRead: [], pagesLoadedThenDropped: [], threadsOpened: [], threadsWaiting: 0, threadsRead: 0, threadMessagesAdded: 0, threadRefused: {}, threadRefusedReasons: {}, threadsBackedOff: 0, threadPageFailures: 0, threadPossibleWall: 0, threadScreened: 0, threadSummaries: 0, threadSummariesSkipped: 0, threadSummaryInvalid: 0,
     draftsOn: cfg.draft.enabled, drafts: 0, draftsPosted: 0, contextNotes: 0, contextNotesCut: 0, contextNotesCopied: 0, draftMarks: 0, draftUnsourcedMarks: 0, draftsHeldBack: 0,
     draftsSkipped: { held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0, copied: 0 },
     draftMarksOverBudget: 0, draftMarksMerged: 0, draftsStale: 0, draftsRefusedByPlane: {}, settledPurged: 0, runsPurged: 0, draftSkipListUnreadable: false,
-    draftRuleHits: Object.fromEntries(RULE_KINDS.map((k) => [k, 0])) as Record<RuleKind, number>, outcomesOn: cfg.outcomes.enabled, outcomes: emptyOutcomeReport(), patternFacts: { invitesWithoutMutuals: 0, withoutSender: 0 }, notices: [],
+    draftRuleHits: Object.fromEntries(RULE_KINDS.map((k) => [k, 0])) as Record<RuleKind, number>, outcomesOn: cfg.outcomes.enabled && pack.manifest.channel !== 'x', outcomes: emptyOutcomeReport(), patternFacts: { invitesWithoutMutuals: 0, withoutSender: 0 }, notices: [],
     items: { new: 0, changed: 0, unchanged: 0, dropped: 0 }, parseAmbiguous: [], parseSkipped: [], undetermined: [], itemSkipped: [], duplicateRef: [], selfRows: { carded: 0, known: 0, baseline: 0, overCap: 0 }, capturesDeleted: [], layouts: [], layoutDrift: [], screened: 0, extracted: 0, holds: 0, holdsLocal: 0, holdsRequeued: 0,
     rulings: 0, rulerInvalid: {}, rulerNormalized: {}, modelCalls: 0, callsByStep: { reader: 0, extractor: 0, ruler: 0, summarizer: 0, drafter: 0 }, budgetHit: false, claudeCodeVersions: [], newBuiltins: [], unknownVersions: [], allowedPlugins: [],
     purged: 0, rejections: [], holdSummary: '', mayMarkRead: [],
@@ -913,6 +1007,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
   if (runsBackup.status === 'failed') report.notices.push(`the runs folder could not be excluded from Time Machine (${runsBackup.detail}); a backup may keep run records past the retention`);
   // Diagnostic captures older than 48 hours go first, whatever happens next in this sweep.
   report.capturesDeleted.push(...deleteExpiredCaptures(cfg.dataDir, t0));
+  // 12/13: thread corpora (`capture-threads`) past their keep-until date go with them.
+  const corporaGone = deleteExpiredCorpora(cfg.dataDir, t0);
+  if (corporaGone.length) report.corporaDeleted = corporaGone;
   // M5: the settled logs hold what was posted in the clear (with drafting on: drafts, notes, quoted thread text). Before
   // anything else: the folder is 0700 and its files 0600, logs older than the retention are deleted, and the folder is
   // excluded from backups. A failed exclusion is a warning.
@@ -943,6 +1040,11 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     report.stops.push('checkpoint stop file present: the sweep reads nothing until the person removes it');
     return finish('refused');
   }
+  // X (12/14): the X read needs the account in the config and the token in the keychain; without either it reads nothing.
+  if (pack.manifest.channel === 'x' && !cfg.x) {
+    report.stops.push('no `x` account in the config (userId, handle): the X sweep reads nothing');
+    return finish('refused');
+  }
   if (pack.readerBrowser && !cfg.chromeDeviceId) {
     report.stops.push(`no chromeDeviceId in the config: the ${pack.manifest.channel} reader may use only the pinned browser, so the sweep reads nothing`);
     return finish('refused');
@@ -950,6 +1052,12 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
   const auth = await runCommand(cfg.authStatusCommand, 60_000);
   if (auth.code !== 0) {
     report.stops.push(`not signed in to Claude Code (auth status exit ${auth.code})`);
+    return finish('refused');
+  }
+
+  const xToken = pack.manifest.channel === 'x' ? await deps.secrets.get(SECRET.xToken) : null;
+  if (pack.manifest.channel === 'x' && !xToken) {
+    report.stops.push('no X API token in the keychain (`bantuo-edge x-key set`): the X sweep reads nothing');
     return finish('refused');
   }
 
@@ -1051,9 +1159,13 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
 
     // ── Agent steps, under the budget ─────────────────────────────────────────────────
     let agentsStopped = false;
+    /** This sweep's model budget: on an X sweep `x.maxModelCalls` when it is set (12/14), else `budget.maxModelCalls`. */
+    const maxCalls = pack.manifest.channel === 'x' && cfg.x?.maxModelCalls !== undefined ? cfg.x.maxModelCalls : cfg.budget.maxModelCalls;
+    /** This sweep's drafter runs at most: on an X sweep `x.maxDraftsPerSweep` when it is set (12/14), else `draft.maxPerSweep`. */
+    const maxDrafts = pack.manifest.channel === 'x' && cfg.x?.maxDraftsPerSweep !== undefined ? cfg.x.maxDraftsPerSweep : cfg.draft.maxPerSweep;
     const budgetLeft = () => {
-      if (report.modelCalls < cfg.budget.maxModelCalls) return true;
-      if (!report.budgetHit) { report.budgetHit = true; report.stops.push(`budget: ${cfg.budget.maxModelCalls} model calls reached; the rest waits for the next sweep`); }
+      if (report.modelCalls < maxCalls) return true;
+      if (!report.budgetHit) { report.budgetHit = true; report.stops.push(`budget: ${maxCalls} model calls reached; the rest waits for the next sweep`); }
       return false;
     };
     const step = async (
@@ -1211,13 +1323,18 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       report.pagesRead.push(page.id);
       const probed = probe ? probeFromStream(r, pack.readerRoles) : {};
       if (capture) {
-        capture.write(page.id, read, page.captureOnly, probe ? { textBeforeLinks: probed.textBeforeLinks ?? null } : undefined);
+        capture.write(page.id, read, page.captureOnly, probe ? { textBeforeLinks: probed.textBeforeLinks ?? null, structureReads: structureReadsOf(r, pack.readerRoles) } : undefined);
         const b = capture.backup;
         report.capture = { dir: capture.dir, pages: capture.pages, ...(b ? { backup: b.status } : {}), ...(b?.status === 'failed' ? { backupError: b.detail } : {}) };
       }
       if (isThread) {
         report.threadsOpened.push(page.id);
         settled.local('thread-opened', { page: page.id });
+      }
+      // 12/12, fix round 2: how many structure reads the bounded wait took, and whether the structure used shows the
+      // pane (the pack's own title check). A count and a word, never content. The parse below still decides.
+      if (structureFirst(page) && pack.threadPaneShown) {
+        (report.threadStructureReads ??= []).push({ page: page.id, reads: structureReadsOf(r, pack.readerRoles), pane: pack.threadPaneShown(read.links) ? 'shown' : 'missing' });
       }
       // M3, N6: on a thread-search page the pack reads a wall from the address, and from the frame title only when it IS a known wall title.
       const wall = pack.detectWall(read, page);
@@ -1253,7 +1370,8 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     };
     const keyOf = (it: RawItem) => itemKey(pack.manifest.channel, it.externalRef);
     // T4 P5: what the list pages show for the outcome step. Collected only with `outcomes.enabled`; all local.
-    const outcomesOn = cfg.outcomes.enabled;
+    // X (12/14): no outcome reads for X yet (its reconcile is planned, not built); the LinkedIn outcome pages are never read under it.
+    const outcomesOn = cfg.outcomes.enabled && pack.manifest.channel !== 'x';
     const listOutcomeRows: OutcomeRow[] = [];
     const confirmPages: Record<string, PageSpec> = {};
     let invitationList: InvitationListRead | undefined;
@@ -1334,6 +1452,70 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // one on, a "You:" row of a conversation never seen may be carded.
     if (!selfBaselineDone && report.selfRows.baseline > 0) store.setSelfBaselineDone(now());
 
+    // ── 2c. Read X (12/14, D1): plain code, no model process. The X pack has no pages, so the loop above read nothing. ──
+    /** The post each X item answers, as this sweep read it: drafting context, local only, never stored or posted. */
+    const xContext = new Map<string, NonNullable<RawItem['inReplyTo']>>();
+    /** A parent by someone on the hold list. Fails closed: with any hold entry, a parent by someone else whose handle the answer did not give is held too. */
+    const xHolds = cfg.doNotEngage.some((e) => /^hold:/i.test(e));
+    const xParentHeld = (p: NonNullable<RawItem['inReplyTo']>) => !p.self && (p.handle === undefined ? xHolds : onDoNotEngageHold({ party: { handle: p.handle } }, cfg.doNotEngage));
+    /** The X-only checks (280, the parent post) are keyed on the channel, never on a kind name another pack could share. */
+    const isX = pack.manifest.channel === 'x';
+    let xCommit: (() => void) | null = null;
+    /** Read 5: the external refs of X posts he has already answered on X by hand (local only), and their counts. */
+    let xAnswered: ReadonlyMap<string, { readonly told?: true; readonly closedFor?: string }> = new Map();
+    let xMarkTold: ((refs: Iterable<string>) => void) | null = null;
+    let xMarkClosed: ((closes: Iterable<readonly [string, string]>) => void) | null = null;
+    const xAnsweredCount: { notPosted: number; noDraft: number; inQueue: number; closed?: number; kept?: Record<string, number>; closeFailed?: number } = { notPosted: 0, noDraft: 0, inQueue: 0 };
+    const answeredOnX = (it: StoredItem) => isX && xAnswered.has(it.externalRef);
+    /** The counts go into the X report as they change (a sweep that ends early still reports what was done). */
+    const syncXAnswered = () => { if (report.x?.answered) report.x = { ...report.x, answered: { ...report.x.answered, ...xAnsweredCount } }; };
+    if (pack.manifest.channel === 'x' && cfg.x && xToken) {
+      if (!mayRead()) readingStopped = true;
+      else {
+        // Read 4 (12/14, after the first live sweep): the stored X items still to be ruled or drafted, newest first. Their
+        // parent posts were in memory only in the sweep that read them; a lookup by id gives them back for this one.
+        // Oldest first, the order every later stage works in (review of #12669).
+        const waiting = (['ruled', 'posted', 'extracted', 'new'] as const).flatMap((st) => store.keysInState(st, 'x')).map((k) => store.get(k)!)
+          .filter((it) => it.state !== 'ruled' || it.ruling?.drafted === undefined); // once the draft step has decided, never again (cost)
+        const idOfKey = new Map<string, string>();
+        for (const it of waiting) { const id = /\/status\/(\d+)$/.exec(it.deepLink)?.[1]; if (id) idOfKey.set(id, it.key); }
+        const xr = await readX({
+          settings: cfg.x, token: xToken, dataDir: cfg.dataDir, now: now(), ref, fetch: deps.xFetch ?? fetch,
+          mayGo: () => { assertLock(); return mayRead(); }, lookupIds: [...idOfKey.keys()],
+          // About what one sweep can draft and rule: the drafter's cap, and room for the rulings still to come.
+          lookupMax: Math.max(maxDrafts * 2, 10),
+        });
+        report.x = xr.report;
+        if (xr.report.stop === 'cap') report.stops.push(`X reads stopped: this month's X spend would pass the cap ($${xr.report.spentThisMonthUsd.toFixed(2)} of $${xr.report.capUsd})`);
+        else if (xr.report.stop === 'rate_limited') report.stops.push('X answered 429 (rate limit): X reading stopped for this sweep');
+        else if (xr.report.stop === 'sweep_cap') report.stops.push(`X reads stopped: this sweep's X spend reached its limit ($${xr.report.costUsd.toFixed(2)}): an unusual burst of posts; the next sweep goes on`);
+        else if (xr.report.stop === 'credits') report.stops.push('X answered 402: the X app is out of credits (it is shared with the console, which stops too). Top up on console.x.com');
+        else if (xr.report.stop === 'auth') report.stops.push(`X refused the request (${xr.report.status}: the token, or the app's access): X reading stopped; check the app on console.x.com and the token (\`bantuo-edge x-key set\`)`);
+        else if (xr.report.stop === 'spend_unreadable') report.stops.push('the X spend ledger cannot be read: X reads stopped (it never runs without one)');
+        else if (xr.report.stop !== undefined && xr.report.stop !== 'stopped') report.stops.push(`X reading stopped (${xr.report.stop}${xr.report.status !== undefined ? ` ${xr.report.status}` : ''})`);
+        if (xr.report.lookup?.failed) report.notices.push(`the X lookup of waiting items did not run whole (${xr.report.lookup.failed}): some drafts this sweep go without the post they answer`);
+        if (xr.report.truncated > 0) report.stops.push(`${xr.report.truncated} X read(s) had more than ${x.X_MAX_PAGES} pages since the last sweep: the older posts were NOT read (look at X's notifications by hand)`);
+        if (xr.report.stop !== undefined) readingStopped = true;
+        const refCount = new Map<string, number>();
+        for (const it of xr.items) refCount.set(keyOf(it), (refCount.get(keyOf(it)) ?? 0) + 1);
+        for (const it of xr.items) {
+          if (refCount.get(keyOf(it)) !== 1) continue;
+          raws.push(it);
+          // A parent written by someone on the do-not-engage HOLD list never reaches a model (adversarial review, F7).
+          if (it.inReplyTo && !xParentHeld(it.inReplyTo)) xContext.set(keyOf(it), it.inReplyTo);
+        }
+        xCommit = xr.commitCursors;
+        xAnswered = xr.answered;
+        xMarkTold = xr.markTold;
+        xMarkClosed = xr.markClosed;
+        for (const [id, parent] of xr.parents) {
+          const key = idOfKey.get(id);
+          if (key === undefined || xContext.has(key) || xParentHeld(parent)) continue;
+          xContext.set(key, parent);
+        }
+      }
+    }
+
     // ── 3, 4. Normalize and code checks ───────────────────────────────────────────────
     assertLock(); // C: before the store is written with what was read
     const byKey = new Map<string, RawItem>();
@@ -1350,6 +1532,19 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       // F7 piece 3: changed content is a new observation, sent after a receipt of its own. The item's nonce stays.
       // Whether or not THIS sweep witnesses (a store that never did has nothing to reset, and nothing is added to it).
       if (st === 'changed') store.witnessNewObservation(itemKey(pack.manifest.channel, raw.externalRef));
+    }
+    // X: the cursors move only now that what was read is stored.
+    xCommit?.();
+    // X, read 5 (12/14): a new item he has already answered on X by hand is done here, on this machine: no screen, no
+    // extraction, no ruling, no draft, and never posted to the plane. `done` stays done when the same post is read again
+    // (an unchanged read keeps the state). Nothing about it leaves the machine.
+    if (isX && xAnswered.size > 0) {
+      for (const key of store.keysInState('new', pack.manifest.channel)) {
+        if (!answeredOnX(store.get(key)!)) continue;
+        store.setState(key, 'done');
+        xAnsweredCount.notPosted++;
+      }
+      syncXAnswered();
     }
 
 
@@ -1382,7 +1577,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       dneHeld++;
       return true;
     };
-    for (const key of store.keysInState('new')) {
+    for (const key of store.keysInState('new', pack.manifest.channel)) {
       if (holdIfDneHold(key)) continue;
       const it = store.get(key)!;
       // D5f: as written and as it reads (zero-width characters out, full-width letters made plain).
@@ -1447,7 +1642,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (!mayRead()) { threadReading = false; break; }
         threads++;
         // M2: the person's own profile goes to the pack with the page. N4: and whether a conversation is already bound to the row.
-        const page: PageSpec = { ...offered, thread: { ...offered.thread!, selfProfile: self, bound: store.hasThread(key) } };
+        const page: PageSpec = { ...offered, thread: { ...offered.thread!, selfProfile: self, ...(cfg.self.memberIds ? { selfAliases: cfg.self.memberIds } : {}), bound: store.hasThread(key) } };
         const res = await readOne(page);
         if ('stop' in res) {
           // The page was not read: the thread stays due. A failed or killed reader counts against it (twice, and it is
@@ -1477,6 +1672,12 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (!th || th.itemRef !== page.thread!.itemRef || th.participant !== page.thread!.sender) {
           const code: ThreadRefusalCode = th ? 'thread_mismatch' : parsed.threadRefused?.code ?? 'thread_unreadable';
           report.threadRefused[code] = (report.threadRefused[code] ?? 0) + 1;
+          if (!th && parsed.threadRefused) {
+            // 12/13: the pack's reason, for the local summary and run record only, through the pack's allowlist.
+            const why = linkedin.shownThreadReason(parsed.threadRefused.reason) ?? THREAD_REASON_WITHHELD;
+            const byReason = (report.threadRefusedReasons[code] ??= {});
+            byReason[why] = (byReason[why] ?? 0) + 1;
+          }
           if (!th && code === 'thread_unreadable' && parsed.threadRefused?.notMessaging === true) {
             // N6: not the messaging page at all. It may be a wall whose address and title are not known here. No stop
             // file is written on this evidence; no further thread is opened; the next list page's wall check decides.
@@ -1550,11 +1751,11 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // by its participant's name and profile link: a `hold:` entry holds the item; any other entry adds the trigger hit,
     // exactly as a match on the row's name does at step 4 (a settle turns null, the card names the hit). Code only.
     // An item the screen held (row or thread) whose hold is still to be posted: the list's hold, with its name-only quote, wins.
-    for (const key of [...store.keysInState('extracted'), ...store.keysInState('posted')]) {
+    for (const key of [...store.keysInState('extracted', pack.manifest.channel), ...store.keysInState('posted', pack.manifest.channel)]) {
       const it = store.get(key)!;
       if (holdOf(it.body, it.extract) !== null) holdIfDneHold(key);
     }
-    for (const key of store.keysInState('new')) {
+    for (const key of store.keysInState('new', pack.manifest.channel)) {
       if (holdIfDneHold(key)) continue;
       const it = store.get(key)!;
       const th = store.getThread(key);
@@ -1565,12 +1766,30 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // 12/11 fix round: "You:" rows' items (last-speaker self) after every other, here and in the ruling order below: a budget
     // that runs out takes them first, and they stay new for the next sweep.
     const selfAfter = (keys: string[]) => { const mine = (k: string) => store.get(k)?.flags.pageFields?.['last-speaker'] === 'self' && store.get(k)?.flags.pageFields?.['unread'] === 'no'; return [...keys.filter((k) => !mine(k)), ...keys.filter(mine)]; };
-    for (const key of selfAfter(store.keysInState('new'))) {
-      if (agentsStopped || !budgetLeft()) break;
+    // Budget ordering (12/14, the second live X sweep: 130 new items spent the whole budget on extraction, so nothing was
+    // ruled or drafted and the items extracted the sweep before starved). What already waits is finished first: an item is
+    // extracted only while the calls left cover its extraction, its ruling, the ruling of every item already extracted and
+    // not yet ruled (this sweep's and earlier sweeps'; the ruling step takes them oldest first), and a drafter run for
+    // each of those rulings and of the rulings still waiting for their draft decision, up to `draft.maxPerSweep` (shared
+    // with re-drafts, whose count is not known here). The rest stays `new` for the next sweep. With an ample budget
+    // (every LinkedIn sweep so far) this never binds and the sweep is what it was.
+    const owesRuling = (k: string) => { const it = store.get(k)!; return it.extract?.ok === true && it.ruling === null && holdOf(it.body, it.extract) === null; };
+    let rulingsOwed = [...store.keysInState('extracted', pack.manifest.channel), ...store.keysInState('posted', pack.manifest.channel)].filter(owesRuling).length;
+    const rulingsWaiting = rulingsOwed;
+    const draftsWaiting = cfg.draft.enabled ? store.keysInState('ruled', pack.manifest.channel).filter((k) => store.get(k)!.ruling?.drafted === undefined).length : 0;
+    const draftReserve = (rulings: number) => (cfg.draft.enabled ? Math.min(maxDrafts, rulings + draftsWaiting) : 0);
+    let capped = false;
+    const roomToExtract = () => {
+      if (maxCalls - report.modelCalls >= 1 + (rulingsOwed + 1) + draftReserve(rulingsOwed + 1)) return true;
+      capped = true;
+      return false;
+    };
+    for (const key of selfAfter(store.keysInState('new', pack.manifest.channel))) {
+      if (agentsStopped || !budgetLeft() || !roomToExtract()) break;
       const it = store.get(key)!;
       let rec: ExtractRecord | null = null;
       for (let attempt = 1; attempt <= 2 && !rec; attempt++) {
-        if (agentsStopped || !budgetLeft()) break;
+        if (agentsStopped || !budgetLeft() || !roomToExtract()) break;
         const r = await step('extractor', extractorStep(cfg.models.extractor), extractorPrompt(it.kind, it.body));
         if (!r.ok) { if (agentsStopped) break; continue; }
         const out = parseExtract(r.resultText);
@@ -1578,11 +1797,20 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       }
       if (agentsStopped) break;
       if (!rec) {
-        if (report.budgetHit) break;
+        if (report.budgetHit || capped) break;
         rec = { ok: false, reason: 'extractor output invalid twice' };
       }
       store.setExtract(key, rec);
       report.extracted++;
+      if (owesRuling(key)) rulingsOwed++;
+    }
+    if (capped && !agentsStopped) {
+      const left = store.keysInState('new', pack.manifest.channel).length;
+      if (left > 0) {
+        report.extractCapped = left;
+        report.notices.push(`extraction capped: ${left} new item(s) wait for the next sweep, so the budget (${maxCalls} model calls) covers ruling ${rulingsOwed} extracted item(s)`
+          + `${rulingsWaiting > 0 ? ` (${rulingsWaiting} from earlier sweeps)` : ''}${draftReserve(rulingsOwed) > 0 ? ` and up to ${draftReserve(rulingsOwed)} drafter run(s)` : ''}`);
+      }
     }
 
     // ── 9a. Post items ────────────────────────────────────────────────────────────────
@@ -1658,7 +1886,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       });
     };
     let posting = true;
-    const toPost = selfAfter(store.keysInState('extracted'));
+    const toPost = selfAfter(store.keysInState('extracted', pack.manifest.channel));
     // The keyed content hash (12/7): NO ROW FIRST READ BEFORE THE KEYED BUILD IS SENT AS AN OBSERVATION UNDER WITNESSING.
     // A witnessing ledger that takes the word refuses, whole, a request with an observation that does not carry it, on
     // every sweep. This is the one place an item is sent from, whatever put it in line (a first post, a ledger that
@@ -1701,7 +1929,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     // ── 5b, 9b. Holds: a screened or instruction-flagged item stops here ──────────────
     // P3b: every hold of this sweep is posted here, BEFORE any ruling is made or posted. The plane hides a draft only
     // for an item whose hold it already has: a ruling with a draft that arrived before its item's hold would be shown.
-    const posted = store.keysInState('posted').map((k) => store.get(k)!);
+    const posted = store.keysInState('posted', pack.manifest.channel).map((k) => store.get(k)!);
     const flagged: StoredItem[] = [];
     const postHolds = async (items: StoredItem[]) => {
       flagged.push(...items);
@@ -1758,10 +1986,20 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         // inside the excerpt (already sent). A span `sentSpans` withheld never reaches the plane as a basis.
         const sent = digestText(it);
         const spans = basisSpans(checkedSpans(it.body, ex), sent.spans, sent.excerpt?.length ?? 0);
-        const r = await step('ruler', rulerStep(cfg.models.ruler, mcp.rules), rulerPrompt({
+        const prompt = rulerPrompt({
           kind: it.kind, decisionTypes: kindDecisionTypes(pack.manifest, it.kind), fields, spans,
           triggerHits: it.flags.triggerHits, firstOfKind: it.flags.firstOfKind, personWritten: it.flags.personWritten,
-        }));
+        });
+        let r = await step('ruler', rulerStep(cfg.models.ruler, mcp.rules), prompt);
+        // 12/14 (live X sweeps: 4-5 BAD_JSON a sweep, ~5-7%): an answer that is not one JSON object is asked once more, as
+        // the extractor's is, while the budget lasts. Only the second answer counts (and is counted if it fails too).
+        if (r.ok && !agentsStopped) {
+          const first = jsonAnswerOf(r.resultText);
+          if (!first.ok && budgetLeft()) {
+            report.rulerRetries = (report.rulerRetries ?? 0) + 1;
+            r = await step('ruler', rulerStep(cfg.models.ruler, mcp.rules), prompt);
+          }
+        }
         if (!r.ok) { if (agentsStopped) break; ruling = nullRuling(ctx, 'the ruler step failed'); }
         else {
           const p = parseRulingResult(r.resultText, ctx, spans);
@@ -1845,7 +2083,15 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       }
       const standing = standingBlock(notes, cfg.draft.rules);
       let runs = 0;
-      for (const key of store.keysInState('ruled')) {
+      // X (12/14, the fourth live X sweep: 39 drafts went to that sweep's new rulings while 73 rulings held back the sweep
+      // before were held back again): the longest-waiting first, then the oldest, so a held-back ruling gets its draft
+      // before X_DRAFT_WAIT_SWEEPS runs out. LinkedIn keeps the store's order.
+      const ruledKeys = store.keysInState('ruled', pack.manifest.channel);
+      const draftOrder = isX
+        ? ruledKeys.map((k) => ({ k, w: store.draftWaitSweeps(k), at: store.get(k)!.receivedAt }))
+          .sort((a, b) => b.w - a.w || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map((x) => x.k)
+        : ruledKeys;
+      for (const key of draftOrder) {
         const it = store.get(key)!;
         const rec = it.ruling;
         if (!rec || rec.drafted) continue;
@@ -1857,6 +2103,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         const skipFor = (why: DraftSkip) => { report.draftsSkipped[why]++; decide({}); };
         // Not a reply to a message or a comment (or no ruling at all): no draft, and nothing to count.
         if (!rulingWantsDraft(it.kind, rec.ruling)) { decide({}); continue; }
+        // X, read 5: he has already answered this post on X himself. A draft would be waste: the ruling goes without one
+        // (the card is not left broken), and it is never held back waiting for a drafter run.
+        if (answeredOnX(it)) { decide({}); xAnsweredCount.noDraft++; syncXAnswered(); continue; }
         // P3.4: never for an item this machine holds. (A held item is not `ruled`; this is the second check.)
         if (it.state !== 'ruled' || holdOf(it.body, it.extract) !== null) { skipFor('held'); continue; }
         // B5: never for a party on the do-not-engage list, and never held back waiting for one.
@@ -1888,7 +2137,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
             report.draftsHeldBack++;
             continue;
           }
-          if (runs >= cfg.draft.maxPerSweep) { skipFor('budget'); continue; }
+          if (runs >= maxDrafts) { skipFor('budget'); continue; }
           // Summarize first when messages were added (the step this used to run after the post).
           if (th.summaryStale) {
             await summarizeThread(key);
@@ -1904,8 +2153,13 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
           // L1: the draft answers this thread as it ends now. Kept with the ruling, never sent.
           draftFor = newestOf(th);
         } else {
-          if (runs >= cfg.draft.maxPerSweep) { skipFor('budget'); continue; }
-          prep = commentDraftInput(it, extract, cfg.draft.recentChars);
+          if (runs >= maxDrafts) {
+            // X (review of #12669): a ruling over the drafter's cap is held back, not posted without its draft (a draft rides
+            // only in a ruling's first post), at most X_DRAFT_WAIT_SWEEPS sweeps; read 4 gives it its parent post then.
+            if (isX && store.draftWaitSweeps(key) < X_DRAFT_WAIT_SWEEPS) { store.noteDraftWait(key); heldBack.add(key); report.draftsHeldBack++; continue; }
+            skipFor('budget'); continue;
+          }
+          prep = commentDraftInput(it, extract, cfg.draft.recentChars, isX ? { maxChars: X_POST_MAX, ...(xContext.has(key) ? { inReplyTo: xContext.get(key)! } : {}) } : undefined);
         }
         // A floor under the screens that already ran on the row, the messages and the summary.
         // A hit holds nothing (L4): the ruling is posted, without a draft.
@@ -1932,17 +2186,23 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         if (res.dropped === 'screened') { skipFor('screened'); continue; }
         if (res.noteSentencesRemoved) report.contextNotesCut++;
         if (res.noteCopied) report.contextNotesCopied++;
-        // B4: the drafting rules, in code, on the draft as it will be posted. A hit its sentence does not take from the
-        // person's own messages drops the draft (never the ruling, never the note). Counted by kind; the words stay here.
+        // B4: the drafting rules, in code, on the draft as it will be posted. A commitment, a date or a banned word its
+        // sentence does not take from the person's own messages drops the draft (never the ruling, never the note).
+        // An offer (founder 2026-12-13, option a) does not: it is marked, with no source, and the draft goes. Counted by
+        // kind and by the offer pattern's label; the words stay here.
         const ruleHits = res.draft !== undefined ? unsourcedRuleHits(res.draft, prep.corpus, cfg.draft.rules) : [];
-        const keepDraft = res.draft !== undefined && ruleHits.length === 0;
+        const { keep: keptByRules, marks, offers } = applyRules(res.draft, res.draftMarks, ruleHits);
+        // X (12/14): a reply over X's 280 (weighted: a link counts 23, most non-Latin characters 2) cannot be posted as it
+        // is: dropped like a draft over the cap, never cut. The ruling and the note go.
+        const xTooLong = keptByRules && res.draft !== undefined && isX && xWeightedLength(res.draft) > X_POST_MAX;
+        const keepDraft = keptByRules && !xTooLong;
         const parts: DraftParts = {
-          ...(keepDraft ? { draft: res.draft!, draftMarks: res.draftMarks ?? [] } : {}),
+          ...(keepDraft ? { draft: res.draft!, draftMarks: marks } : {}),
           ...(res.contextNote ? { contextNote: res.contextNote } : {}),
         };
         // The wire's own schema is the last word: one ruling the plane refuses would refuse its whole post.
         if (!Ruling.safeParse({ itemId: NO_ITEM, ...rec.ruling, ...parts }).success) { skipFor('failed'); continue; }
-        if (res.dropped === 'overCap') report.draftsSkipped.overCap++;
+        if (res.dropped === 'overCap' || xTooLong) report.draftsSkipped.overCap++;
         else if (res.dropped === 'overMarks') report.draftsSkipped.overMarks++;
         else if (res.dropped === 'empty') report.draftsSkipped.failed++;
         // GAP-201: the draft handed back a run of the other person's words; the ruling goes without it.
@@ -1953,8 +2213,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
           for (const k of RULE_KINDS) report.draftRuleHits[k] += kinds[k];
         } else {
           report.drafts++;
-          report.draftMarks += res.check?.marks.length ?? 0;
-          report.draftUnsourcedMarks += res.check?.unsourced ?? 0;
+          if (offers.length) countOfferMarks(report, offers);
+          report.draftMarks += marks.length;
+          report.draftUnsourcedMarks += marks.filter((m) => m.source.kind === 'none').length;
           report.draftMarksOverBudget += res.check?.overBudget ?? 0;
           report.draftMarksMerged += res.check?.merged ?? 0;
           store.noteMarkSourceChars(key, res.check?.sourceChars ?? 0, now(), since);
@@ -1986,7 +2247,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
             const answer = (result: Exclude<RedraftResult, 'drafted'>) => { answers.push({ cardId: req.cardId, itemId: req.itemId, rulingId: req.rulingId, version: req.version, request: req.request, result }); rd.notMade[result] = (rd.notMade[result] ?? 0) + 1; };
             const key = store.keyOfItemId(req.itemId);
             const it = key === null ? null : store.get(key);
-            if (!it || !DRAFT_KINDS.includes(it.kind)) { answer('unknownItem'); continue; }
+            if (!it || !DRAFT_KINDS.includes(it.kind) || it.channel !== pack.manifest.channel) { answer('unknownItem'); continue; }
             if (it.state === 'held' || holdOf(it.body, it.extract) !== null) { answer('held'); continue; }
             const th = it.kind === 'dm' ? store.getThread(it.key) : null;
             if (doNotEngage(it, th)) { answer('doNotEngage'); continue; }
@@ -2008,11 +2269,11 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
               if (!threadFitsWhole(th, cfg.draft.recentChars) && (th.summary === null || th.summaryStale)) { answer('noThread'); continue; }
               prep = threadDraftInput(it, extract, th, cfg.draft.recentChars);
             } else {
-              prep = commentDraftInput(it, extract, cfg.draft.recentChars);
+              prep = commentDraftInput(it, extract, cfg.draft.recentChars, isX ? { maxChars: X_POST_MAX, ...(xContext.has(it.key) ? { inReplyTo: xContext.get(it.key)! } : {}) } : undefined);
             }
             // The screen on what the drafter would be given, and on the previous draft (model-written: it goes below the fence).
             if (screenDraftInput(prep.input) !== null || screenPlain(req.draft) !== null) { answer('inputScreened'); continue; }
-            if (runs >= cfg.draft.maxPerSweep || agentsStopped || !budgetLeft()) { rd.waiting++; continue; }
+            if (runs >= maxDrafts || agentsStopped || !budgetLeft()) { rd.waiting++; continue; }
             runs++;
             let got2: ReturnType<typeof parseRedrafterAnswer> = null;
             let cut = false;
@@ -2027,16 +2288,20 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
             const res = (deps.draftFromAnswer ?? draftFromAnswer)(got2.out, prep.corpus, Math.max(0, MARK_SOURCE_BUDGET - store.markSourceCharsSince(it.key, since)));
             if (res.dropped === 'screened' || res.dropped === 'overCap' || res.dropped === 'overMarks' || res.dropped === 'copied') { answer(res.dropped); continue; }
             if (res.draft === undefined) { answer('failed'); continue; }
-            if (unsourcedRuleHits(res.draft, prep.corpus, cfg.draft.rules).length > 0) { answer('rules'); continue; }
+            // The drafting rules as for a first draft: an offer is marked, anything else answers `rules`.
+            const ruled = applyRules(res.draft, res.draftMarks, unsourcedRuleHits(res.draft, prep.corpus, cfg.draft.rules));
+            if (!ruled.keep) { answer('rules'); continue; }
+            if (isX && res.draft !== undefined && xWeightedLength(res.draft) > X_POST_MAX) { answer('overCap'); continue; }
             const candidate: Redraft = {
               cardId: req.cardId, itemId: req.itemId, rulingId: req.rulingId, version: req.version, request: req.request, result: 'drafted',
-              draft: res.draft, draftMarks: res.draftMarks ?? [], ...(res.contextNote ? { contextNote: res.contextNote } : {}), ...(got2.change !== undefined ? { change: got2.change } : {}),
+              draft: res.draft, draftMarks: ruled.marks, ...(res.contextNote ? { contextNote: res.contextNote } : {}), ...(got2.change !== undefined ? { change: got2.change } : {}),
             };
             // The wire's own schema is the last word: one re-draft the ledger refuses would refuse the whole post.
             if (!Redraft.safeParse(candidate).success) { answer('failed'); continue; }
             answers.push(candidate);
             made.set(`${req.cardId}\n${req.request}`, { rulingId: req.rulingId, draft: res.draft });
             store.noteMarkSourceChars(it.key, res.check?.sourceChars ?? 0, now(), since);
+            if (ruled.offers.length) countOfferMarks(report, ruled.offers);
             rd.drafted++;
           }
           if (answers.length > 0) {
@@ -2055,6 +2320,9 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       }
     }
 
+    // Extraction was capped and the sweep's own work has now spent the budget: that is a budget stop too, said as one.
+    if (capped) budgetLeft();
+
     // ── T4 P5. The outcome step: its page reads and its post, after this sweep's own work, before its rulings post ──
     // M3 (review of 12/3): here, so that the connections page and the outcome thread reads cannot take the model budget
     // or the agent steps from new items. I4 by construction: the watches were fixed by the plan, and a watch is made
@@ -2065,7 +2333,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       // L6: an outcome read whose messages the instruction screen hit put its item back to `posted` with the hold as its
       // record. That hold goes out now: in this sweep, and before any ruling (as every hold does).
       const before = new Set(flagged.map((f) => f.key));
-      await postHolds(store.keysInState('posted').map((k) => store.get(k)!).filter((it) => holdOf(it.body, it.extract) !== null && !before.has(it.key)));
+      await postHolds(store.keysInState('posted', pack.manifest.channel).map((k) => store.get(k)!).filter((it) => holdOf(it.body, it.extract) !== null && !before.has(it.key)));
     }
 
     // ── 9c. Post rulings ──────────────────────────────────────────────────────────────
@@ -2114,7 +2382,7 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
       report.draftsRefusedByPlane[code] = (report.draftsRefusedByPlane[code] ?? 0) + 1;
       report.rejections.push({ path: '/v1/rulings', code });
     };
-    const ruledKeys = store.keysInState('ruled').filter((k) => !heldBack.has(k));
+    const ruledKeys = store.keysInState('ruled', pack.manifest.channel).filter((k) => !heldBack.has(k));
     for (let i = 0; i < ruledKeys.length && posting; i += CAPS.rulingsPerPost) {
       let batch = ruledKeys.slice(i, i + CAPS.rulingsPerPost).map((k) => beforePost(store.get(k)!));
       // Round 1: the rulings as kept. Round 2, only when the plane refused draft parts in round 1: those rulings, bare.
@@ -2182,24 +2450,99 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
     for (const key of cfg.reads.maxThreads > 0 ? store.threadsNeedingSummary() : []) await summarizeThread(key);
 
     // ── T4 P5 piece I. The baseline replay: last, so it can take nothing from the sweep's own work ──
-    if (cfg.baseline.enabled) {
+    if (cfg.baseline.enabled && pack.manifest.channel === 'linkedin') {
       report.baseline = await baselineStep({
         // The replay's ruler gets the rules server frozen at empty, and every one of its steps is recorded by code only.
         cfg, store, manifest: pack.manifest, mHash, now, plane, rulesMcp: mcp.rulesReplay,
         step: (name, plan, prompt) => step(name, plan, prompt, undefined, undefined, undefined, true),
         clockMs: deps.monotonicMs ?? (() => performance.now()),
-        callsLeft: () => cfg.budget.maxModelCalls - report.modelCalls,
+        callsLeft: () => maxCalls - report.modelCalls,
         agentsStopped: () => agentsStopped,
         sweepShort: () => report.budgetHit || !posting,
       });
     }
+
+    // X, read 5: cards already on the plane (a ruling or a hold posted) whose post he has since answered on X.
+    // Vocabulary version 8 (12/14, founder: "build the queue close for answered cards"): with a ledger that offers it
+    // (`capabilities.cardClose`), the edge asks the plane to close them: `POST /v1/cards/close` with the plane's own item ids
+    // and one reason word, NOTHING else (no text, no status id, no handle). Here, after the rulings post, so this sweep's
+    // own rulings have their cards. Sent once per item version: a close the plane took is recorded in `x-answered.json` (`closedFor`, the content hash);
+    // a failed post records nothing, so the next sweep sends it again. A close the plane keeps open (a held item; a kill
+    // switch; an item it does not know) is named once in a notice; a held or switched one is asked again next sweep (the
+    // hold may be released, the switch turned off). A ledger without the route: the notice of before, once per card.
+    // Under a kill switch on X the edge reads nothing on X (the plan), so this step is never reached; the plane refuses a
+    // close under one too.
+    if (isX && xAnswered.size > 0) {
+      const owed: StoredItem[] = [];
+      for (const st of ['done', 'held'] as const) {
+        for (const key of store.keysInState(st, pack.manifest.channel)) {
+          const it = store.get(key)!;
+          const e = xAnswered.get(it.externalRef);
+          // Sent once per version of the item: a post re-read as changed is ruled again and has a new card (finding 3a).
+          if (!e || e.closedFor === it.contentHash || it.itemId === null || (st === 'done' && it.ruling === null)) continue;
+          owed.push(it);
+        }
+      }
+      if (planTakesCardClose(planBody)) {
+        const taken: StoredItem[] = [];
+        const kept: Record<string, number> = {};
+        const keptRefs: string[] = [];
+        const keptNamed: Record<string, number> = {};
+        const final = new Set(['UNKNOWN_ITEM', 'NOT_X']);
+        let failed: string | null = null;
+        let answeredFor = 0;
+        for (let i = 0; i < owed.length && failed === null; i += CARD_CLOSES_PER_POST) {
+          const batch = owed.slice(i, i + CARD_CLOSES_PER_POST);
+          const res = await plane.post(CARD_CLOSES_ROUTE, { closes: batch.map((it) => ({ itemId: it.itemId!, reason: 'answered-in-channel' })) },
+            { closes: 'the plane\'s item ids and the reason word only: no text, no X id, no handle' }, [404, 501]);
+          const said = res.ok && res.body && typeof res.body === 'object' ? (res.body as { closes?: unknown }).closes : undefined;
+          if (!res.ok || !Array.isArray(said)) { failed = replyCode(res.body) || (res.status === null ? 'NO_ANSWER' : `HTTP_${res.status}`); break; }
+          answeredFor += batch.length;
+          for (const a of said as Array<Record<string, unknown>>) {
+            const it = batch.find((x) => x.itemId === a['itemId']);
+            if (!it) continue;
+            if (a['status'] === 'taken') { taken.push(it); continue; }
+            const code = typeof a['code'] === 'string' && /^[A-Z_]{1,40}$/.test(a['code']) ? a['code'] : 'REJECTED';
+            kept[code] = (kept[code] ?? 0) + 1;
+            // Nothing will change for an item the plane does not know, or that is not an X item: not sent again, and not
+            // named to him either (there is nothing he can do about it; the run record counts it). A held one, or one under
+            // a kill switch, is his to act on: named once, and asked again by later sweeps.
+            if (final.has(code)) taken.push(it);
+            else if (!xAnswered.get(it.externalRef)?.told) { keptRefs.push(it.externalRef); keptNamed[code] = (keptNamed[code] ?? 0) + 1; }
+          }
+        }
+        if (taken.length > 0) xMarkClosed?.(taken.map((it) => [it.externalRef, it.contentHash] as const));
+        const closedN = taken.length - Object.entries(kept).filter(([c]) => final.has(c)).reduce((t, [, n]) => t + n, 0);
+        if (closedN > 0) {
+          xAnsweredCount.closed = closedN;
+          report.notices.push(`${closedN} X card(s) you had already answered on X yourself were taken out of your queue (closed by Bantuo, not counted as your answer)`);
+        }
+        if (Object.keys(kept).length > 0) xAnsweredCount.kept = kept;
+        if (keptRefs.length > 0) {
+          report.notices.push(`${keptRefs.length} X card(s) you had already answered on X yourself were kept open by the plane (${Object.entries(keptNamed).map(([c, n]) => `${c} ${n}`).join(', ')}): a held card is yours to release; mark them done in the queue`);
+          xMarkTold?.(keptRefs);
+        }
+        if (failed !== null) xAnsweredCount.closeFailed = owed.length - answeredFor;
+        if (failed !== null) report.notices.push(`closing ${owed.length - answeredFor} X card(s) you had already answered on X did not reach the plane (${failed}): sent again by the next sweep`);
+      } else {
+        const told = owed.filter((it) => !xAnswered.get(it.externalRef)?.told).map((it) => it.externalRef);
+        xAnsweredCount.inQueue = told.length;
+        if (told.length > 0) {
+          report.notices.push(`${told.length} X card(s) already in the queue are replies you have answered on X yourself: mark them done (the plane cannot close them from here yet)`);
+          xMarkTold?.(told);
+        }
+      }
+    }
+    syncXAnswered();
 
     // ── Cutover piece B1. The queue skip line: last of all, on every sweep that got this far, zero skips included ──
     // Only with `skipLine.enabled` AND a ledger that offers it. Codes and counts only (core's `skipsReportOf` maps every
     // page id to a closed section, so a thread page's id, which holds an item ref, never leaves; and every code to a
     // closed code). Through `plane.post`: the lock first, then (with witnessing) journaled first and asked of the copy
     // guard, like every new request. Its answer changes nothing in this sweep.
-    if (cfg.skipLine.enabled && planTakesSkipLine(planBody)) {
+    // X (12/14, adversarial re-check): the skip line describes LinkedIn's pages and carries no channel, so an X sweep
+    // does not post one (it would show "zero skips" for X); X's skips are in the run record and the summary.
+    if (cfg.skipLine.enabled && planTakesSkipLine(planBody) && pack.manifest.channel === 'linkedin') {
       // 12/10 (founder): also the rows read that made no item (who spoke last unknown; a shared ref), and every section
       // dropped whole (no layout fitted its page, or its section did not fit). Page ids and codes go in; core maps them.
       const dropped = [...report.parseAmbiguous.map((x) => x.page), ...report.layoutDrift.filter((d) => d.reason === 'no-layout-matched' || d.reason === 'parse-ambiguous').map((d) => d.page)];

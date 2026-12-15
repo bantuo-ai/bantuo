@@ -97,9 +97,17 @@ that tab after that navigate, from the tool result in the stream, never from wha
 writes. **On a thread page the text must also come after the structure** (12/12, #12390): the reader
 calls `read_page` first and `get_page_text` after it, because LinkedIn draws the conversation pane a
 few seconds after the list. Text read before the last good `read_page` never counts; a thread page
-with none after it gets `NO_PAGE_TEXT`. List pages keep the old order. A reader that breaks a rule is killed (`READER_RULE`, `BROWSER_PIN` or
-`TOOL_REFUSED`), and any other reader failure (a timeout, an error, no page text) stops
-LinkedIn reading for the rest of the sweep too.
+with none after it gets `NO_PAGE_TEXT`. List pages keep the old order. **The structure may itself come
+too early** (12/12, #12411), so on a thread page the reader may read it again, up to **3** `read_page`
+calls in all, until a *button* line of the structure names "message actions" (the messages' actions
+buttons; words in a text node or a list row's preview do not count, L1). It has no sleep tool: each
+call's own time is the wait. A **4th `read_page` is refused before it runs** (`READER_RULE`), which ends
+that thread's read. The reader only decides when to stop reading; whether the pane is there is the
+pack's own title check and the parse, and a pane that never shows stays `thread_no_pane`. The summary's
+`thread pane wait` line gives, per thread, the structure reads taken and whether the pane showed. A reader that breaks a rule is killed (`READER_RULE`, `BROWSER_PIN` or
+`TOOL_REFUSED`). On a list page, any other reader failure (a timeout, an error, no page text)
+stops LinkedIn reading for the rest of the sweep too. On a thread page, a failure ends only that
+thread's read; the next thread is still tried, up to the sweep's limit on failed thread pages.
 
 **Approved before it runs.** The reader runs with `--permission-prompt-tool` pointed at this
 package's permission server (`src/permit-mcp.ts`), with nothing on `--allowedTools`, and with a
@@ -345,6 +353,11 @@ key stays in the config).
   only when its speaker link is the pane title's profile. It is yours (`self`) only when its
   speaker link is your own profile, which the config names: `self.profileSlug`, the `<id>` of
   `linkedin.com/in/<id>/`. Any other speaker refuses the read (`thread_group`).
+  **`self.memberIds`** (12/13): LinkedIn links your own messages in a conversation by your member id
+  (`ACo…`), not by your public id, so without it every conversation you wrote in is refused as a group
+  (`thread_group`). Find it as the `/in/ACo…/` link on your own name in any conversation where you wrote
+  (or the address your profile redirects from). Up to 3 ids; only ids starting `ACo`. `replay-threads`
+  reads it from the config too.
   **`self.profileSlug` is required when `reads.maxThreads` is above 0**: the config is
   refused without it, with a message that says what to set. There is no guess at who you are
   ("the one other profile in the conversation" could be a stranger).
@@ -409,7 +422,16 @@ key stays in the config).
   record lists them in `threadsOpened`. The summary line reads
   `threads: opened N, read N (N message(s) added), waiting N, thread_mismatch N, summaries N`,
   with a line for the other refusals by code, one for thread pages that failed, and one for
-  threads backed off. (The model provider does see thread text: see "What reading a thread
+  threads backed off. The refusals line gives the pack's reason with each code, for example
+  `threads not read: thread_ambiguous 1 (a message's text was not found in the pane's part of
+  the page text)`; several distinct reasons for one code are listed with their counts, at most
+  three and then `+N more`. A reason is one of the parser's fixed sentences, about the page's
+  shape: it is printed only when it is on the pack's allowlist (`shownThreadReason`: the
+  parser's own sentences, and the two that name an ARIA role, with a known role), and any
+  other reason is printed as `(reason withheld)`, so no name, message text, address or
+  headline can reach the line. The reasons, by code, are also in the run record
+  (`threadRefusedReasons`, the same allowlist). They are never posted to the plane or written
+  to the settled log. (The model provider does see thread text: see "What reading a thread
   sends" above.)
 
 `maxThreads` is 0 by default; the founder's starting value with the drafter is 4. Opening a
@@ -740,6 +762,14 @@ How it works:
 - **Budget.** A drafter run counts in `budget.maxModelCalls`. With the budget spent, or after
   `draft.maxPerSweep` drafter runs (default 6), the ruling is posted without a draft. A
   drafter answer that is not usable is asked for once more.
+- **Budget order (12/14).** A sweep finishes what already waits before it starts on new items. A new item is extracted
+  only while the calls left cover its extraction and its ruling, the ruling of every item already extracted and not yet
+  ruled (from this sweep and earlier ones; they are ruled oldest first), and, with drafting on, a drafter run for each of
+  those rulings and of the rulings still waiting for their draft, up to `draft.maxPerSweep`. Thread summaries and
+  re-drafts are not reserved for. The other new items stay new for the next sweep, and the summary says so in a note
+  (`extraction capped: N new item(s) wait for the next sweep, ...`). This is not a budget stop: the `budget: N model
+  calls reached` line appears only when the budget is in fact spent (as it can be, after a capped extraction, by the
+  rulings and drafts it made room for). With an ample budget nothing changes.
 - **The summary line** reads
   `drafts: made N (posted with their ruling N), notes N, marks N (no source N), rulings held back for a thread N`,
   then `drafts skipped: held N, input screened N, list N, budget N, no thread N, given up N, screened N, over cap N, over marks N, failed N, notes N, rules N`,
@@ -877,11 +907,31 @@ call". A date that stands in your own message only because you quoted theirs fol
 for your own messages above (the edge knows whose message it is, not which part of it is a
 quote).
 
-**A draft that breaks a rule is dropped, not marked** (founder decision 2026-12-10: dropped
-through cutover, and revisited with the first week's drop counts). The ruling is posted without a draft
-(its context note still goes), and the card shows `No draft for this one.`: write that reply
-yourself. The summary counts it as `rules` and says what was found, by kind, never the words:
-`drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): 1 (offer 1, commitment 0, date or time 0, banned word 0)`.
+**A draft with a commitment, a date or a banned word is dropped, not marked** (founder decision
+2026-12-10: dropped through cutover). The ruling is posted without a draft (its context note still
+goes), and the card shows `No draft for this one.`: write that reply yourself. The summary counts
+it as `rules` and says what was found, by kind, never the words (and whether the draft also held
+an offer):
+`drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): 1 (commitment 1, date or time 0, banned word 0; an offer too in 1)`.
+
+**A draft with an offer is posted, with the offer marked** (founder decision 2026-12-13, option
+a: in the first live sweep that read messages, both drafts were dropped for an offer, and several
+of the offer patterns, which came from a cold-outreach checker, catch ordinary replies). Each
+offer the check finds becomes a claim mark with no source over those words, marked `why: "offer"`
+(founder 12/14: a fixed word sent with the mark, never the draft's text), so the card lists it under
+"Claims in the draft" with `An offer: take it out unless you mean it.` above `No source: check this
+before sending.`. A mark the offer overlaps is merged into it, without its source; two marks merged
+to fit the cap stay an offer mark when either was one. Read the draft, and take the offer out unless you mean it. Which pattern fired is counted
+by a fixed label, in the run record (`draftOfferMarks`) and the summary, never the words:
+`drafts with an offer marked: 1 (offer:early-access 1, offer:happy-to-give 1); posted, each offer marked "No source: check this before sending."`.
+The labels: `offer:audit`, `offer:audit-of-your`, `offer:free`, `offer:no-strings`,
+`offer:on-us`, `offer:pilot`, `offer:no-cost`, `offer:48h`, `offer:launch-kit`,
+`offer:sample-or-trial-run`, `offer:we-can-show-you`, `offer:free-access`, `offer:early-access`,
+`offer:discount`, `offer:percent-off`, `offer:on-the-house`, `offer:special-price`,
+`offer:price`, `offer:happy-to-give`, `offer:we-can-give-you`, `offer:trial`, and
+`offer:amount` (an amount of money). A re-draft from a note is held to the same rules: an offer
+it adds comes back marked; a commitment or a date it adds drops it (`rules`), and the card says
+that a note cannot add a commitment or a date.
 Each check is on by default; turn one off with `false`. The drafter is told, above the
 conversation, what is checked, so most drafts keep to it the first time.
 
@@ -2434,9 +2484,17 @@ closer fit needs a native keychain call from a signed binary.
 npm run build
 node dist/cli.js sweep              # one sweep; prints a summary, writes a run record
 node dist/cli.js sweep --capture    # the same, and keeps the pages it read (below)
+node dist/cli.js sweep --channel x  # the X read (below: "X")
 node dist/cli.js settled            # the newest settled log: every body this machine sent
 node dist/cli.js captures           # list diagnostic captures: path, age, page count
 node dist/cli.js captures --delete  # delete every capture now
+node dist/cli.js capture-threads --attended --keep-until 2026-12-23   # ATTENDED, by hand: keep up to 25 past conversations (or --names <file>, up to 200) for the reader's replay (see "The thread corpus")
+node dist/cli.js replay-threads <corpus-dir>               # offline: the current thread reader over a kept corpus; prints no content
+node dist/cli.js simulate <corpus-dir> [--limit N] [--turns all|last]
+                                                           # offline: extractor, ruler and drafter at each past turn of the corpus (at most N, default 20;
+                                                           # at most 4N model calls); a private HTML report (inside the corpus folder, deleted with it)
+                                                           # sets each draft beside what you actually sent.
+                                                           # Posts nothing, opens no store, reads no LinkedIn; prints counts only
 node dist/cli.js unlock             # remove a sweep lock by hand (see below)
 node dist/cli.js receipts export    # say hello to the ledger, then write the journal of receipts as the file the verifier takes (--no-hello: read only; see "The journal of receipts")
 node dist/cli.js hello              # say hello to the ledger and journal its receipt; reads nothing
@@ -2462,7 +2520,7 @@ hears nothing. See "The copy guard", "Hearing about a refusal".
 | 2 | The sweep stopped on a login wall or checkpoint and wrote the stop file |
 | 3 | The sweep refused at its preflight: the checkpoint stop file is present, no pinned browser is configured, or Claude Code is not signed in. It stays so until you act |
 | 64 | Usage: an unknown command or flag |
-| 75 | `SWEEP_LOCKED`: a sweep holds the data folder's lock. Nothing was read or changed; try again later. Also `captures`, `captures --delete` and a refused `unlock` |
+| 75 | `SWEEP_LOCKED`: a sweep holds the data folder's lock. Nothing was read or changed; try again later. Also `captures`, `captures --delete`, `capture-threads` and a refused `unlock` |
 | 76 | `SWEEP_LOCK_LOST`: this sweep's own lock was removed (`unlock --force`) or taken while it ran. It stopped at once: no further page read, no further post |
 
 **One sweep at a time (changed 12/4, E6, and again after review).** A sweep takes a lock file,
@@ -2527,6 +2585,108 @@ node dist/cli.js unlock            # removes a lock whose process is gone; refus
 node dist/cli.js unlock --force    # removes it whatever it says; a sweep still running stops at its next check (exit 76), which can be minutes away: wait for it
 ```
 
+## X (12/14)
+
+`sweep --channel x` reads the person's X mentions, replies to their posts (deep replies through a conversation search
+over their last 10 originals of the last 72 hours) and quote-posts that tag them, through the X API, in plain code: no
+model process reads X (design D1).
+
+- **Setup.** Add `"x": { "userId": "<numeric id>", "handle": "<handle>", "monthlyCapUsd": 10 }` to the config (the numeric
+  id: the console's X connection stores it; the edge cannot look it up, its allowlist has no user lookup). Store the
+  app-only Bearer token: `pbpaste | node dist/cli.js x-key set` (standard input only; never printed; known limit: like the
+  seat token, it is on `security`'s command line for the moment of the keychain write). The token is the console's X
+  app's (founder, 12/14): console.x.com → the app → Keys and tokens → Bearer Token. A Bearer token cannot post, reply,
+  like, follow or DM. The app's spend limit on X's side is the only cap on the real bill (this ledger caps Bantuo's reads).
+- **Model budget.** Optional `"maxModelCalls"` in the `x` block (a whole number, 1 to 1000): the model budget of an X
+  sweep, used instead of `budget.maxModelCalls` (which LinkedIn sweeps keep using). X reads far more items per sweep (about
+  165 replies a day in December) than LinkedIn. Within it, the budget order above applies: items waiting for a ruling
+  are ruled first, and extraction of new items is capped to what can also be ruled and drafted.
+- **Drafts a sweep.** Optional `"maxDraftsPerSweep"` in the `x` block (0 to 100): the drafter runs of an X sweep, used
+  instead of `draft.maxPerSweep` (founder's machine 12/14: 40, so a 150-call sweep drafts the reply rulings it makes
+  instead of holding them back for later sweeps).
+- **The plane must list the X manifest** (`pack-x` 0.1.0 in `plane/src/manifest-list.ts`, since this release); under a
+  plane that does not, X cards are blind (no draft, no link).
+- **Schedule.** On the founder's machine (12/14): `ai.bantuo.sweep-x` runs `~/.bantuo/bin/run-sweep-x.sh` at 08:37, 13:37
+  and 19:37 (offset from the LinkedIn runs at :07; a sweep that finds the lock taken is skipped). An X sweep is
+  `sweep --channel x`, run after the LinkedIn sweep (they share the
+  data folder and its lock; a sweep that finds the lock held writes a `locked` run record and reads nothing).
+- **What it may reach.** GET only, on `https://api.x.com`: two paths on the person's own user id
+  (`/2/users/:id/tweets`, read twice: originals, and with his replies (read 5); `/2/users/:id/mentions`), `/2/tweets/search/recent`, and `/2/tweets?ids=` (read 4, below), with known query keys only
+  (`x.isAllowedXRequest` in the pack). Redirects are refused. A failure is reported by its HTTP status only.
+- **Spend.** `x-spend.json` in the data folder books each post ($0.005) and user ($0.01) an answer returned, once per
+  UTC day (X does not bill a resource twice in a day). A call is not made when its worst case (a full page) could cross
+  `monthlyCapUsd`, so reads stop a little before the cap; one sweep spends at most a fifth of it (against that share a
+  page is reserved at its dearest this sweep, at least $0.40: the first live sweep billed ~$0.20 a page); a 200 that cannot be
+  read is booked at its worst case; an unreadable ledger stops X reads. A 429 stops X for the run; a 402 means the app's
+  credits are spent (the console's too).
+- **Cursors.** `x-cursor.json` holds the newest status id read (inside the window) by the mentions, the search and the
+  own-replies reads;
+  they move only after the items are stored, and only for a read whose requests all came back. Each read starts 5
+  minutes before its cursor (posts X indexes late); a cursor older than 72 hours, or dated in the future, gives way to
+  the window's start. A read follows at most 3 pages; what is left is a stop line in the summary.
+- **What leaves the machine:** the same as LinkedIn (digest excerpt, fields `media` and `to-me`, summary, spans,
+  ruling, draft, context note), plus the author's X handle and the post's link. The post an item answers (its parent)
+  stays on the machine: the drafter sees it, but it is not a source a mark may quote and the copy guard drops a draft
+  or note that repeats it; a parent by someone on the do-not-engage hold list is not given to the drafter. Drafts over
+  X's 280 (weighted: a link, bare domains included, counts 23) are dropped, never cut.
+  **Closing answered cards (vocabulary version 8, 12/14):** with a ledger that offers it (`capabilities.cardClose`),
+  one more request, `POST /v1/cards/close`, carrying for each card he has already answered on X by hand the plane's
+  own item id and one fixed reason word (`answered-in-channel`). Nothing else: no text, no X status id, no handle, no
+  time. See "Read 5" below.
+- **One store, every channel.** An X sweep rules, posts and drafts only X items (and a LinkedIn sweep only LinkedIn's);
+  the baseline replay runs only in LinkedIn sweeps.
+- **Read 4: the parent post again, by id.** The parent post is never stored. An item read in one sweep and ruled or
+  drafted in a later one (the first sweep after a pause reads more than one sweep's model budget) gets it back from a
+  lookup of the waiting items by status id (`GET /2/tweets?ids=`, up to 100, newest first), made after the sweep's own
+  reads, oldest first, at most about what the sweep can draft (twice `draft.maxPerSweep`) and what is left of the sweep's
+  share at the worst case. Only items not yet ruled, or ruled with no draft decision yet: in a lasting backlog an item can
+  be looked up on several sweeps (billed once a UTC day). A ruling over the drafter's cap is held back (up to 4 sweeps)
+  rather than posted without a draft. A failed lookup is a notice; the sweep's own reads are unaffected.
+  A re-draft from a note gets the parent when the item was read or looked up in that sweep.
+- **Read 5: his own replies (12/14, founder-approved).** He answers many replies on X by hand. After the reads that make
+  items (so it never takes their share of the sweep's spend; what it misses, the next sweep reads from its cursor) and
+  before the lookup, the edge reads his own timeline with replies included (`GET /2/users/:id/tweets`, `exclude=retweets`,
+  up to 100 posts a page and 3 pages, its own cursor by the mentions cursor's rules; no expansions, so posts only: at most
+  $0.50 a page, about $0.50 a day at his pace). The allowlist tells this read from the own-posts read by its shape (`exclude`,
+  no expansions or user fields) and pins both to his id. From the posts HE wrote (by `author_id`; a post without one does
+  not count) it takes the ids he replied to (`replied_to`) or quoted (`quoted`). Nothing from this read is an item.
+  - **Kept** in `x-answered.json` in the data folder (0600), keyed the way the store keys X posts (an HMAC under the store
+    key, no status id), with the time of his answer, pruned after 96 hours (the 72-hour window and a day). His answer read
+    in one sweep still counts when the reply itself is first read in a later one. An unreadable file is started over
+    (fails open: such replies are then ruled as before).
+  - **A new item he has answered** is marked `done` on this machine before the screen: no extraction, ruling or draft, and
+    it is never posted to the plane (it stays `done` when read again). Nor is it looked up (read 4).
+  - **One already extracted, posted or ruled** gets no drafter run: its ruling posts as usual, without a draft (never held
+    back for one).
+  - **A card already on the plane** whose reply he has answered (12/14, founder: "build the queue close for answered
+    cards"): after the rulings post, the edge asks the plane to close it, `POST /v1/cards/close`, at most 100 items a
+    request. **What leaves:** per card, the plane's own item id (which the plane already holds) and the fixed word
+    `answered-in-channel`. Nothing else: no text, no X status id, no handle, no time. Not a witnessed route (no receipt;
+    nothing in the receipts file). The plane closes the card with an event of its own (`card.closed`), shown on the card
+    as "Closed: you had already replied on X yourself"; it is never counted as his answer or mark. A card he already
+    acted on stays as he left it. The rule is the event's own, so the verifier holds the plane to it: only an X item's
+    card, never while a kill switch covers X, only at the word of a seat live at the time. Sent once per version of the
+    item: a close the plane took is recorded in `x-answered.json` (`closedFor`, the item's content hash); a failed post
+    records nothing and the next sweep sends it again. One the plane keeps open (`HELD`: a hold is his to release;
+    `KILL_SWITCH`) is named once in a notice and asked again on later sweeps; one it does not know (or not on X) is not
+    sent again and not named (there is nothing for him to do; the run record counts it).
+    - **A blind check on such a card is dropped**, as on expiry: the cards he answered on X by hand are exactly the ones
+      whose blind checks go uncounted. That is a known skew in which checks count; a close is never counted either way.
+    - **Known limit:** the plane answers one word, `taken`, whatever it did (so the answer cannot tell the seat which
+      rulings were drawn silently). An item with no card yet when its close arrives (its card held back behind a hidden
+      silent check, which needs the sampler on) is recorded as sent, and the card that opens later is not closed: he
+      marks it done by hand. Closing it would need the plane to remember the request without a card, which is not built.
+    Under a kill switch on X the edge reads nothing on X, so nothing is sent. Only with a ledger whose plan says
+    `capabilities.cardClose` (its `BANTUO_CARD_CLOSE`); with any other, the card is named once in a notice ("mark them
+    done") as before.
+  - **Report:** `answered` in the X report (`notPosted`, `noDraft`; `closed`, `kept` by code and `closeFailed` with a
+    ledger that closes, `inQueue` with one that does not; posts read and remembered) and a summary line. The answered
+    set, its file and its counts stay local (the run record and the summary only); besides the GET to X, the only
+    traffic is the close above.
+- **Not yet:** DMs (founder 12/14: no DMs in v1; X Chat is end-to-end encrypted from 2027-01-01), outcomes (whether
+  he replied), quote-posts that do not tag him. The X sweep and the LinkedIn sweep share the data folder and its
+  lock: schedule them one after the other.
+
 ## Diagnostic capture
 
 When LinkedIn changes a page's layout, the summary says so (`layoutDrift`, or a
@@ -2543,7 +2703,9 @@ you need the page as the reader saw it. `sweep --capture` keeps it, on this mach
   `navigateResult`, `links`), as JSON in `<dataDir>/captures/<sweepId>/<pageId>.json`. A thread
   page's file also holds `probes.textBeforeLinks`: the text read before the structure (the old
   order), kept only to show whether the order mattered. It is parsed once for a code (the summary's
-  `thread probe` line) and is never posted or given to a model. The
+  `thread probe` line) and is never posted or given to a model. Beside it, `probes.structureReads`
+  is how many `read_page` calls the bounded wait took on that page (at most 3; the `links` kept is
+  the last good one). The
   folders are 0700 and the files 0600, whatever your umask. A `README.txt` in the folder says
   what it is and when it will be deleted. These files hold other people's names and
   messages: read their structure, never copy their content into code or fixtures.
@@ -2598,6 +2760,114 @@ every post to the plane:
   name, depending on your LinkedIn profile-viewing setting. Opening a post is not opening a
   conversation (no "Seen" receipt); whether it marks the matching notification read is not known:
   look at the notification before and after the capture sweep.
+
+## The thread corpus (capture-threads, replay-threads; 12/13)
+
+The conversation reader cannot be validated on live sweeps alone: nobody knows when a
+conversation of a given shape will arrive (a pane that renders late, a pronouns line in the
+opening card and a third speaker each broke it on one sweep). So, once, by hand, a batch of
+PAST conversations is kept on this machine until a date you choose, and every change to the
+reader is replayed against them before it is released.
+
+```
+node dist/cli.js capture-threads --attended --keep-until 2026-12-23 [--max 25] [--offset 0]
+node dist/cli.js capture-threads --attended --keep-until 2026-12-23 --names <file> [--max 200]
+node dist/cli.js replay-threads ~/.bantuo/edge/corpus/threads-<id>
+```
+
+**`capture-threads`** (exit codes as `sweep`: 0, 2 a wall, 3 refused, 64 usage, 75 locked, 76 lock lost):
+
+- **Attended only.** `--attended` is required: your word that you are running it by hand
+  (from a terminal or a Claude Code session). Without it the run is refused before the config
+  is read (exit 3, nothing read, nothing written). The scheduled runner never passes it, and
+  there is no config key and no plugin command for it.
+- **Never beside a sweep.** It takes the sweep lock for its whole run, so it refuses while a
+  sweep holds the lock (exit 75) and a sweep refuses while it runs.
+- **The sweep's own read, nothing new.** The sweep's preflight without the ledger (stop file,
+  pinned browser, `self.profileSlug`, a retired install, `claude auth status`). It loads the
+  messaging list once, then opens each chosen conversation through the row's thread-search page
+  exactly as the pack offers it to a sweep (`thread-search:<ref>`), with the same pacing
+  command, the same read-only reader, prompt, browser pin and watch (structure first, the
+  bounded pane wait), the same wall check. No click, no scroll, no other address: a row the
+  pack offers no page for is skipped and counted.
+- **Which rows.** In list order: only rows the list shows as **read**, offered a page by the
+  pack (the other person spoke last, a 1:1 conversation, a searchable name no other row
+  shares, no thread link of its own), not on `doNotEngage` (by the row's name; and a page
+  whose pane shows a listed profile is opened but not kept). `--offset K` skips the first K
+  such rows (for a second run); `--max N` takes at most N (default 25, hard cap 30). The list
+  holds about 20 rows (the reader does not scroll), so `--offset` reaches only as far as that.
+- **"You:" rows (you wrote last).** A read row whose preview starts `You: ` is opened too (on
+  12/13, 13 of 20 rows were skipped for it before this). Its page is the list's own outcome-read
+  offer for the row: the same thread-search address, pacing and pane wait a sweep's outcome read
+  uses, offered only for a 1:1 row with a searchable name no other row shows. It is saved with the
+  outcome read's target (`expect: 'self'`) but **no binding** (thread id, profile, answered
+  message: only a store holds those, and none is asked), marked `outcomeUnbound`. The summary
+  counts these apart (`you wrote last: opened N, saved M`).
+- **`--names <file>` (history).** Instead of the list's rows, opens each conversation named in
+  the file (one display name per line; blank lines and `#` lines ignored) through the same
+  thread-search page a sweep builds for a row (the site's message search by name), with the same
+  pacing, reader and pane wait, in the file's order, each name once. The list is still read once,
+  so a name whose row shows as unread is never opened. Skipped and counted: a repeated name, a
+  name the search cannot take, one on `doNotEngage`, one whose page shows no conversation or
+  someone else's (`nameNotFound`), and one the search's list shows on more than one row
+  (`nameSeveral`); those last two are opened but not kept. `--max` goes up to 200 here (default
+  still 25). Saved with no row (`byName`, empty preview). The file's names are never printed (not
+  even on an error); keep the file out of the repo.
+  **Accepted risk (founder, 12/13, #12602 option a):** the list read shows only about 20 rows, so
+  a name beyond them is opened with its read state unknown. If that conversation is unread,
+  opening it marks it read and LinkedIn may show the person a "Seen" receipt. This is accepted for
+  roster names you have already answered (almost all read); do not put a name you have not
+  answered in the file. The summary counts these opens (`opened with read state unknown`).
+- **How "read" is known.** The list's structure marks an unread row with an `Unread messages`
+  node (and a count line in the text). A row without it is taken as read, also when no row
+  carries it (the normal state right after a sweep). Opening an unread conversation sends the
+  other person a "Seen" receipt, so unread rows are never opened (as long as LinkedIn keeps showing
+  the marker: if it ever drops it, an unread conversation could be opened and get a "Seen"). A list this command's layout
+  does not read refuses. Loading the list itself opens its top conversation, as every sweep's
+  list load does.
+- **Stops as a sweep stops.** A checkpoint or login wall writes the stop file, runs the report
+  command and stops (exit 2); a conversation page that is not the messaging page is a possible
+  wall and ends the run (not kept, no stop file); two failed conversation reads end it.
+- **What leaves the machine: nothing.** No request to the ledger (not even the plan), no
+  item, ruling, draft, outcome, receipt, journal row, settled log or run record. The store is
+  never opened (the refs that pair the list's offers with its rows are made under a key used
+  once and thrown away); tests show the data folder unchanged byte for byte. The thread reads
+  themselves are what a sweep's are: each opened conversation was already read, but LinkedIn
+  may still show the other person that you looked.
+
+**The corpus.** `<dataDir>/corpus/threads-<id>/`: folders 0700, files 0600, `NNN.json` per
+conversation (the page structure, page text and navigate result as the reader returned them,
+and the target the reader checks the pane against: the row's sender name and preview, your
+profile id, `bound: false`), `corpus.json` (the keep-until date) and a `README.txt` saying what
+it holds, that it never leaves the machine and when it is deleted. On macOS the corpus folder
+is excluded from Time Machine. It holds other people's names and messages in plaintext: read
+its structure, never copy its content anywhere.
+
+**Retention.** `--keep-until YYYY-MM-DD` is required (no default), today at the earliest and at
+most 30 days ahead. The corpus is deleted by the first sweep or `captures` listing after the end
+of that day (local time); `captures` lists it, with its date and count, before then. A folder
+whose manifest is missing, broken or names a later date is held to 31 days from when it was
+made. To delete it sooner, remove the folder. The 48-hour captures are unchanged.
+
+**`replay-threads <dir>`** (offline: no config, no LinkedIn, no ledger) runs the CURRENT pack's
+`parseThreadPane` over every kept page and prints one row per conversation by index only: how it
+was chosen (`via`: `row`, `you` for a "You:" row, `name` for `--names`), ok or refused, the
+refusal code, the reason when the pack's allowlist (`shownThreadReason`) passes it (else
+`(reason withheld)`), the message count, the speaker count and who wrote last (`you`/`them`, on
+a read that passed); then totals by code. A `you` page is parsed as the outcome read would be
+(`expect: 'self'`, `bound: true`); a `name` page is read first without a row
+(`parseThreadHistory`: every check but the row's preview), then the row a list would show is built
+from its newest message and the full reader runs with it, as an outcome read when you wrote last
+and as the plain read (`bound: true`) otherwise. Replay has no store, so for these it takes the
+thread id and the pane's profile from the page itself and accepts the other person's last message
+as the answered one: the binding checks (the store's part) are not replayed; everything the
+reader itself decides is. Replay is offline: nothing is stored, posted or sent. It
+never prints a name, a message, an address, a headline or an id (tested with a planted corpus).
+**Exit 0** when every conversation was read or refused by design, **1** otherwise (and for an
+empty corpus). By design: `thread_group` (a real group conversation: the reader refuses any
+third speaker deliberately) and the first-bind refusal of a row preview too short to tell the
+conversation by (N4; a corpus read is always a first bind). A corpus past its keep-until date
+is refused.
 
 ## Tests
 

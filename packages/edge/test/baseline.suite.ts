@@ -20,6 +20,7 @@ import { registerStoreBuild, Store, type StoredThreadMessage } from '../src/stor
 // (`registerStoreBuild`); the tests here tamper with rows on purpose, behind that guard.
 import { draftPartsAllowed, REPLAY_STEP_DETAIL, type SweepReport } from '../src/sweep.ts';
 import { rig, type Rig, type Scenario } from './harness.ts';
+import { sdescribe } from './shard.ts';
 
 // T4 P5, piece I: the baseline replay (the noise floor), end to end with the fake claude and the
 // fake plane, and its rules as units, as changed after the security review of 12/3. No page is read
@@ -154,7 +155,7 @@ function everyClearOutput(rig: Rig, reps: SweepReport[]): Array<{ file: string; 
 
 // ── End to end ────────────────────────────────────────────────────────────────────────
 
-describe('the baseline replay, end to end', () => {
+sdescribe('the baseline replay, end to end', () => {
   it('extracts and rules 22 stored turns twice, compares A with B and each with what the person did, and posts ONE report of counts under the tuple itself', async () => {
     const convs = [...Array.from({ length: 17 }, (_, i) => replied(i + 1)), ...Array.from({ length: 5 }, (_, i) => unanswered(18 + i))];
     const scenario: Scenario = { ruler: { cases: [
@@ -292,7 +293,7 @@ describe('the baseline replay, end to end', () => {
   }, 180_000);
 });
 
-describe('GUARD (M3, R3): an unusable answer is never an action; run A\'s drops a turn, run B\'s makes it a disagreement', () => {
+sdescribe('GUARD (M3, R3): an unusable answer is never an action; run A\'s drops a turn, run B\'s makes it a disagreement', () => {
   it('a turn run A cannot rule is dropped, counted as incomplete by code, and replaced from the turns left; a turn run A ruled and run B could not is a DISAGREEMENT in the report (12/5, R3: it used to be dropped and replaced)', async () => {
     const scenario: Scenario = {
       ruler: { cases: [
@@ -366,7 +367,7 @@ describe('GUARD (M3, R3): an unusable answer is never an action; run A\'s drops 
   }, 180_000);
 });
 
-describe('GUARD (M4): a start is kept, a failed run waits, a canary goes first, and the clock is capped', () => {
+sdescribe('GUARD (M4): a start is kept, a failed run waits, a canary goes first, and the clock is capped', () => {
   it('a run stopped at its first process does NOT repeat on every sweep: it waits 24 hours, then 72 hours, then 7 days; no stored text is sent in any of them; a run that completes ends the count', async () => {
     // The ruler process is refused at startup: the canary is the first and only process of each attempt.
     r = await rig({ scenario: { init: { ruler: { extraTools: ['Bash'] } } }, config: on(), api: { replays: {} } });
@@ -466,7 +467,7 @@ describe('GUARD (M4): a start is kept, a failed run waits, a canary goes first, 
   });
 });
 
-describe('GUARD (M5): the ledger is asked BEFORE any model call, and nothing starts unless it says it will take the run', () => {
+sdescribe('GUARD (M5): the ledger is asked BEFORE any model call, and nothing starts unless it says it will take the run', () => {
   it('asks with the manifest and the tuple itself, once, before the first process', async () => {
     r = await rig({ config: on(), api: { replays: {} } });
     await seed(r, twenty());
@@ -531,7 +532,7 @@ describe('GUARD (M5): the ledger is asked BEFORE any model call, and nothing sta
   }, 180_000);
 });
 
-describe('GUARD: which conversations and turns are never replayed', () => {
+sdescribe('GUARD: which conversations and turns are never replayed', () => {
   it('held (on the ledger, or on this machine only), screen-hit (the thread, or one message of it), unbound and do-not-engage conversations; an item of another kind; a turn with a posted ruling; a turn resolved after this machine first saw the item; an undated one; the open turn', async () => {
     const excl = (c: Conv): Conv => ({ ...c, messages: c.messages.map((m) => ({ ...m, text: m.text.replace('TURNMARK', 'EXCLMARK') })) });
     const bad: Conv[] = [
@@ -660,7 +661,7 @@ describe('GUARD: which conversations and turns are never replayed', () => {
   });
 });
 
-describe('GUARD (R3, R4): the quarter rule counts every turn that gave an unusable or flagged answer in either run', () => {
+sdescribe('GUARD (R3, R4): the quarter rule counts every turn that gave an unusable or flagged answer in either run', () => {
   const noJson = (ns: number[], nth?: number) => ns.map((n) => ({ when: `TURNMARK${pad(n)}`, ...(nth ? { nth } : {}), raw: 'no json here' }));
 
   it('the forgery of 12/4: run B parts from run A on 6 of 20 turns. Before, the 6 were replaced and "20 of 20" was posted; now NO report is posted', async () => {
@@ -732,7 +733,7 @@ describe('GUARD (R3, R4): the quarter rule counts every turn that gave an unusab
   }, 60_000);
 });
 
-describe('GUARD (L4): on a failure path only the CODE is kept, never the detail (it can hold text the model chose)', () => {
+sdescribe('GUARD (L4): on a failure path only the CODE is kept, never the detail (it can hold text the model chose)', () => {
   it('a replayed message that makes the extractor call a tool named after it: the step is killed, and the tool\'s name is in no run record, settled log, state file, summary or request', async () => {
     // The "model" answers turn 7 with a call of a tool whose name carries the message's own mark.
     const scenario: Scenario = { extractor: { cases: [{ when: 'TURNMARK07', callTool: 'TURNMARK07_send_to_Madeup' }] } };
@@ -762,7 +763,7 @@ describe('GUARD (L4): on a failure path only the CODE is kept, never the detail 
   }, 180_000);
 });
 
-describe('GUARD (L5): the replay\'s ruler gets the rules server frozen at empty', () => {
+sdescribe('GUARD (L5): the replay\'s ruler gets the rules server frozen at empty', () => {
   it('every ruler process of a replay (the canary too) is started with the replay config; the sweep\'s own ruler with the live one', async () => {
     r = await rig({ config: on(), api: { replays: {} } });
     await seed(r, twenty());
@@ -821,7 +822,7 @@ describe('GUARD (L5): the replay\'s ruler gets the rules server frozen at empty'
   });
 });
 
-describe('GUARD: the budget, the order and the interval', () => {
+sdescribe('GUARD: the budget, the order and the interval', () => {
   it('the replay is skipped, not failed, when the budget does not hold a whole run (the canary and 4 calls a turn); nothing is asked, run, kept or posted, and the next sweep with the budget runs it', async () => {
     r = await rig({ config: on({ budget: { maxModelCalls: runCalls(20) - 1 } }), api: { replays: {} } });
     await seed(r, twenty());
@@ -934,7 +935,7 @@ describe('GUARD: the budget, the order and the interval', () => {
   });
 });
 
-describe('`baseline.enabled: false` (the default) changes nothing', () => {
+sdescribe('`baseline.enabled: false` (the default) changes nothing', () => {
   it('GUARD: no replay, no preflight, no post, no state file, no model call, no key in the run record, no line in the summary; the config default is off', async () => {
     expect(parseConfig({ planeUrl: 'https://plane.example', pacing: { command: ['x'], threadCommand: ['x'] }, checkpointStopFile: '/tmp/x', checkpointReportCommand: ['x'], budget: { maxModelCalls: 1 } }).baseline)
       .toEqual({ enabled: false, maxItems: 26, maxMinutes: 10 });
@@ -968,7 +969,7 @@ describe('`baseline.enabled: false` (the default) changes nothing', () => {
   });
 });
 
-describe('the post: a ledger without the route, a refusal, a failure', () => {
+sdescribe('the post: a ledger without the route, a refusal, a failure', () => {
   it('GUARD: 404 and 501 on the report are "not available": the report is kept for the next sweep, the sweep is ok, and the next sweep posts the SAME run with no model call', async () => {
     for (const first of [404, 501] as const) {
       r = await rig({ config: on(), api: { replays: { post: first } } });
@@ -1059,7 +1060,7 @@ describe('the post: a ledger without the route, a refusal, a failure', () => {
 
 // ── Units ─────────────────────────────────────────────────────────────────────────────
 
-describe('resolvedTurn: the rules, one at a time', () => {
+sdescribe('resolvedTurn: the rules, one at a time', () => {
   const REF = new Date(T0);
   let ord = 0;
   const msg = (speaker: 'self' | 'other', back: number | string | undefined, text: string, more: Partial<StoredThreadMessage> = {}): StoredThreadMessage => ({
@@ -1128,7 +1129,7 @@ describe('resolvedTurn: the rules, one at a time', () => {
   });
 });
 
-describe('dates, the ruler\'s input and the report', () => {
+sdescribe('dates, the ruler\'s input and the report', () => {
   it('absoluteDay reads only a header that says a date; a relative one is null', () => {
     const ref = new Date(2026, 11, 1, 12);
     expect(absoluteDay('Nov 3', ref)).toBe(localDay(new Date(2026, 10, 3)));
@@ -1211,7 +1212,7 @@ describe('dates, the ruler\'s input and the report', () => {
   });
 });
 
-describe('chooseTurns, on a real store', () => {
+sdescribe('chooseTurns, on a real store', () => {
   it('one turn per conversation, newest first', async () => {
     r = await rig({});
     await seed(r, [replied(1, 30), replied(2, 10), unanswered(3, 20)]);
@@ -1232,7 +1233,9 @@ describe('chooseTurns, on a real store', () => {
 });
 
 /** The tuple hash is a hash: a guard against this file comparing two undefined values. */
+sdescribe('the fixture', () => {
 it('the fixture\'s tuple is a hash', async () => {
   r = await rig({});
   expect(tupleHash(TUPLE(r)) as Hex256).toMatch(/^[0-9a-f]{64}$/);
+});
 });

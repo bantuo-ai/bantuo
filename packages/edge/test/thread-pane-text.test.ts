@@ -65,7 +65,7 @@ describe('a thread-search page is read structure first (12/12)', () => {
     expect(p.indexOf('read_page')).toBeGreaterThan(0);
     expect(p.indexOf('read_page')).toBeLessThan(p.indexOf('get_page_text'));
     expect(p.match(/get_page_text/g)).toHaveLength(1);
-    expect(p).not.toMatch(/again/);
+    expect(p).not.toMatch(/get_page_text again/);
     const lp = readerPrompt(list, 'dev');
     expect(lp.indexOf('get_page_text')).toBeLessThan(lp.indexOf('read_page'));
     // The probe asks for one more text, BEFORE the structure, on thread pages only.
@@ -107,7 +107,7 @@ describe('a thread-search page is read structure first (12/12)', () => {
     expect(rep.threadRefused).toEqual({});
     expect(rep.threadsRead).toBe(1);
     expect(rep.threadProbes).toBeUndefined();
-    expect(threadReaders(r).every((e) => !/again/.test(e.prompt!))).toBe(true);
+    expect(threadReaders(r).every((e) => !/get_page_text again/.test(e.prompt!))).toBe(true);
     // The list page: text, then structure. The thread page: structure, then text, and one text only.
     expect(browserReads(r)).toEqual(['get_page_text', 'read_page', 'read_page', 'get_page_text']);
     expect(cliSummary(rep)).not.toContain('thread probe');

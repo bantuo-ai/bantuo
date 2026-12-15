@@ -985,8 +985,15 @@ export class Store {
     return 'new';
   }
 
-  keysInState(state: ItemState): string[] {
-    return (this.db.prepare('select key from item where state = ? order by first_seen, rowid').all(state) as Array<{ key: string }>).map((r) => r.key);
+  /**
+   * The items in a state, oldest first; with `channel`, that channel's only (review of #12658: one store holds every
+   * channel, and a sweep runs one pack, so it must never rule, post or draft another channel's items).
+   */
+  keysInState(state: ItemState, channel?: string): string[] {
+    const rows = channel === undefined
+      ? this.db.prepare('select key from item where state = ? order by first_seen, rowid').all(state)
+      : this.db.prepare('select key from item where state = ? and channel = ? order by first_seen, rowid').all(state, channel);
+    return (rows as Array<{ key: string }>).map((r) => r.key);
   }
 
   /**

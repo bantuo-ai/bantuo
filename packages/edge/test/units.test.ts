@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { linkedin } from '@bantuo/packs';
 import { blindIndex, open, seal } from '../src/crypto.ts';
-import { basisSpans, checkedSpans, holdOf, holdSpan, jsonAnswer, parseExtract, sentSpans, type ExtractOut } from '../src/extract.ts';
+import { basisSpans, checkedSpans, extractorPrompt, holdOf, holdSpan, jsonAnswer, parseExtract, sentSpans, type ExtractOut } from '../src/extract.ts';
 import { INVALID_REASON, kindDecisionTypes, nullRuling, parseRuling, parseRulingResult, RULER_INVALID_CODES, RULER_PROMPT, RULER_PROMPT_HASH, RULER_TOOLS, validateRuling } from '../src/rule.ts';
 import { pace, type CommandResult } from '../src/commands.ts';
 import { parseConfig } from '../src/config.ts';
@@ -37,6 +37,12 @@ const ex = (o: Partial<ExtractOut> = {}): ExtractOut => ({
 });
 
 describe('extractor output', () => {
+  it('the prompt says a reply\'s leading @handles are the people replied to, not its author', () => {
+    // Above the item, in the instructions: the same for every item.
+    const p = extractorPrompt('reply', '@someone Planted reply text.');
+    expect(p.indexOf('Leading @handles at the start of a reply name the people being replied to, not its author')).toBeGreaterThan(-1);
+    expect(p.indexOf('Leading @handles')).toBeLessThan(p.indexOf('ITEM (JSON):'));
+  });
   it('takes the JSON object out of a fenced answer', () => {
     expect(jsonAnswer('```json\n{"a":1}\n```')).toEqual({ a: 1 });
     expect(jsonAnswer('no json')).toBeNull();
@@ -45,7 +51,22 @@ describe('extractor output', () => {
     expect(parseExtract(JSON.stringify(ex()))).not.toBeNull();
     expect(parseExtract(JSON.stringify({ ...ex(), extra: 1 }))).toBeNull();
     expect(parseExtract(JSON.stringify(ex({ instructionFlag: true })))).toBeNull();
-    expect(parseExtract(JSON.stringify(ex({ summary: 'x'.repeat(281) })))).toBeNull();
+    // 12/14 (founder): an over-long summary is cut to the cap at a word boundary, never refused; never longer than the cap.
+    const long = `${'word '.repeat(120)}end`;
+    const cut = parseExtract(JSON.stringify(ex({ summary: long })));
+    expect(cut).not.toBeNull();
+    expect(cut!.summary.length).toBeLessThanOrEqual(280);
+    expect(cut!.summary.endsWith('word…')).toBe(true);
+    expect(long.startsWith(cut!.summary.slice(0, -1))).toBe(true);
+    expect(parseExtract(JSON.stringify(ex({ summary: 'x'.repeat(281) })))!.summary).toBe(`${'x'.repeat(279)}…`);
+    expect(parseExtract(JSON.stringify(ex({ summary: 'short' })))!.summary).toBe('short');
+    // An emoji across the cut is kept whole or dropped whole, never split into a lone surrogate.
+    const emoji = parseExtract(JSON.stringify(ex({ summary: `${'x'.repeat(278)}😀😀` })))!.summary;
+    expect(emoji).toBe(`${'x'.repeat(278)}…`);
+    expect(emoji).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    const dense = parseExtract(JSON.stringify(ex({ summary: '😀'.repeat(200) })))!.summary;
+    expect(dense).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(dense.length).toBeLessThanOrEqual(280);
   });
   it('only spans exactly in the body leave', () => {
     expect(checkedSpans(body, ex())).toHaveLength(1);

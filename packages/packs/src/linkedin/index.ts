@@ -1,7 +1,7 @@
 import type { ChannelPack } from '../types.ts';
 import { LINKEDIN_MANIFEST } from './manifest.ts';
 import { deepLink, START_PAGES } from './pages.ts';
-import { detectWall, parsePage } from './parse.ts';
+import { detectWall, parsePage, threadPaneShown } from './parse.ts';
 import { READER_BROWSER_PIN, READER_MCP_SERVERS, READER_REMOVED_TOOLS, READER_ROLES, READER_TOOLS } from './reader-tools.ts';
 
 export * from './manifest.ts';
@@ -23,4 +23,5 @@ export const linkedinPack: ChannelPack = {
   parse: parsePage,
   detectWall,
   deepLink,
+  threadPaneShown,
 };

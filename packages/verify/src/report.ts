@@ -272,8 +272,18 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  * in turn, text exactly when not `as-written`, the class agreeing with the distance). The class itself is the ledger's
  * word: the verifier has no text to recompute it. It is not a seat's write, so check 7 does not read it. Publish this
  * verifier before any ledger turns BANTUO_REDRAFT or BANTUO_CARD_EDIT on.
+ *
+ * 0.22.0 (12/14, the queue close for answered cards). A minor version: it reads something every earlier version refuses.
+ * It reads core's vocabulary version 8 (`card.closed`: a PLANE event, the ledger's close of an open, unheld card whose item
+ * the person already answered in the channel by hand; ids, a closed reason word, the dropped-check flag and the seat that
+ * asked; no content). Check 2 folds it with core's reducer: only an open card that is not held and not a one-tap card, on an
+ * X item, never while a kill switch covers X, at the word of a seat live at the event's time (the route is not witnessed,
+ * so this rule is what holds the ledger to it); an unanswered blind check dropped exactly as on expiry. It is not the person's act: no answer, mark, case or count reads it.
+ * It is not a seat's write and its route is not witnessed, so check 7 does not read it. A log without it reads exactly as
+ * under 0.21.0, but for the version line. 0.18.0 to 0.21.0 refuse a version-8 log whole in one line ("a newer export
+ * (event vocabulary 8)", exit 1). Publish this verifier before any ledger turns BANTUO_CARD_CLOSE on.
  */
-export const VERIFIER_VERSION = '0.21.0';
+export const VERIFIER_VERSION = '0.22.0';
 
 export interface Report {
   verifier: string;

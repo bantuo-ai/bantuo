@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { HoldsPost, idem, itemIdOf2, ItemsPost, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OutcomesPost, PackPost, parseDecisionType, ReceiptsPost, ReplaysPost, ReplaysPreflightPost, rulingId as coreRulingId, RulingsPost, tupleHash, type Hex256, type ItemId, type Outcome, type PackManifest, type ReplayPreflight, type ReplayReport, RedraftsPost, RedraftsPostUnwitnessed } from '@bantuo/core';
+import { CARD_CLOSES_ROUTE, CardClosesPost, HoldsPost, idem, itemIdOf2, ItemsPost, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OutcomesPost, PackPost, parseDecisionType, ReceiptsPost, ReplaysPost, ReplaysPreflightPost, rulingId as coreRulingId, RulingsPost, tupleHash, type Hex256, type ItemId, type Outcome, type PackManifest, type ReplayPreflight, type ReplayReport, RedraftsPost, RedraftsPostUnwitnessed } from '@bantuo/core';
 
 /** The person and the seats of the fake ledger when it issues receipts. Made up. */
 export const FAKE_PERSON = '0f0e0d0c-0b0a-4908-8706-050403020100';
@@ -93,6 +93,12 @@ export interface FakeApiOptions {
    * the code `reject` gives.
    */
   redraft?: { open: unknown; reject?: (r: Record<string, unknown>) => string | null };
+  /**
+   * Vocabulary version 8: the queue close for answered cards. Absent: the plan does not offer it and the route is 404. An
+   * object: the plan says `capabilities.cardClose`; `POST /v1/cards/close` checks the body with core's schema and answers
+   * each item `taken` (an item this ledger knows), `rejected` `UNKNOWN_ITEM` (one it does not), or the code `reject` gives.
+   */
+  cardClose?: { reject?: (itemId: string) => string | null };
   replays?: 501 | {
     reject?: string; post?: 404 | 501; answerRunId?: string; refuseBody?: { status: 400 | 413; code: unknown };
     preflight?: 'missing' | Record<string, unknown>;
@@ -105,6 +111,8 @@ export class FakeApi {
   /** `contentKeyed`: the word the digest of the item's latest observation carried (only ever `true`). */
   readonly items = new Map<string, { itemId: string; kind: string; contentHash: string; manifestHash: string; contentKeyed?: true }>();
   readonly holds = new Map<string, string>();
+  /** Vocabulary version 8: the item ids this ledger closed the card of (`taken`), in order, each once. */
+  readonly closed: string[] = [];
   /** Cutover gap C6: the re-drafts this ledger took, by `cardId:request`. */
   readonly redrafted = new Map<string, Record<string, unknown>>();
   readonly rulings: unknown[] = [];
@@ -266,7 +274,7 @@ export class FakeApi {
         vocabularyVersion: 1, rules: [], decisionTypes: [], precedents: [], plantedMarkers: [], killSwitch: 'killSwitch' in this.opts ? this.opts.killSwitch : { person: false, channels: { linkedin: false, email: false, x: false } }, cursors: {}, budget: null, labels: {},
         ...((): { capabilities?: Record<string, true> } => {
           // As the real ledger: `contentKeyed` whenever it takes the word (every ledger since K2), `witness` when it issues receipts.
-          const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}), ...(this.opts.redraft ? { redraft: true as const } : {}) };
+          const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}), ...(this.opts.redraft ? { redraft: true as const } : {}), ...(this.opts.cardClose ? { cardClose: true as const } : {}) };
           return Object.keys(caps).length ? { capabilities: caps } : {};
         })(),
       }];
@@ -412,6 +420,19 @@ export class FakeApi {
           this.outcomes.push(x);
           this.seq++;
           return { ...echo, status: 'recorded' };
+        }),
+      }];
+    }
+    if (method === 'POST' && path === CARD_CLOSES_ROUTE && this.opts.cardClose) {
+      const p = CardClosesPost.safeParse(body);
+      if (!p.success) return bad(p.error.issues.map((i) => i.path.join('.')).join(', '));
+      const known = new Set([...this.items.values()].map((i) => i.itemId));
+      return [200, {
+        closes: p.data.closes.map((c) => {
+          const code = this.opts.cardClose!.reject?.(c.itemId) ?? (known.has(c.itemId) ? null : 'UNKNOWN_ITEM');
+          if (code !== null) return { itemId: c.itemId, status: 'rejected', code };
+          if (!this.closed.includes(c.itemId)) this.closed.push(c.itemId);
+          return { itemId: c.itemId, status: 'taken' };
         }),
       }];
     }

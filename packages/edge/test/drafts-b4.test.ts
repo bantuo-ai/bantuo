@@ -7,7 +7,7 @@ import { summary as cliSummary } from '../src/cli.ts';
 import { DEFAULT_BANNED_WORDS, parseConfig } from '../src/config.ts';
 import { corpusOf, DRAFT_INPUT_FENCE, drafterPrompt, DRAFTER_PROMPT, type DrafterInput } from '../src/draft.ts';
 import {
-  bannedPattern, DRAFT_NOTES_MAX_BYTES, loadDraftNotes, NOTES_END, readsAs, ruleHits, ruleKindsOf, slashCanBeDate, standingBlock, unsourcedRuleHits, type DraftRules,
+  bannedPattern, DRAFT_NOTES_MAX_BYTES, loadDraftNotes, NOTES_END, offerLabelsOf, readsAs, ruleHits, ruleKindsOf, slashCanBeDate, standingBlock, unsourcedRuleHits, withOfferMarks, type DraftRules,
 } from '../src/draft-rules.ts';
 import { readSettled } from '../src/settled-log.ts';
 import type { SweepReport } from '../src/sweep.ts';
@@ -388,7 +388,7 @@ describe('the rules check (`ruleHits`, `unsourcedRuleHits`)', () => {
 
 // ── The rules check, in a sweep ──────────────────────────────────────────────────────────
 
-describe('the rules check in a sweep: a draft that breaks a rule is dropped, the ruling and its note go', () => {
+describe('the rules check in a sweep: a draft with a commitment, a date or a banned word is dropped (the ruling and its note go); an offer is marked', () => {
   const NOTE = { wants: 'They want the sweep notes and a call.', stands: 'They wrote last, after his message about the notes.' };
   const runWith = async (draft: string, rules?: Partial<DraftRules>) => {
     r = await rig({ scenario: { pages: pagesOf([NIA]), drafter: { draft, claims: [], ...NOTE } }, config: on(rules ? { rules } : {}) });
@@ -398,21 +398,50 @@ describe('the rules check in a sweep: a draft that breaks a rule is dropped, the
     return { rep, x: rulings(r)[0]! };
   };
 
-  it('an offer draft: no draft, no marks; the ruling carries the note; counted by kind, never the words. THE CARD TEXT is the plane\'s no-draft card', async () => {
-    const { rep, x } = await runWith('Nia, happy to give you early access, and the first month is on us.');
+  it('founder 2026-12-13 (option a): an offer draft is POSTED, each offer a no-source mark; its labels counted locally, never the words', async () => {
+    const draft = 'Nia, happy to give you early access, and the first month is on us.';
+    const { rep, x } = await runWith(draft);
     expect(rep.rulings).toBe(1);
-    expect(x.draft).toBeUndefined();
-    expect(x.draftMarks).toBeUndefined();
+    expect(x.draft).toBe(draft);
     expect(x.contextNote).toEqual({ stands: NOTE.stands, wants: NOTE.wants });
-    expect(rep.drafts).toBe(0);
-    expect(rep.draftsSkipped.rules).toBe(1);
-    expect(rep.draftRuleHits).toEqual({ offer: 1, commitment: 0, date: 0, banned: 0 });
+    // The card's existing unsourced-claim row ("No source: check this before sending.") over each offer.
+    const marked = (x.draftMarks as Array<{ start: number; end: number; source: { kind: string } }>).filter((m) => m.source.kind === 'none').map((m) => draft.slice(m.start, m.end));
+    expect(marked.some((t) => t.includes('happy to give you'))).toBe(true);
+    expect(marked.some((t) => t.includes('early access'))).toBe(true);
+    expect(marked.some((t) => t.includes('month is on us'))).toBe(true);
+    expect(rep.drafts).toBe(1);
+    expect(rep.draftsSkipped.rules).toBe(0);
+    expect(rep.draftRuleHits).toEqual({ offer: 0, commitment: 0, date: 0, banned: 0 });
+    expect(rep.draftOfferMarks).toEqual({ drafts: 1, labels: { 'offer:happy-to-give': 1, 'offer:early-access': 1, 'offer:on-us': 1 } });
     const cli = cliSummary(rep);
-    expect(cli).toContain('rules 1');
-    expect(cli).toContain('  drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): 1 (offer 1, commitment 0, date or time 0, banned word 0)');
-    // Such a ruling (a note, no draft) is the card the plane pins in t4-cards.test.ts ("no draft: one line says so, and
-    // the note is still shown"): `<p id="no-draft">No draft for this one.</p>` under "Draft reply", the note above it.
-    for (const o of [...localOut(r!, rep), ...r!.api.requests.map((q) => q.raw)]) { expect(o).not.toContain('early access'); expect(o).not.toContain('on us'); }
+    expect(cli).toContain('rules 0');
+    expect(cli).toContain('  drafts with an offer marked: 1 (offer:early-access 1, offer:happy-to-give 1, offer:on-us 1); posted, each offer marked "No source: check this before sending."');
+    expect(cli).not.toContain('drafts dropped by the drafting rules');
+    // The words stay local: the labels are in the run record, the offer's words in no local output and in no request but the draft itself.
+    expect(localOut(r!, rep)[0]).toContain('"offer:early-access": 1');
+    for (const o of localOut(r!, rep)) { expect(o).not.toContain('early access'); expect(o).not.toContain('on us'); }
+  });
+
+  it('withOfferMarks as a unit: a mark the offer overlaps is taken in (no source); offsets map back through curly quotes, extra spaces and a zero-width character', () => {
+    const draft = 'Nia,  we’ll  show you the fr​ee trial. $49 a month.';
+    const hits = ruleHits(draft, { ...RULES_OFF, offers: true });
+    expect(offerLabelsOf(hits)).toEqual(['offer:free', 'offer:we-can-show-you', 'offer:free-access', 'offer:trial', 'offer:amount']);
+    const fact = { start: draft.indexOf('$49'), end: draft.indexOf('$49') + 3, source: { kind: 'span' as const, text: 'it is $49' } };
+    const marks = withOfferMarks(draft, [fact], hits);
+    expect(marks.map((m) => draft.slice(m.start, m.end))).toEqual(['we’ll  show you', 'fr​ee trial', '$49']);
+    expect(marks.every((m) => m.source.kind === 'none')).toBe(true);
+    // Founder 12/14: an offer mark says so (a fixed word); the fact mark the offer took in became an offer mark.
+    expect(marks.map((m) => (m.source.kind === 'none' ? m.source.why : 'span'))).toEqual(['offer', 'offer', 'offer']);
+    expect(withOfferMarks(draft, [fact], [])).toEqual([fact]);
+  });
+
+  it('an offer AND a commitment: still dropped (the commitment drops it); the offer is counted beside it', async () => {
+    const { rep, x } = await runWith("Nia, happy to give you early access. Let's meet and talk it over.");
+    expect(x.draft).toBeUndefined();
+    expect(rep.draftsSkipped.rules).toBe(1);
+    expect(rep.draftRuleHits).toEqual({ offer: 1, commitment: 1, date: 0, banned: 0 });
+    expect(rep.draftOfferMarks).toBeUndefined();
+    expect(cliSummary(rep)).toContain('  drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): 1 (commitment 1, date or time 0, banned word 0; an offer too in 1)');
   });
 
   it('a commitment from HER message: dropped (her Thursday may be repeated, her "hop on a call" never sources one)', async () => {

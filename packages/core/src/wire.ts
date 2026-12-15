@@ -743,9 +743,16 @@ export function cleanMarkSourceText(raw: unknown): string | undefined {
  * valid and is stored and hashed exactly as before. Content, kept with the mark.
  */
 export const MARK_SOURCE_BY = ['self', 'other'] as const;
+/**
+ * `why` on a mark with no source (founder 12/14): `offer` when the edge's drafting rules marked
+ * an offer there (the card then says so instead of only "No source"). Absent: not stated (every
+ * mark before the field existed, and a plain unsourced claim); such a payload is valid and is
+ * stored and hashed exactly as before. A fixed word, never the draft's text.
+ */
+export const MARK_NONE_WHY = ['offer'] as const;
 export const DraftMarkSource = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('span'), text: z.string().min(1).max(CAPS.span), by: z.enum(MARK_SOURCE_BY).optional() }),
-  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('none'), why: z.enum(MARK_NONE_WHY).optional() }),
 ]);
 export type DraftMarkSource = z.infer<typeof DraftMarkSource>;
 
@@ -978,8 +985,35 @@ export const CHECK_OUTCOMES = ['match', 'mismatch', 'unscored'] as const;
 export type CheckOutcome = (typeof CHECK_OUTCOMES)[number];
 
 /** T3: a card's states (design, "Cards"). */
-export const CARD_STATES = ['open', 'deferred', 'parked', 'done', 'declined', 'expired'] as const;
+export const CARD_STATES = ['open', 'deferred', 'parked', 'done', 'declined', 'expired', 'closed'] as const;
 export type CardState = (typeof CARD_STATES)[number];
+
+/**
+ * Vocabulary version 8 (12/14, founder: "build the queue close for answered cards"): why the PLANE closed a card that the
+ * person did not mark (`card.closed`). One word: `answered-in-channel`, the edge read that the person had already answered
+ * the item in the channel itself, by hand (on X: his own reply to the post). It is not the person's verdict and is
+ * counted as none: no answer, no mark, no check, no case.
+ */
+export const CARD_CLOSE_REASONS = ['answered-in-channel'] as const;
+/**
+ * The channels whose cards the plane may close (vocabulary version 8): X only, the one channel whose sweep reads the
+ * person's own replies. Core's fold refuses a close on any other channel's item, so the verifier does too.
+ */
+export const CARD_CLOSE_CHANNELS = ['x'] as const;
+export type CardCloseReason = (typeof CARD_CLOSE_REASONS)[number];
+/** The route a seat asks the plane to close cards on (vocabulary version 8). Not a witnessed route. */
+export const CARD_CLOSES_ROUTE = '/v1/cards/close';
+/** At most this many items in one `POST /v1/cards/close`. */
+export const CARD_CLOSES_PER_POST = 100;
+/**
+ * One close the edge asks for: the plane's own item id and the reason word. Nothing else: no text, no channel id, no
+ * handle. Strict, so nothing else can ride in.
+ */
+export const CardClose = z.strictObject({ itemId: uuid, reason: z.enum(CARD_CLOSE_REASONS) });
+export type CardClose = z.infer<typeof CardClose>;
+export const CardClosesPost = z.strictObject({ closes: z.array(CardClose).min(1).max(CARD_CLOSES_PER_POST) })
+  .refine((b) => new Set(b.closes.map((c) => c.itemId)).size === b.closes.length, { message: 'an item is named once', path: ['closes'] });
+export type CardClosesPost = z.infer<typeof CardClosesPost>;
 /** Why a card was updated in place. */
 export const CARD_UPDATE_REASONS = ['ruling', 'held', 'released', 'changed'] as const;
 

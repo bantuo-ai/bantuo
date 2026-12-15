@@ -18,6 +18,7 @@ import { CONTENT_HASH_UNKEYED_LINE, EDGE_CONTENT_UNKEYED, unkeyedWritesNotice, w
 import { fakeSeatOf } from './fake-api.ts';
 import { clearColumns, guessAttack, rawBytes, rawGuessAttack, rawNeedles, unkeyedGuesses } from './guess-attack.ts';
 import { plantedItems, rig, type Rig, type Scenario } from './harness.ts';
+import { sdescribe } from './shard.ts';
 
 /**
  * The keyed content hash (12/7), the edge's side: the construction, the store's move to it,
@@ -111,7 +112,7 @@ const changeOne = (x: Rig, word: string) => {
 
 // ── The construction ────────────────────────────────────────────────────────────────
 
-describe('the keyed content hash: how it is made', () => {
+sdescribe('the keyed content hash: how it is made', () => {
   const K = Buffer.alloc(32, 9);
   const raw = { kind: 'comment', body: 'A made-up comment about a made-up post.' };
 
@@ -171,7 +172,7 @@ describe('the keyed content hash: how it is made', () => {
 
 // ── What a sweep sends ──────────────────────────────────────────────────────────────
 
-describe('what a sweep sends', () => {
+sdescribe('what a sweep sends', () => {
   it('GUARD: every new item is hashed keyed and stored as scheme 2; the word `contentKeyed: true` rides on its digest only when the plan says the ledger takes it', async () => {
     r = await rig();
     const rep = await r.run();
@@ -273,7 +274,7 @@ describe('what a sweep sends', () => {
 
 // ── The store's move to keyed hashes ────────────────────────────────────────────────
 
-describe('the one-time migration of a store made before the keyed hash', () => {
+sdescribe('the one-time migration of a store made before the keyed hash', () => {
   const K = Buffer.alloc(32, 5);
   const H = 'a'.repeat(64);
   const flags = () => ({ triggerHits: [], firstOfKind: false, personWritten: false });
@@ -456,7 +457,7 @@ describe('the one-time migration of a store made before the keyed hash', () => {
 
 // ── The other uses of the hash, across the boundary ─────────────────────────────────
 
-describe('a row first read before the keyed build keeps working: its watch, its thread read, the no-reply rule', () => {
+sdescribe('a row first read before the keyed build keeps working: its watch, its thread read, the no-reply rule', () => {
   const L = linkedin;
   type Pane = Parameters<typeof L.plantedThreadSearch>[0];
   type Row = { name: string; date: string; preview: string; unread?: boolean };
@@ -668,7 +669,7 @@ describe('a row first read before the keyed build keeps working: its watch, its 
 
 // ── Witnessing: no unkeyed row is sent as an observation ────────────────────────────
 
-describe('witnessing: a row first read before the keyed build is never sent as an observation', () => {
+sdescribe('witnessing: a row first read before the keyed build is never sent as an observation', () => {
   const witnessedOld = async (o: { config?: Record<string, unknown>; api?: Record<string, unknown> } = {}) => rig({ config: { ...ON, ...o.config }, api: { witness: {}, ...OLD_LEDGER, ...o.api } });
   /** Everything a witnessed re-send must be: taken (never refused), with the word, and keyed. */
   const allKeyed = (x: Rig, from: number, n: number) => {
@@ -983,7 +984,7 @@ describe('witnessing: a row first read before the keyed build is never sent as a
 
 // ── A new seat on the same store ────────────────────────────────────────────────────
 
-describe('a new seat on the same store', () => {
+sdescribe('a new seat on the same store', () => {
   it.each([[true, 'duplicate'], [false, 'unchanged']] as const)('GUARD: the store key is the same, so the hash is: an item sent again under a new seat is answered as the SAME content (witnessing %s: `%s`), never `changed`', async (witnessing, status) => {
     r = await rig({ config: witnessing ? ON : {}, api: witnessing ? { witness: {} } : {} });
     await r.run();
@@ -1013,7 +1014,7 @@ describe('a new seat on the same store', () => {
 
 // ── The status command ──────────────────────────────────────────────────────────────
 
-describe('bantuo-edge content-hash status', () => {
+sdescribe('bantuo-edge content-hash status', () => {
   const never = (): never => { throw new Error('the status command must not ask for a secret'); };
   const HOUR_AGO = { now: () => new Date(Date.now() - 3600e3) };
   /** What the command says of the settled logs written before `before` (null: all of them). */
@@ -1118,7 +1119,7 @@ describe('bantuo-edge content-hash status', () => {
 
 // ── The store's files hold no replaced hash ─────────────────────────────────────────
 
-describe('a replaced unkeyed hash is gone from the BYTES of the store\'s files, not only from its rows', () => {
+sdescribe('a replaced unkeyed hash is gone from the BYTES of the store\'s files, not only from its rows', () => {
   const KINDS = linkedinPack.manifest.kinds.map((k) => k.kind);
   /** The store's own files (the database, its write-ahead file, its index) and the journal's. */
   const storeFiles = (x: Rig) => rawBytes(x.config.dataDir, (f) => /\/(store\.sqlite|witness\.db)(-wal|-shm)?$/.test(f));
@@ -1237,7 +1238,7 @@ describe('a replaced unkeyed hash is gone from the BYTES of the store\'s files, 
 
 // ── An older build run on the store again ───────────────────────────────────────────
 
-describe('a build from before the keyed hash, run on a store this build has keyed (never to be done; the store catches it)', () => {
+sdescribe('a build from before the keyed hash, run on a store this build has keyed (never to be done; the store catches it)', () => {
   /** The statement the build before the keyed hash runs for a row it reads as changed (its `Store.upsert`), word for word. */
   const OLD_UPDATE = `update item set kind = ?, deep_link = ?, thread_ref = ?, manifest_hash = ?, party_key = ?, party_enc = ?,
         body_enc = ?, content_hash = ?, flags = ?, received_at = ?, last_seen = ?, state = 'new', item_id = null,
@@ -1286,7 +1287,7 @@ describe('a build from before the keyed hash, run on a store this build has keye
   });
 });
 
-describe('after an older build wrote to the store, this build rebuilds the file', () => {
+sdescribe('after an older build wrote to the store, this build rebuilds the file', () => {
   it('GUARD: an unkeyed hash an older build wrote into a row and then left behind in the file\'s unused space (it deleted the row) is taken out by this build\'s next open', async () => {
     r = await rig();
     await r.run();
@@ -1321,7 +1322,7 @@ describe('after an older build wrote to the store, this build rebuilds the file'
 
 // ── The guessing test ───────────────────────────────────────────────────────────────
 
-describe('the guessing test: someone who holds the kinds and the texts, and no key', () => {
+sdescribe('the guessing test: someone who holds the kinds and the texts, and no key', () => {
   const KINDS = linkedinPack.manifest.kinds.map((k) => k.kind);
   /**
    * A planted sweep with witnessing on, threads read, then one more sweep; a watch is kept for every ruling the ledger

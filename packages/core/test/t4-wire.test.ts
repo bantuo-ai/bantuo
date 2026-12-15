@@ -182,6 +182,17 @@ describe('the draft\'s source marks', () => {
     expect(DraftMark.safeParse({ start: 0, end: 5, source: { kind: 'span' } }).success).toBe(false);
   });
 
+  it('a mark with no source may say why (`why`: offer, founder 12/14); optional, a fixed word only, never on a span', () => {
+    const p = DraftMark.safeParse({ start: 0, end: 5, source: { kind: 'none', why: 'offer' } });
+    expect(p.success && p.data.source).toEqual({ kind: 'none', why: 'offer' });
+    expect(refusal({ draft: DRAFT, draftMarks: [{ start: 0, end: 5, source: { kind: 'none', why: 'offer' } }] })).toBeNull();
+    for (const bad of [{ why: 'free text' }, { why: '' }, { why: null }, { why: 1 }]) expect(DraftMark.safeParse({ start: 0, end: 5, source: { kind: 'none', ...bad } }).success, JSON.stringify(bad)).toBe(false);
+    expect(DraftMark.safeParse({ start: 0, end: 5, source: { kind: 'span', text: 'q', why: 'offer' } }).success).toBe(false);
+    // Absent, a mark is exactly what it was: it parses to the same object (stored and hashed as before).
+    const plain = DraftMark.safeParse({ start: 0, end: 5, source: { kind: 'none' } });
+    expect(plain.success && plain.data.source).toEqual({ kind: 'none' });
+  });
+
   it('a span source may say whose words it quotes (`by`: self or other); optional, and absent it changes nothing (M4)', () => {
     const src = { kind: 'span', text: 'does Thursday at 3 work?' };
     for (const by of ['self', 'other']) {
@@ -246,8 +257,8 @@ describe('the ruling event: hasContextNote and unsourcedMarks', () => {
   const withPayload = (over: Record<string, unknown>) => ({ ...rec(), payload: { ...rec().payload, ...over } });
 
   it('the vocabulary gained no name in T4 (version 2 is one later name), the payload lints clean, and the draft events stay reserved', () => {
-    expect(VOCABULARY_VERSION).toBe(7); // 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
-    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'] });
+    expect(VOCABULARY_VERSION).toBe(8); // 12/14: version 8 added `card.closed` (the queue close for answered cards); 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'] });
     expect(lintVocabulary()).toEqual([]);
     for (const t of ['draft.replaced'] as const) {
       expect(EVENTS[t].payload, t).toBeNull();

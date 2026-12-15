@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { CHANNELS } from './ids.ts';
 import { p } from './payload.ts';
 import {
-  Answer, CAPS, CARD_ASKS, CARD_UPDATE_REASONS, CHECK_DRAW_REASONS, CHECK_OUTCOMES, DRAFT_CLASSES, EDGE_CHECK_CODES, EPOCH_ABANDON_REASONS, HOLD_REASONS,
+  Answer, CAPS, CARD_ASKS, CARD_CLOSE_REASONS, CARD_UPDATE_REASONS, CHECK_DRAW_REASONS, CHECK_OUTCOMES, DRAFT_CLASSES, EDGE_CHECK_CODES, EPOCH_ABANDON_REASONS, HOLD_REASONS,
   OUTCOME_BASES, PATTERN_MUTUALS, REREAD_PICKS, SHAPED_BY, VERDICTS, VERDICT_REASONS, WHOLE_SECOND,
 } from './wire.ts';
 import { draftClassRefusal } from './outcome.ts';
@@ -114,10 +114,21 @@ import { EDIT_SOURCES, EDITS_PER_CARD_MAX, editClassAgrees } from './edit.ts';
  * group, `draft.edited`, before 0.21.0 was published, so one verifier release reads all three. Its actors narrow from
  * `seat`, `plane` to `plane` (the card's edit; an edit seen in the channel by a seat is not built) and its content from
  * `required` to `optional` (none for an edit back to the draft).
+ *
+ * VERSION 8 (12/14, the founder: "build the queue close for answered cards"). One NAME was added: `card.closed`, written by
+ * the PLANE when a seat says the person already answered the card's item in the channel itself, by hand (the X sweep reads
+ * his own replies). No reserved name fits it (a close that is nobody's verdict), so the version is 8. It closes an open,
+ * unheld card that is not a one-tap card; it is NOT the person's act: no answer, no mark, no check outcome and no
+ * adaptation case reads it (they read `card.acted`, `check.answered` and `check.reread`, and a card's `done` state), and an
+ * unanswered blind check on the card is dropped exactly as an expiry drops it. Ids, a closed reason word, the dropped flag
+ * and the seat that asked; no content. Nothing else changed: a version-7 log is a version-8 log, and `vocabularyVersionOf`
+ * says 8 only for a log that holds one. A verifier that reads versions 1 to 7 (0.21.0 and before) refuses a version-8 log
+ * whole in one line ("a newer export (event vocabulary 8)"): the verifier that reads it (0.22.0) is published BEFORE any
+ * ledger writes one (the plane writes it only while BANTUO_CARD_CLOSE is on).
  */
-export const VOCABULARY_VERSION = 7;
-/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`; a version-5 log has no `killswitch.on` or `killswitch.off`. */
-export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6, 7] as const;
+export const VOCABULARY_VERSION = 8;
+/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`; a version-5 log has no `killswitch.on` or `killswitch.off`; a version-7 log has no `card.closed`. */
+export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 /** The most restores one log may record (`log.restored`). */
 export const LOG_RESTORES_MAX = 1000;
 /** The most times a log may switch adaptation. */
@@ -399,6 +410,20 @@ const payloads = {
     checkDropped: z.boolean(),
   }),
   /**
+   * Vocabulary version 8: the PLANE closed the card because a seat said the person already answered its item in the
+   * channel itself, by hand (`reason`; on X, his own reply). Not the person's act and never counted as one. `checkDropped`
+   * as on `card.expired`: an unanswered blind check is dropped, never read as agreement. `seatId` is the seat that asked.
+   * No content. The key is `card-closed:<cardId>`.
+   */
+  'card.closed': z.strictObject({
+    cardId: p.uuid(),
+    itemId: p.uuid(),
+    rulingId: p.hex256().nullable(),
+    reason: z.enum(CARD_CLOSE_REASONS),
+    checkDropped: z.boolean(),
+    seatId: p.uuid(),
+  }),
+  /**
    * T3: a blind answer (I4: a person only). `outcome` is recomputed by the fold from the
    * ruling and `answerAction`; a payload that disagrees is refused.
    */
@@ -655,6 +680,8 @@ export const EVENTS = {
   'card.deferred': { group: 'cards', actors: ['person'], payload: payloads['card.deferred'], content: 'none' },
   'card.declined': { group: 'cards', actors: ['person'], payload: payloads['card.declined'], content: 'none' },
   'card.expired': { group: 'cards', actors: ['plane'], payload: payloads['card.expired'], content: 'none' },
+  // Vocabulary version 8 (12/14): the plane closed the card; the person answered its item in the channel by hand. No content.
+  'card.closed': { group: 'cards', actors: ['plane'], payload: payloads['card.closed'], content: 'none' },
   // Checks
   'check.drawn': { group: 'checks', actors: ['plane'], payload: payloads['check.drawn'], content: 'none' },
   'check.answered': { group: 'checks', actors: ['person'], payload: payloads['check.answered'], content: 'none' },
@@ -730,14 +757,15 @@ export const IMPLEMENTED_EVENT_TYPES = Object.keys(payloads) as ImplementedEvent
 export type PayloadOf<T extends ImplementedEventType> = z.infer<(typeof payloads)[T]>;
 
 /** The event types each later vocabulary version added. Version 1 is every other name. */
-export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'] };
+export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'] };
 
 /**
  * The lowest vocabulary version that holds every one of these event types: what an export
  * states for its log. 1 for a log with no `epoch.abandoned`, whatever version wrote it; 4
  * only for a log that holds a `receipt.issued` or a `log.restored` (and no `skips.reported`);
  * 5 only for a log that holds a `skips.reported` (and no `killswitch.*`); 6 only for a log that holds a `killswitch.on` or
- * a `killswitch.off` (and no `draft.*`); 7 only for a log that holds a `draft.redraft_requested`, a `draft.redrafted` or a `draft.edited`.
+ * a `killswitch.off` (and no `draft.*`); 7 only for a log that holds a `draft.redraft_requested`, a `draft.redrafted` or a `draft.edited`
+ * (and no `card.closed`); 8 only for a log that holds a `card.closed`.
  */
 export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY_VERSIONS)[number] {
   const v2 = EVENT_TYPES_SINCE[2] as readonly string[];
@@ -746,10 +774,12 @@ export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY
   const v5 = EVENT_TYPES_SINCE[5] as readonly string[];
   const v6 = EVENT_TYPES_SINCE[6] as readonly string[];
   const v7 = EVENT_TYPES_SINCE[7] as readonly string[];
+  const v8 = EVENT_TYPES_SINCE[8] as readonly string[];
   let v: (typeof VOCABULARY_VERSIONS)[number] = 1;
   for (const t of types) {
-    if (v7.includes(t)) return 7;
-    if (v6.includes(t)) v = 6;
+    if (v8.includes(t)) return 8;
+    if (v7.includes(t)) v = 7;
+    else if (v6.includes(t) && v < 6) v = 6;
     else if (v5.includes(t) && v < 5) v = 5;
     else if (v4.includes(t) && v < 4) v = 4;
     else if (v3.includes(t) && v < 3) v = 3;

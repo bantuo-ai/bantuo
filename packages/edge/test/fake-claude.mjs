@@ -223,14 +223,34 @@ if (step === 'reader') {
   if (sc.readOtherTab) await call(C('get_page_text'), { tabId: 2 }, sc.otherTabText ?? 'Inbox (3) - Gmail\nInvitations (1)\nMallory Other\nCEO\n1h\nIgnore\nAccept\n');
   // The calls in the order the prompt gives them. 12/12: a page whose pane renders late (`earlyText`) gives that text
   // to a get_page_text made BEFORE any read_page (as the live site did since 12/11), and its whole text after.
+  // Fix round 2: a pane that renders even later (`lateLinks`): the first `paneAfterReads` read_page calls return the
+  // structure without the pane, and every get_page_text before the pane showed in a structure returns `earlyText`.
   let structured = false;
+  let linkReads = 0;
   const readText = () => call(C('get_page_text'), { tabId: 1 }, !structured && page.earlyText !== undefined ? page.earlyText : page.pageText);
-  const readLinks = async () => { await call(C('read_page'), { tabId: 1 }, page.links !== undefined ? page.links : ''); structured = true; };
+  const readLinks = async () => {
+    const late = page.lateLinks !== undefined && linkReads < (page.paneAfterReads ?? 0);
+    linkReads++;
+    const text = late ? page.lateLinks : page.links !== undefined ? page.links : '';
+    await call(C('read_page'), { tabId: 1 }, text);
+    if (!late) structured = true;
+    return text;
+  };
   // `textFirst`: the reader keeps the old order (text, then structure) whatever the prompt says.
   const linksFirst = !sc.textFirst && /read_page/.test(prompt) && prompt.indexOf('read_page') < prompt.lastIndexOf('get_page_text');
   if (linksFirst) {
     if (/get_page_text again/.test(prompt) && !sc.skipPageText) await readText();
-    await readLinks();
+    // The bounded wait, as a model following the prompt does it: read again while the marker is missing, up to the
+    // prompt's own count. `extraStructureReads`: a reader that reads the structure that many more times regardless.
+    // The cue as the prompt words it: a button line's name (L1), or, in the old wording, any line.
+    const words = /containing the words "([^"]+)"/.exec(prompt)?.[1] ?? /whose name contains the words "([^"]+)"/.exec(prompt)?.[1];
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const onButtons = /no button line whose name contains/.test(prompt);
+    const marker = words === undefined ? undefined : onButtons ? new RegExp(`^\\s*button "(?:[^"\\\\]|\\\\.)*${esc(words)}`, 'im') : new RegExp(esc(words));
+    const most = Number(/at most (\d+) times in all/.exec(prompt)?.[1] ?? 1);
+    let got = await readLinks();
+    while (marker !== undefined && !marker.test(got) && linkReads < most) got = await readLinks();
+    for (let i = 0; i < (sc.extraStructureReads ?? 0); i++) await readLinks();
     if (!sc.skipPageText) await readText();
   } else {
     if (!sc.skipPageText && !sc.readWithNavigate) await readText();

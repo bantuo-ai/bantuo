@@ -973,12 +973,12 @@ export async function outcomeStep(c: OutcomeCtx, plan: OutcomePlan): Promise<voi
       try {
         if (type === 'no-reply') {
           // The row's P2 read as the list offered it (the other person last), for a conversation already bound.
-          page = { ...offer, thread: { ...target, selfProfile: self!, bound: true } };
+          page = { ...offer, thread: { ...target, selfProfile: self!, ...(cfg.self.memberIds ? { selfAliases: cfg.self.memberIds } : {}), bound: true } };
         } else {
           const binding = linkedin.threadBinding({ boundThreadId: snap.threadId!, boundProfile: snap.profile!, anchor: { hash: snap.anchor! } });
           if (!binding) throw new Error('no binding');
           const built = linkedin.threadSearchPage(target.itemRef, target.sender, target.preview, 'self', binding);
-          page = { ...built, thread: { ...built.thread!, selfProfile: self! } };
+          page = { ...built, thread: { ...built.thread!, selfProfile: self!, ...(cfg.self.memberIds ? { selfAliases: cfg.self.memberIds } : {}) } };
         }
       } catch {
         // No page can be built from what is stored: this ruling is never confirmed by a read.

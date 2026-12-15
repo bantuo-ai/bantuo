@@ -21,6 +21,7 @@ import {
 import { FAKE_PERSON, fakeSeatOf } from './fake-api.ts';
 import { plantedBodies, plantedItems, rig, type Rig } from './harness.ts';
 import { AT, fingerprint, fixedRig } from './witness-helpers.ts';
+import { sdescribe } from './shard.ts';
 
 /**
  * The edge as witness, piece 3: the journal of receipts, behind `witness.enabled` (default
@@ -68,7 +69,7 @@ const changeOne = (x: Rig, word: string) => {
 };
 const receiptOfRow = (f: ReceiptsFile, route: string, i = 0) => posts(f, route).at(i)!.answer!.receipt!;
 
-describe('a witnessing sweep', () => {
+sdescribe('a witnessing sweep', () => {
   it('GUARD: hello first; every request journaled and answered with a receipt; and a sweep with nothing new sends ONE witnessed request, the hello', async () => {
     r = await witnessed();
     const rep = await r.run();
@@ -256,7 +257,7 @@ describe('a witnessing sweep', () => {
   });
 });
 
-describe('the capability gate and the refusals', () => {
+sdescribe('the capability gate and the refusals', () => {
   it('GUARD: witness fields are sent only when the switch is on AND the plan says the ledger issues receipts; off against such a ledger, one line says so', async () => {
     r = await rig({ api: { witness: {} } });
     const rep = await r.run();
@@ -421,7 +422,7 @@ describe('the capability gate and the refusals', () => {
   });
 });
 
-describe('a journal that is gone, empty or not a journal', () => {
+sdescribe('a journal that is gone, empty or not a journal', () => {
   const broken: Array<[string, (file: string) => void]> = [
     ['deleted', (file) => { for (const ext of ['', '-wal', '-shm']) rmSync(`${file}${ext}`, { force: true }); }],
     ['cut to zero bytes', (file) => { for (const ext of ['-wal', '-shm']) rmSync(`${file}${ext}`, { force: true }); truncateSync(file, 0); }],
@@ -502,7 +503,7 @@ describe('a journal that is gone, empty or not a journal', () => {
   });
 });
 
-describe('post ids, retries and requests with no answer', () => {
+sdescribe('post ids, retries and requests with no answer', () => {
   it('GUARD: one post id per request; a retry is the same bytes under the same id and gets the first receipt, which is still the newest', async () => {
     r = await witnessed({ api: { loseAnswer: { '/v1/items': 1 } } });
     const rep = await r.run();
@@ -791,7 +792,7 @@ describe('post ids, retries and requests with no answer', () => {
   });
 });
 
-describe('the session, by itself', () => {
+sdescribe('the session, by itself', () => {
   const tmp = async () => { r = await witnessed(); return r; };
   const stubStore = (calls: string[] = []): WitnessStore => ({
     witnessObservationOf: () => null, putPending: () => undefined, getPending: () => null, dropPending: () => undefined, dropPendingExcept: () => 0,
@@ -969,7 +970,7 @@ describe('the session, by itself', () => {
   });
 });
 
-describe('what the store remembers of a restore', () => {
+sdescribe('what the store remembers of a restore', () => {
   it('GUARD: "applied" is kept by the restore row\'s own link: a new journal\'s restore, at the same row number as one of the journal that was lost, is still applied', async () => {
     r = await witnessed();
     const x = r;
@@ -1001,7 +1002,7 @@ describe('what the store remembers of a restore', () => {
   });
 });
 
-describe('adopted items, a new seat, and a sweep that does not witness', () => {
+sdescribe('adopted items, a new seat, and a sweep that does not witness', () => {
   it('GUARD: an item the ledger already knew under another id is journaled as adopted, and nothing fails', async () => {
     r = await witnessed();
     await r.run();
@@ -1090,7 +1091,7 @@ describe('adopted items, a new seat, and a sweep that does not witness', () => {
   });
 });
 
-describe('a ledger restored from a backup', () => {
+sdescribe('a ledger restored from a backup', () => {
   it('GUARD: the hello\'s answer says so; the lost items are sent again with their ORIGINAL nonce and an explicit after null, and never pass the ruler again', async () => {
     r = await witnessed();
     const x = r;
@@ -1379,7 +1380,7 @@ describe('a ledger restored from a backup', () => {
   });
 });
 
-describe('a restore the request\'s own receipt does not show', () => {
+sdescribe('a restore the request\'s own receipt does not show', () => {
   it('GUARD: the hello goes before any open row: an open outcomes row sent again cannot move the newest receipt and hide a restore that lost a later one', async () => {
     r = await witnessed({ config: { ...ONE_TRY, outcomes: { enabled: true } }, api: { outcomes: {} } });
     const x = r;
@@ -1576,7 +1577,7 @@ describe('a restore the request\'s own receipt does not show', () => {
   });
 });
 
-describe('a restore the journal cannot account for: after a gap, everything goes again unless the journal covers it', () => {
+sdescribe('a restore the journal cannot account for: after a gap, everything goes again unless the journal covers it', () => {
   it('GUARD: the journal was lost and the ledger restored BEFORE the new journal\'s first hello: that hello names no receipt, and everything goes again', async () => {
     r = await witnessed();
     const x = r;
@@ -1649,7 +1650,7 @@ describe('a restore the journal cannot account for: after a gap, everything goes
   });
 });
 
-describe('the commands', () => {
+sdescribe('the commands', () => {
   it('GUARD: receipts export writes the whole journal, the same bytes for the same journal, 0600, and the file passes core\'s schema and chains', async () => {
     r = await witnessed({ config: { outcomes: { enabled: true } }, api: { outcomes: {} } });
     await r.run();

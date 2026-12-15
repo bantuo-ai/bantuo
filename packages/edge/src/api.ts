@@ -51,6 +51,15 @@ export function planTakesSkipLine(plan: unknown): boolean {
 }
 
 /**
+ * Whether a sweep plan says its ledger takes the queue close for answered cards (`capabilities.cardClose === true`;
+ * vocabulary version 8). Only then does an X sweep post `POST /v1/cards/close`: a ledger without it has no such route.
+ */
+export function planTakesCardClose(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { cardClose?: unknown }).cardClose === true;
+}
+
+/**
  * Whether a sweep plan says its ledger takes re-drafts (`capabilities.redraft === true`; cutover gap C6). Only then does the
  * edge read the open requests and answer them: a ledger without it has no such routes.
  */

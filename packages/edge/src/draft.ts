@@ -72,6 +72,7 @@ Step 2. Then write "draft": the reply, in the person's own voice.
   - When a fact the reply needs is missing, ask the other person ONE question for it. Do not guess.
   - When the person's own past replies show that they politely decline this kind of request, decline politely in the same way.
   - Plain text only: no markdown, and no placeholders such as [name] or <date>.
+  - When the input has "maxChars", the whole draft fits in that many characters, counting every link as 23. When it has "inReplyTo", the message answers that post ("by": "person" means the person wrote it): reply in the context of that post.
 Then list "claims": every part of the draft that states a fact (a name, a number, a date or a time, a price, a link, an email address, something that was said or agreed). For each one, "quote" is that part copied exactly from your draft, and "source" is the words that support it, copied exactly from the "text" of ONE message in the input (or from "body"), or null when no message supports it. Never give the summary or a field as a source.
 
 Answer with exactly one JSON object and nothing else, with exactly these four keys:
@@ -83,8 +84,8 @@ DRAFT INPUT (JSON):
 /** The drafter's prompt hash (its instructions, not the conversation). Goes in the run record and the settled log's local note. */
 export const DRAFTER_PROMPT_HASH = sha256Hex(DRAFTER_PROMPT);
 
-/** The kinds a draft is made for (C4): a reply to a message, a reply to a comment. */
-export const DRAFT_KINDS: readonly string[] = ['dm', 'comment'];
+/** The kinds a draft is made for (C4): a reply to a message, a reply to a comment; X (12/14): a reply to an X reply, mention or quote. */
+export const DRAFT_KINDS: readonly string[] = ['dm', 'comment', 'reply', 'mention', 'quote'];
 /** The would-be action that says a reply is due (the manifest's `reply` answer). */
 export const REPLY_ACTION = 'reply';
 
@@ -113,6 +114,10 @@ export interface DrafterInput {
   readonly typicalReplyChars: number | null;
   /** `comment`: the item's own text (the comment and what the page gives of the post), cut to `draft.recentChars`. */
   readonly body?: string;
+  /** X (12/14): the post the item answers (for a quote, the quoted post), when the read had it; `by` says who wrote it. */
+  readonly inReplyTo?: { readonly by: 'person' | 'other'; readonly text: string };
+  /** X (12/14): the longest the draft may be, in X's count (a link counts 23 characters). */
+  readonly maxChars?: number;
 }
 
 /** One text a claim may be checked against, and whose words it is. */
@@ -124,6 +129,12 @@ export interface CorpusMessage {
   readonly shown: boolean;
   /** The other person's latest message (a `dm`), or the item's body (a `comment`). */
   readonly latest?: boolean;
+  /**
+   * X (12/14, adversarial review of #12658): a text the copy guard checks a draft and a note against, and NOTHING else
+   * reads: no claim is sourced from it, no note sentence is supported by it, no drafting rule finds the person's words in
+   * it. The post an X item answers: the drafter sees it, but nothing of it may leave as a mark's source.
+   */
+  readonly copyOnly?: true;
 }
 
 /**
@@ -219,18 +230,31 @@ export function threadDraftInput(
   };
 }
 
-/** The drafter's input and fact corpus for a `comment`: the item's own body, and no thread. */
+/**
+ * The drafter's input and fact corpus for a `comment`: the item's own body, and no thread. X items (12/14) are drafted the
+ * same way, with X's length limit and, when this sweep read it, the post they answer (`x`): given to the drafter, and in
+ * the corpus for the copy guard only (never a source a mark may quote).
+ */
 export function commentDraftInput(
   item: { readonly kind: string; readonly body: string; readonly party: { readonly name?: string } }, extract: ExtractOut | null, recentChars: number,
+  x?: { readonly maxChars: number; readonly inReplyTo?: { readonly text: string; readonly self: boolean } },
 ): { input: DrafterInput; corpus: FactCorpus } {
   const name = cleanPartyName(item.party.name);
+  const parent = x?.inReplyTo ? { by: x.inReplyTo.self ? 'person' as const : 'other' as const, text: cutCodePoints(x.inReplyTo.text, recentChars) } : undefined;
   return {
     input: {
       kind: item.kind, ...(name !== undefined ? { otherName: name } : {}), fields: fieldsOf(extract),
       earlierMessagesNotShown: item.body.length > recentChars, recentMessages: [], personEarlierReplies: [], typicalReplyChars: null,
       body: cutCodePoints(item.body, recentChars),
+      ...(parent ? { inReplyTo: parent } : {}),
+      ...(x ? { maxChars: x.maxChars } : {}),
     },
-    corpus: { messages: [{ text: item.body, by: 'other', shown: true, latest: true }] },
+    // The parent is in the corpus for the copy guard only (`copyOnly`), and as the OTHER person's words even when he wrote
+    // it: a draft that repeats it word for word is dropped, and no mark's source can quote it to the plane.
+    corpus: { messages: [
+      ...(parent ? [{ text: parent.text, by: 'other' as const, shown: false, copyOnly: true as const }] : []),
+      { text: item.body, by: 'other', shown: true, latest: true },
+    ] },
   };
 }
 
@@ -247,6 +271,7 @@ export function screenDraftInput(input: DrafterInput): string | null {
     ?? screenMessageHits(input.personEarlierReplies.map((text) => ({ text, speaker: 'person' })))[0]?.pattern
     ?? (input.threadSummary !== undefined ? screenPlain(input.threadSummary)?.pattern : undefined)
     ?? (input.body !== undefined ? screenPlain(input.body)?.pattern : undefined)
+    ?? (input.inReplyTo !== undefined ? screenPlain(input.inReplyTo.text)?.pattern : undefined)
     ?? (input.otherName !== undefined ? screenPlain(input.otherName)?.pattern : undefined)
     ?? Object.values(input.fields).map((v) => screenPlain(v)?.pattern).find((p) => p !== undefined);
   return hit ?? null;
@@ -917,7 +942,7 @@ export function factCheck(
   draft: string, claims: ReadonlyArray<{ readonly quote: string; readonly source: string | null }>, corpus: FactCorpus, budget: number = MARK_SOURCE_BUDGET,
 ): FactCheck {
   const tokens = claimTokens(draft);
-  const msgs = corpus.messages.map((m) => ({ ...m, n: norm(m.text) }));
+  const msgs = corpus.messages.filter((m) => m.copyOnly !== true).map((m) => ({ ...m, n: norm(m.text) }));
   /** Where a link, an address, a number to call or to pay may come from: the person's own messages and the other person's latest. */
   const support = msgs.filter((m) => m.by === 'self' || m.latest === true);
   /** Where an undeclared token's source is taken from: of those, the ones the drafter was shown; the person's own first, the most recent first. */
@@ -1207,7 +1232,7 @@ function noteFinds(text: string): Array<{ text: string; joined: boolean }> {
  * part goes or stays whole.
  */
 export function checkedNote(note: ContextNote, corpus: FactCorpus): { note?: ContextNote; removed: number } {
-  const shown = corpus.messages.filter((m) => m.shown);
+  const shown = corpus.messages.filter((m) => m.shown && m.copyOnly !== true);
   const supported = (text: string) => noteFinds(text).every((f) => !f.joined && shown.some((m) => findToken(m.text, f.text) >= 0));
   let removed = 0;
   const part = (text: string): string => {

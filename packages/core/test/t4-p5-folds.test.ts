@@ -49,9 +49,9 @@ const preP5 = (s: FoldState) => Object.fromEntries(PRE_P5_FOLD_NAMES.map((f) => 
 
 describe('GUARD: every event written before P5 validates, hashes and folds exactly as it did', () => {
   it('P5 gave payloads to four reserved names; the one name added after it (epoch.abandoned) is vocabulary version 2, and a log without it is still version 1', () => {
-    expect(VOCABULARY_VERSION).toBe(7); // 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
-    expect(EVENT_TYPES).toHaveLength(59);
-    expect(EVENT_TYPES.filter((t) => t !== 'epoch.abandoned' && t !== 'adapt.started' && t !== 'adapt.stopped' && t !== 'receipt.issued' && t !== 'log.restored' && t !== 'skips.reported')).toHaveLength(53);
+    expect(VOCABULARY_VERSION).toBe(8); // 12/14: version 8 added `card.closed` (the queue close for answered cards); 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(EVENT_TYPES).toHaveLength(60); // 12/14: vocabulary 8 added card.closed
+    expect(EVENT_TYPES.filter((t) => t !== 'epoch.abandoned' && t !== 'adapt.started' && t !== 'adapt.stopped' && t !== 'receipt.issued' && t !== 'log.restored' && t !== 'skips.reported' && t !== 'card.closed')).toHaveLength(53);
     expect(vocabularyVersionOf([...t3Story(), ...p4Story()].map((r) => r.type))).toBe(1);
     for (const t of ['outcome.observed', 'check.drawn', 'epoch.opened', 'epoch.closed'] as const) expect(EVENTS[t].payload, t).not.toBeNull();
     expect(EVENTS['outcome.observed'].actors).toEqual(['seat']);

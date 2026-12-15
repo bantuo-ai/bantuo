@@ -21,6 +21,7 @@ import { OUTCOME_TABLES, registerStoreBuild, Store, THREAD_BACKOFF_MS, type NewW
 // (`registerStoreBuild`); the tests here tamper with or stand in for rows on purpose, behind that guard.
 import type { SweepReport } from '../src/sweep.ts';
 import { rig, type Rig, type Scenario } from './harness.ts';
+import { sdescribe } from './shard.ts';
 
 // T4 P5, piece E: the edge's outcome step, end to end with the fake claude and the fake plane,
 // and its rules as units. Every page is synthetic; every name, time, date and text is made up.
@@ -151,7 +152,7 @@ function invitesRead(invites: readonly Inv[], chip?: string): PageRead {
 const CONN = L.URLS.connections;
 const connRow = (name: string, slug: string, date: string): linkedin.PlantedConnection => ({ name, slug, headline: 'Works at Example', date });
 
-describe('the switches (spec section 11, "Off by default")', () => {
+sdescribe('the switches (spec section 11, "Off by default")', () => {
   const base = { planeUrl: 'https://plane.example', pacing: { command: ['a'], threadCommand: ['b'] }, checkpointStopFile: '/tmp/x', checkpointReportCommand: ['c'], budget: { maxModelCalls: 10 } };
   it('everything is off by default: no outcome step, no connections read, two outcome thread reads at most beside a reply-owed one', () => {
     const c = parseConfig(base);
@@ -171,7 +172,7 @@ describe('the switches (spec section 11, "Off by default")', () => {
   });
 });
 
-describe('a reply: seen in the list, confirmed on the thread, classed against the draft', () => {
+sdescribe('a reply: seen in the list, confirmed on the thread, classed against the draft', () => {
   it('sweep 1 posts the ruling and no outcome; sweep 2 posts `replied` by list and by thread with class and distance; nothing of the sent text is anywhere', async () => {
     r = await rig({ scenario: { pages: pagesOf([ADA], [rowOf(ADA)]) }, config: on(), api: { outcomes: {} } });
     const first = await r.run(MSG, at(0));
@@ -304,7 +305,7 @@ describe('a reply: seen in the list, confirmed on the thread, classed against th
   });
 });
 
-describe('`outcomes.enabled` off, and manifests before 0.4.0', () => {
+sdescribe('`outcomes.enabled` off, and manifests before 0.4.0', () => {
   it('off (the default): no outcome step, no post, no extra read, and the outcome tables stay empty', async () => {
     r = await rig({ scenario: { pages: { ...pagesOf([ADA], [rowOf(ADA)]), [L.URLS.invitations]: invitesRead([BLAKE, GALE]), [CONN]: L.plantedConnections() } }, config: { reads: { maxPages: 3, maxThreads: 4, connections: true }, draft: { enabled: true } }, api: { outcomes: {} } });
     expect(r.config.outcomes.enabled).toBe(false);
@@ -362,7 +363,7 @@ describe('`outcomes.enabled` off, and manifests before 0.4.0', () => {
   });
 });
 
-describe('the outcome read keeps every guard of a P2 thread read', () => {
+sdescribe('the outcome read keeps every guard of a P2 thread read', () => {
   /** Sweep 1 rules and drafts Ada's message; then the scenario for sweep 2 is set. */
   async function ruledThen(pages: NonNullable<Scenario['pages']>, more: { reader?: Scenario['reader']; api?: object } = {}) {
     r = await rig({ scenario: { pages: pagesOf([ADA], [rowOf(ADA)]) }, config: on(), api: { outcomes: {}, ...more.api } });
@@ -623,7 +624,7 @@ describe('the outcome read keeps every guard of a P2 thread read', () => {
   });
 });
 
-describe('`no-reply`: only after the due date, for a row seen on this read, unchanged', () => {
+sdescribe('`no-reply`: only after the due date, for a row seen on this read, unchanged', () => {
   it('not before the due date, not for a row that is not on the page; then by the list (unconfirmed) and, after a read of the conversation, by the thread (M1)', async () => {
     r = await rig({ scenario: { pages: pagesOf([CAM], [rowOf(CAM)]) }, config: on(), api: { outcomes: {} } });
     await r.run(MSG, at(0));
@@ -754,7 +755,7 @@ describe('`no-reply`: only after the due date, for a row seen on this read, unch
   });
 });
 
-describe('invites: left the manager on a complete read, then the connections page', () => {
+sdescribe('invites: left the manager on a complete read, then the connections page', () => {
   const invitePages = (invites: readonly Inv[], conn: PageRead = L.plantedConnections(), chip?: string): NonNullable<Scenario['pages']> => ({ [L.URLS.invitations]: invitesRead(invites, chip), [CONN]: conn });
   const withConn = (more: Record<string, unknown> = {}) => on({ reads: { maxPages: 3, maxThreads: 4, connections: true }, ...more });
 
@@ -1099,7 +1100,7 @@ describe('invites: left the manager on a complete read, then the connections pag
   });
 });
 
-describe('the post', () => {
+sdescribe('the post', () => {
   const afterAda = replied(ADA, SENT);
   it('501 (the plane before piece C) and 404: the outcomes are kept, counted, not retried in the sweep, and the sweep is ok; they go when the endpoint is there', async () => {
     r = await rig({ scenario: { pages: pagesOf([ADA], [rowOf(ADA)]) }, config: on(), api: { outcomes: 501 } });
@@ -1214,7 +1215,7 @@ const watchRow = (more: Partial<NewWatch> = {}): NewWatch => ({
 const NO_SNAP = { draft: null, threadId: null, profile: null, anchor: null, anchorMessage: null };
 const full = (w: NewWatch, more: Partial<OutcomeWatch> = {}): OutcomeWatch => ({ ...w, state: 'watching', voided: false, leftAt: null, triedAt: null, why: null, readAttempts: 0, readFailedAt: null, readClosed: false, late: false, connFails: 0, driftReads: 0, ...more });
 
-describe('never an outcome for a ruling posted in the same sweep (I4, the edge\'s order guard)', () => {
+sdescribe('never an outcome for a ruling posted in the same sweep (I4, the edge\'s order guard)', () => {
   it('a watch acknowledged in this sweep is not among the watches the step observes', () => {
     const w = full(watchRow());
     expect(eligibleWatches([w], 'S1', w.manifestHash)).toEqual([]);
@@ -1262,7 +1263,7 @@ describe('never an outcome for a ruling posted in the same sweep (I4, the edge\'
   });
 });
 
-describe('one reply goes to exactly one ruling', () => {
+sdescribe('one reply goes to exactly one ruling', () => {
   const m = (hash: string, speaker: 'self' | 'other', text: string, gapBefore = false) => ({ hash, speaker, text, gapBefore });
   const thread = [m('h1', 'other', 'first'), m('h2', 'self', 'reply one'), m('h3', 'self', 'reply two'), m('h4', 'other', 'second'), m('h5', 'self', 'later reply'), m('h6', 'other', 'third')];
   it('the run of the person\'s messages right after a ruling\'s anchor is that ruling\'s reply; a later run is a later ruling\'s', () => {
@@ -1284,7 +1285,7 @@ describe('one reply goes to exactly one ruling', () => {
   });
 });
 
-describe('the store: the plane\'s ruling id, a snapshot per ruling, the watch, purged with the item', () => {
+sdescribe('the store: the plane\'s ruling id, a snapshot per ruling, the watch, purged with the item', () => {
   it('a re-ruling adds a row and never overwrites one; the earlier ruling is marked voided; a replay changes nothing', () => {
     const store = new Store(':memory:', KEY);
     try {
@@ -1330,7 +1331,7 @@ describe('the store: the plane\'s ruling id, a snapshot per ruling, the watch, p
   });
 });
 
-describe('page fields for the pattern key: an allowlist of key AND value, and not sent in this build', () => {
+sdescribe('page fields for the pattern key: an allowlist of key AND value, and not sent in this build', () => {
   it('only `mutuals` with `yes` or `no` passes', () => {
     expect(patternFieldsAllowed({ patternFields: { mutuals: 'yes' } })).toEqual({ mutuals: 'yes' });
     expect(patternFieldsAllowed({ patternFields: { mutuals: 'no', pitch: 'yes', headline: 'Recruiter at Contoso Example' } })).toEqual({ mutuals: 'no' });
@@ -1341,7 +1342,7 @@ describe('page fields for the pattern key: an allowlist of key AND value, and no
   });
 });
 
-describe('the summary lines', () => {
+sdescribe('the summary lines', () => {
   it('counts and codes only', () => {
     const o = emptyOutcomeReport();
     o.observed['dm:replied:thread'] = 2; o.classes.edited = 1; o.rejected['UNKNOWN_RULING'] = 1; o.expired = 1; o.invalid = 1; o.postFailed = 3; o.threadRefused['thread_mismatch'] = 1;
@@ -1363,7 +1364,7 @@ const invPages = (invites: readonly Inv[], conn: PageRead = L.plantedConnections
 const connOn = (more: Record<string, unknown> = {}) => on({ reads: { maxPages: 3, maxThreads: 4, connections: true }, ...more });
 const host = () => ({ stops: [] as string[], screened: 0, threadScreened: 0, threadPageFailures: 0, threadPossibleWall: 0, outcomes: emptyOutcomeReport() });
 
-describe('M2: a ruling the plane took AFTER the person had answered gets no thread outcome and no class', () => {
+sdescribe('M2: a ruling the plane took AFTER the person had answered gets no thread outcome and no class', () => {
   const EVE = pane('Eve Synthetic', 5, [{ from: 'other', day: 'SUNDAY', time: '3:33 AM', text: 'Would you look over the notes from the planning call?' }]);
 
   it('the free path: a reply that stands after the anchor but is dated more than a day before the acknowledgement is recorded by `list`, with no class', async () => {
@@ -1509,7 +1510,7 @@ describe('M2: a ruling the plane took AFTER the person had answered gets no thre
   });
 });
 
-describe('M1: the read that confirms a `no-reply` (the edge\'s checks)', () => {
+sdescribe('M1: the read that confirms a `no-reply` (the edge\'s checks)', () => {
   const ref = keyedRef(new Uint8Array(32));
   const itemRef = ref('dm-list', CAM.participant);
   const offer = L.threadSearchPage(itemRef, CAM.participant, rowOf(CAM).preview);
@@ -1552,7 +1553,7 @@ describe('M1: the read that confirms a `no-reply` (the edge\'s checks)', () => {
   });
 });
 
-describe('M3: the connections page and the order of the step', () => {
+sdescribe('M3: the connections page and the order of the step', () => {
   it('a reader killed on the connections page for a call made AFTER it loaded costs that read only; a kill before it loaded still stops every agent step', async () => {
     r = await rig({ scenario: { pages: invPages([BLAKE, HOLLIS]) }, config: connOn(), api: { outcomes: {} } });
     await r.run(INV, at(0));
@@ -1689,7 +1690,7 @@ describe('M3: the connections page and the order of the step', () => {
   });
 });
 
-describe('M5: one thread slot is kept for outcome reads', () => {
+sdescribe('M5: one thread slot is kept for outcome reads', () => {
   it('the arithmetic', () => {
     expect(replyOwedCap(4, 0)).toBe(4);
     expect(replyOwedCap(4, 1)).toBe(3);
@@ -1724,7 +1725,7 @@ describe('M5: one thread slot is kept for outcome reads', () => {
   });
 });
 
-describe('guards the first build had and no test held', () => {
+sdescribe('guards the first build had and no test held', () => {
   it('a pacing refusal on an outcome read ends the outcome reads: no further slot is asked for', async () => {
     r = await rig({ scenario: { pages: pagesOf([ADA, BEN], [rowOf(ADA), rowOf(BEN)]) }, config: on(), api: { outcomes: {} } });
     await r.run(MSG, at(0));
@@ -1926,7 +1927,7 @@ describe('guards the first build had and no test held', () => {
   });
 });
 
-describe('L3: a watch, its sealed snapshot and its observations go by their own age', () => {
+sdescribe('L3: a watch, its sealed snapshot and its observations go by their own age', () => {
   it('a ruling acknowledged before the cutoff is purged though its item is still seen', () => {
     const store = new Store(':memory:', KEY);
     try {
@@ -1950,7 +1951,7 @@ describe('L3: a watch, its sealed snapshot and its observations go by their own 
   });
 });
 
-describe('L4 and L5: the post', () => {
+sdescribe('L4 and L5: the post', () => {
   type Sent = { outcomes: Array<{ rulingId: string; outcome: string; basis: string; observedAt: string }> };
   const idOf = (i: number) => i.toString(16).padStart(64, '0');
   const fill = (store: Store, n: number, more: Partial<NewWatch> = {}) => {
@@ -2122,7 +2123,7 @@ const local = (day: number, h: number, min: number, s = 0) => new Date(2026, 11,
 const jumping = (rig: Rig, url: string, n: number, before: Date, after: Date) => () => new Date((readersOf(rig, url).length >= n ? after : before).getTime());
 const CAM_URL = L.URLS.threadSearch('Cam Fictional');
 
-describe('E1: every day label of a read is dated with ONE time, taken before its reader starts; a read across local midnight is refused', () => {
+sdescribe('E1: every day label of a read is dated with ONE time, taken before its reader starts; a read across local midnight is refused', () => {
   it('GUARD: a reply-owed thread read that began before midnight and is parsed after it stores nothing (`thread_day_changed`); the thread stays due, nothing counts against it, and the next sweep reads it', async () => {
     r = await rig({ scenario: { pages: pagesOf([CAM], [rowOf(CAM)]) }, config: on({ draft: { enabled: false } }), api: { outcomes: {} } });
     const first = await r.run(MSG, { now: jumping(r, CAM_URL, 1, local(1, 23, 59, 40), local(2, 0, 0, 20)) });
@@ -2187,7 +2188,7 @@ describe('E1: every day label of a read is dated with ONE time, taken before its
   });
 });
 
-describe('E2: a reply counts for a ruling only when it is shown no more than TWO MINUTES before the acknowledgement (it was a day)', () => {
+sdescribe('E2: a reply counts for a ruling only when it is shown no more than TWO MINUTES before the acknowledgement (it was a day)', () => {
   it('the constant and the rule', () => {
     expect(REPLY_ALLOWANCE_MS).toBe(120_000);
     const posted = new Date(2026, 11, 3, 8, 0, 30).toISOString();
@@ -2215,7 +2216,7 @@ describe('E2: a reply counts for a ruling only when it is shown no more than TWO
   });
 });
 
-describe('E3: an outcome the plane refuses alone is counted against only when the plane took another one in the same sweep', () => {
+sdescribe('E3: an outcome the plane refuses alone is counted against only when the plane took another one in the same sweep', () => {
   type Sent = { outcomes: Array<{ rulingId: string; outcome: string; basis: string }> };
   const idOf = (i: number) => i.toString(16).padStart(64, '0');
   const hold = (store: Store, i: number) => {
@@ -2308,7 +2309,7 @@ describe('E3: an outcome the plane refuses alone is counted against only when th
   });
 });
 
-describe('E7: an anchor that only looks different does not end reading for good', () => {
+sdescribe('E7: an anchor that only looks different does not end reading for good', () => {
   const ref = keyedRef(new Uint8Array(32));
   it('`anchorDrifted`: the stored anchor is nowhere in the read AND the newest message is the other person\'s with the anchor\'s text', () => {
     const anchor = L.threadAnchorHash(ref, 'Could we move the walkthrough to next week?');
@@ -2354,7 +2355,7 @@ describe('E7: an anchor that only looks different does not end reading for good'
   });
 });
 
-describe('follow-up to the reviews of #11524 (4): the replied-read does not close on a day-label drift either (the rule of E7)', () => {
+sdescribe('follow-up to the reviews of #11524 (4): the replied-read does not close on a day-label drift either (the rule of E7)', () => {
   const ADA_URL = L.URLS.threadSearch('Ada Madeup');
   /** The person answered an hour after the first sweep. As the page shows it days later with its labels unchanged (`TODAY`, `YESTERDAY`)... */
   const drifting = replied(ADA, SENT);
@@ -2422,7 +2423,7 @@ describe('follow-up to the reviews of #11524 (4): the replied-read does not clos
   });
 });
 
-describe('E8: a row whose `You: ` opening was the other person\'s text costs ONE outcome read, not one a day', () => {
+sdescribe('E8: a row whose `You: ` opening was the other person\'s text costs ONE outcome read, not one a day', () => {
   it('GUARD: the read finds the pane\'s newest message under the other person\'s profile (`thread_row_mismatch`): closed for the ruling, no further read', async () => {
     r = await rig({ scenario: { pages: pagesOf([CAM], [rowOf(CAM)]) }, config: on(), api: { outcomes: {} } });
     await r.run(MSG, at(0));
@@ -2465,7 +2466,7 @@ describe('E8: a row whose `You: ` opening was the other person\'s text costs ONE
   });
 });
 
-describe('E9: guards of the outcome step that no test held', () => {
+sdescribe('E9: guards of the outcome step that no test held', () => {
   const ref = keyedRef(new Uint8Array(32));
   const mHash = manifestHash(M4.manifest);
   const NOWU = new Date(T0 + 5 * 86400e3);
@@ -2672,7 +2673,7 @@ describe('E9: guards of the outcome step that no test held', () => {
   });
 });
 
-describe('E9: the thread store and a conversation held WITHOUT a profile link (stored before the link was kept)', () => {
+sdescribe('E9: the thread store and a conversation held WITHOUT a profile link (stored before the link was kept)', () => {
   const base = { threadId: '2-dW1h', participant: 'Uma Madeup', participantHref: L.profileHref('uma-madeup-0u'), startMissing: false };
   const msg = (text: string, time: string) => ({ speaker: 'other' as const, day: 'TODAY', time, text });
   /** A store on disk holding one thread whose profile link column is empty, as nothing in this build writes it. */
@@ -2717,7 +2718,7 @@ describe('E9: the thread store and a conversation held WITHOUT a profile link (s
 
 // ── After the review of #11524 (12/4): items 4, 5, 6 and 8 ────────────────────────────
 
-describe('review of #11524', () => {
+sdescribe('review of #11524', () => {
   it('GUARD (4): `thread_anchor_drift` is allowed three reads per ruling; the third ends reading for it (it was one a day for the rest of the watch)', async () => {
     expect(DRIFT_READS_MAX).toBe(3);
     r = await rig({ scenario: { pages: pagesOf([CAM], [rowOf(CAM)]) }, config: on(), api: { outcomes: {} } });

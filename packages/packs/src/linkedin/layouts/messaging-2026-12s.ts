@@ -79,7 +79,7 @@ export const MESSAGING_2026_12S_MARKERS = {
   /** Folder tabs after the heading in the page text (recognition only). */
   folders: /^(?:focused|other|jobs|unread|my connections|inmail|starred|archived|spam|sent|drafts)$/i,
   /** A row's date node. */
-  date: /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:, \d{4})?|\d{1,2}:\d{2}\s?(?:am|pm)|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|yesterday|today|now|\d{1,2}\/\d{1,2}\/\d{2,4})$/i,
+  date: /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}(?:, \d{4})?|\d{1,2}:\d{2}\s?(?:am|pm)|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|yesterday|today|now|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,3}\s?(?:m|h|d|w|mo|y|yr)s?)$/i, // relative forms: console messaging-list.js (12/13 audit)
   /** An unread row's count line in the page text, after its preview. */
   unreadCount: /^\d{1,3}\+?$/,
   /** The structure's unread marker inside a row. */

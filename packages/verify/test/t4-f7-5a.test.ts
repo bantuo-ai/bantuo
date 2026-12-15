@@ -729,7 +729,7 @@ describe('the keyed-hash count and the real command, with several files', () => 
     expect(bare.stdout).toBe('');
     expect(bare.stderr).toContain('--all-installs says the receipts files given are every install of your edge: give at least one with --receipts');
     expect(bare.stderr).toContain('[--receipts <receipts.json>]... [--all-installs]');
-  });
+  }, 30_000); // 12/14: 5.7 s under the parallel gate (default 5 s)
 });
 
 describe('one file and no word: what it always was', () => {

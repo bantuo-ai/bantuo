@@ -258,7 +258,8 @@ export function parseNotifications(text: string, now: Date, ref: RefMaker, links
     const head = headNode ? pairOf(headNode) : null;
     if (!card.closed || !head) { skip('item_shape'); continue; }
     const [phrase, name] = head;
-    const isComment = (M.commentPhrases as readonly string[]).includes(phrase);
+    // 12/13 audit (console notif-comments.js): the phrase may go on ("replied to your comment on <name>'s post.").
+    const isComment = (M.commentPhrases as readonly string[]).some((c) => phrase === c || phrase.startsWith(c.replace(/\.$/, ' ')));
     const isFollow = (M.followPhrases as readonly string[]).includes(phrase);
     if (!isComment && !isFollow) { kinds.push(notificationWhat(phrase, name)); cursor.pass(); continue; }
     // The card's other text nodes: every text node at the card's level that is not its head pair again.

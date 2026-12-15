@@ -419,6 +419,24 @@ export interface PlantedPaneMessage {
   readonly day?: string;
   /** A link in the text with its preview card: links under the text node and a nested `listitem` (neither is in the page text). */
   readonly preview?: boolean;
+  /** Shown in the previous message's group (same speaker, no new speaker link or time), as LinkedIn groups consecutive messages (12/13). */
+  readonly sameGroup?: boolean;
+  /** With `sameGroup`: the follow-up stands in its OWN listitem with no speaker link and no time (12/13, live). */
+  readonly ownItem?: boolean;
+  /** The speaker's pronouns shown in the group after their name (12/13, the console's `dm-thread.js` skips the same). */
+  readonly pronouns?: string;
+  /** A URL in the text (12/13): the page text shows it, the structure's text node leaves it out (`read_page` drops a link's text). */
+  readonly url?: string;
+  /** A shared post's link card in the group (12/13): a named non-profile link with text under it; its lines stand in the page text before the message's text. */
+  readonly shared?: { readonly title: string; readonly href: string };
+  /** An attachment or image only (12/13): a `figure` with an image in the structure and no text; nothing in the page text. Use with `text: ''`. */
+  readonly image?: boolean;
+  /** A reaction under the message (12/13): a button in the structure, this line after the text in the page text (a copy artifact). */
+  readonly reaction?: string;
+  /** An InMail subject (12/13): a heading in the group before the text, and its own line before the text in the page text. */
+  readonly subject?: string;
+  /** A system line (12/13) before this message: a `presentation` node then this short text in the structure, its own line in the page text. */
+  readonly systemBefore?: string;
 }
 export interface PlantedPane {
   readonly participant: string;
@@ -428,6 +446,13 @@ export interface PlantedPane {
   readonly messages: readonly PlantedPaneMessage[];
   /** The opening profile card above the first message (the conversation is whole). Default true. */
   readonly card?: boolean;
+  /**
+   * The opening card's pronouns line (12/13, masked shape of a live 1:1 thread): a text right after
+   * the card's name link in the structure, and between the card's name and headline in the page text.
+   */
+  readonly pronouns?: string;
+  /** The page text's TITLE shows the pronouns line too, between its name and headline (not seen live; the text side's narrow case). */
+  readonly pronounsInTitleText?: boolean;
   /** The pane's title, when the search opened another conversation than the one searched for. */
   readonly titled?: { readonly name: string; readonly slug: string };
   /** Leave out the `•` line between speaker and time in the page text. */
@@ -478,23 +503,36 @@ export function plantedThreadSearch(p: PlantedPane): PageRead {
     n(2, 'list'),
     ...(p.card === false ? [] : [
       n(3, 'link', undefined, href(title.slug)), n(4, 'img', title.name), n(4, 'image', title.name),
-      n(3, 'link', title.name, href(title.slug)), n(3, 'generic', cut(p.headline)), n(3, 'presentation'),
+      n(3, 'link', title.name, href(title.slug)), ...(p.pronouns !== undefined ? [n(3, 'generic', p.pronouns)] : []),
+      n(3, 'generic', cut(p.headline)), n(3, 'presentation'),
     ]),
     ...p.messages.flatMap((m) => {
       const who = paneSpeaker(p, m);
       // The card ends with a `presentation` node, so the first header stands after one too.
       const head = m.day !== undefined && m.day !== day ? [...(day !== undefined || p.card === false ? [n(3, 'presentation')] : []), n(3, 'generic', m.day)] : [];
       day = m.day ?? day;
+      const sys = m.systemBefore !== undefined ? [n(3, 'presentation'), n(3, 'generic', m.systemBefore)] : [];
+      const urlLess = m.url !== undefined ? m.text.replace(m.url, '') : m.text;
       return [
         ...head,
-        n(3, 'listitem'),
-        n(4, 'link', undefined, href(who.slug)), n(5, 'img', `View ${who.name}’s profile`), n(5, 'image', `View ${who.name}’s profile`),
-        n(4, 'link', who.name, href(who.slug)), n(4, 'generic', m.time), n(4, 'generic', cut(m.text.replace(/\s*\n\s*/g, ' '))),
+        ...sys,
+        ...(m.sameGroup && m.ownItem ? [n(3, 'listitem')] : []),
+        ...(m.sameGroup ? [] : [
+          n(3, 'listitem'),
+          n(4, 'link', undefined, href(who.slug)), n(5, 'img', `View ${who.name}’s profile`), n(5, 'image', `View ${who.name}’s profile`),
+          n(4, 'link', who.name, href(who.slug)), ...(m.pronouns !== undefined ? [n(4, 'generic', m.pronouns)] : []), n(4, 'generic', m.time),
+        ]),
+        ...(m.subject !== undefined ? [n(4, 'heading', m.subject)] : []),
+        ...(m.shared !== undefined ? [n(4, 'link', `View the shared post: ${m.shared.title}`, `href="${m.shared.href}"`), n(5, 'generic', m.shared.title), n(5, 'img')] : []),
+        ...(m.image ? [n(4, 'figure'), n(5, 'img', 'Attachment')] : []),
+        ...(urlLess !== '' ? [n(4, 'generic', cut(urlLess.replace(/\s*\n\s*/g, ' ')))] : []),
+        ...(m.url !== undefined ? [n(5, 'link', undefined, `href="${m.url}"`)] : []),
         ...(m.preview ? [
           n(5, 'link', 'Open notes.example/ledger', 'href="https://notes.example/ledger"'),
           n(4, 'listitem'), n(5, 'heading', 'A ledger'), n(6, 'generic', 'A ledger'),
           n(5, 'link', undefined, 'href="https://notes.example/ledger"'), n(6, 'generic', 'How we keep a ledger'), n(6, 'generic', 'notes.example'),
         ] : []),
+        ...(m.reaction !== undefined ? [n(4, 'button', `${m.reaction} reaction`, 'type="button"')] : []),
         n(4, 'button', p.actionsNamedFor !== undefined ? cut(`${p.actionsNamedFor} ${who.name}: ${m.text.replace(/\s*\n\s*/g, ' ')}`) : PLANTED_ACTIONS, 'type="button"'), n(5, 'generic', PLANTED_ACTIONS),
       ];
     }),
@@ -504,11 +542,17 @@ export function plantedThreadSearch(p: PlantedPane): PageRead {
   ];
   day = undefined;
   const pane = p.noPaneText ? [] : [
-    title.name, p.headline, ...(p.card === false ? [] : [title.name, p.headline]),
+    title.name, ...(p.pronounsInTitleText && p.pronouns !== undefined ? [p.pronouns] : []), p.headline,
+    ...(p.card === false ? [] : [title.name, ...(p.pronouns !== undefined ? [p.pronouns] : []), p.headline]),
     ...p.messages.flatMap((m) => {
       const head = m.day !== undefined && m.day !== day ? [m.day] : [];
       day = m.day ?? day;
-      return [...head, paneSpeaker(p, m).name, ...(p.noBullet ? [] : ['•']), m.time, m.text, PLANTED_ACTIONS];
+      return [
+        ...head, ...(m.systemBefore !== undefined ? [m.systemBefore] : []),
+        ...(m.sameGroup ? [] : [paneSpeaker(p, m).name, ...(m.pronouns !== undefined ? [m.pronouns] : []), ...(p.noBullet ? [] : ['•']), m.time]),
+        ...(m.subject !== undefined ? [m.subject] : []), ...(m.shared !== undefined ? [m.shared.title] : []),
+        ...(m.text !== '' ? [m.text] : []), ...(m.reaction !== undefined ? [m.reaction] : []), PLANTED_ACTIONS,
+      ];
     }),
     ...(p.draft !== undefined ? [p.draft] : []),
     'Send',
