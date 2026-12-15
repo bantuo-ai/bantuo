@@ -15,8 +15,7 @@ import { configNotes, outcomeNotes, type EdgeConfig } from './config.ts';
 import { refKey } from './crypto.ts';
 import {
   commentDraftInput, DRAFT_KINDS, draftFromAnswer, drafterPrompt, DRAFTER_PROMPT_HASH, loadSkipList, MARK_SOURCE_BUDGET, MARK_SOURCE_WINDOW_MS, newestOf, onSkipList, parseDrafterAnswer,
-  rulingWantsDraft, screenDraftInput, threadDraftInput, threadFitsWhole, type DrafterInput, type DrafterOut, type FactCorpus, type SkipList,
-} from './draft.ts';
+  rulingWantsDraft, screenDraftInput, threadDraftInput, threadFitsWhole, type DrafterInput, type DrafterOut, type FactCorpus, type SkipList, priorParentQuotes } from './draft.ts';
 import { loadDraftNotes, NOTES_FIX, NOTES_REFUSAL_WORDS, offerLabelsOf, RULE_KINDS, ruleKindsOf, standingBlock, unsourcedRuleHits, withOfferMarks, type NotesRefusal, type RuleHit, type RuleKind } from './draft-rules.ts';
 import { basisSpans, checkedSpans, extractorPrompt, holdOf, jsonAnswerOf, parseExtract, sentSpans, type ExtractRecord } from './extract.ts';
 import { cutExcerpt, partyDigest } from './excerpt.ts';
@@ -479,6 +478,8 @@ export interface SweepReport {
   budgetHit: boolean;
   /** Ruler answers that were not one JSON object and were asked once more (12/14). Absent when none was. */
   rulerRetries?: number;
+  /** X (founder 12/15): marks of posted drafts whose quoted source is the post the item answers (his, or another's). A count. Absent when none was. */
+  xParentSourcedMarks?: number;
   /**
    * New items left `new` because extraction was capped (12/14): the budget was kept for ruling what already waits and
    * what this sweep extracted, and for drafting. Not a budget stop: they are extracted by a later sweep. Absent when
@@ -2217,6 +2218,11 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
           if (offers.length) countOfferMarks(report, offers);
           report.draftMarks += marks.length;
           report.draftUnsourcedMarks += marks.filter((m) => m.source.kind === 'none').length;
+          const parentText = prep.corpus.messages.find((m) => m.parent === true)?.text;
+          if (parentText !== undefined) {
+            const fromParent = marks.filter((m) => m.source.kind === 'span' && parentText.includes(m.source.text) && !it.body.includes(m.source.text)).length;
+            if (fromParent) report.xParentSourcedMarks = (report.xParentSourcedMarks ?? 0) + fromParent;
+          }
           report.draftMarksOverBudget += res.check?.overBudget ?? 0;
           report.draftMarksMerged += res.check?.merged ?? 0;
           store.noteMarkSourceChars(key, res.check?.sourceChars ?? 0, now(), since);
@@ -2271,6 +2277,8 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
               prep = threadDraftInput(it, extract, th, cfg.draft.recentChars);
             } else {
               prep = commentDraftInput(it, extract, cfg.draft.recentChars, isX ? { maxChars: X_POST_MAX, ...(xContext.has(it.key) ? { inReplyTo: xContext.get(it.key)! } : {}) } : undefined);
+              // No parent this sweep: what the first draft quoted of it stays sourced and copy-guarded (review of #12783).
+              if (isX && !xContext.has(it.key)) prep = { ...prep, corpus: { messages: [...priorParentQuotes(it.ruling?.ruling.draftMarks, it.body), ...prep.corpus.messages] } };
             }
             // The screen on what the drafter would be given, and on the previous draft (model-written: it goes below the fence).
             if (screenDraftInput(prep.input) !== null || screenPlain(req.draft) !== null) { answer('inputScreened'); continue; }

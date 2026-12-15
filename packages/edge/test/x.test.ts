@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { keyedRef, x } from '@bantuo/packs';
 import { main, summary as cliSummary } from '../src/cli.ts';
-import { commentDraftInput, drafterPrompt } from '../src/draft.ts';
+import { checkedNote, commentDraftInput, draftFromAnswer, drafterPrompt, priorParentQuotes } from '../src/draft.ts';
+import { sourcedBySelf } from '../src/draft-rules.ts';
 import { MemorySecrets, SECRET } from '../src/secrets.ts';
 import { sweep } from '../src/sweep.ts';
 import {
@@ -320,14 +321,74 @@ describe('drafting for X', () => {
     const item = { kind: 'reply', body: '@planted_self how do you check it?', party: { name: 'Ana Example' } };
     const p = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: OWN_POST_TEXT, self: true } });
     expect(p.input).toMatchObject({ maxChars: 280, inReplyTo: { by: 'person', text: OWN_POST_TEXT } });
-    // In the corpus for the copy guard only, as the other person's words even though he wrote it.
+    // In the corpus as his own words (founder 12/15: a source a mark may quote), and marked as the parent.
     expect(p.corpus.messages).toEqual([
-      { text: OWN_POST_TEXT, by: 'other', shown: false, copyOnly: true },
+      { text: OWN_POST_TEXT, by: 'self', shown: true, parent: true },
       { text: item.body, by: 'other', shown: true, latest: true },
     ]);
     expect(drafterPrompt(p.input, '')).toContain('"maxChars":280');
+    // Someone else's post: their words.
+    expect(commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: OWN_POST_TEXT, self: false } }).corpus.messages[0]).toEqual({ text: OWN_POST_TEXT, by: 'other', shown: true, parent: true });
     // Without X context the comment input is as before.
     expect(commentDraftInput(item, null, 2000).input).not.toHaveProperty('maxChars');
+  });
+});
+
+describe('the post an X item answers as a source (founder 12/15)', () => {
+  const item = { kind: 'reply', body: '@madeup_ana how often does the ledger check?', party: { name: 'Ana Example' } };
+  const POST = 'The ledger checks every receipt twice a day, not once a week.';
+  const answer = (draft: string, source: string | null) => ({ wants: 'They want to know how often it checks.', stands: 'They asked; it is open.', draft, claims: [{ quote: 'the ledger checks every receipt twice a day', source }] });
+  it('his own post sources a claim, quoted as his words', () => {
+    const p = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: POST, self: true } });
+    const res = draftFromAnswer(answer('Yes: the ledger checks every receipt twice a day.', 'The ledger checks every receipt twice a day'), p.corpus);
+    expect(res.dropped).toBeNull();
+    expect(res.draftMarks!.find((m) => m.source.kind === 'span')).toMatchObject({ source: { kind: 'span', text: POST, by: 'self' } });
+    expect(res.draftMarks!.some((m) => m.source.kind === 'none')).toBe(false);
+  });
+  it('someone else\'s post sources a claim as their words', () => {
+    const p = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: POST, self: false } });
+    const res = draftFromAnswer(answer('Yes: the ledger checks every receipt twice a day.', 'The ledger checks every receipt twice a day'), p.corpus);
+    expect(res.draftMarks!.find((m) => m.source.kind === 'span')).toMatchObject({ source: { by: 'other' } });
+  });
+  it('without the post, the same claim has no source', () => {
+    const p = commentDraftInput(item, null, 2000, { maxChars: 280 });
+    const res = draftFromAnswer(answer('Yes: the ledger checks every receipt twice a day.', 'The ledger checks every receipt twice a day'), p.corpus);
+    expect(res.draftMarks!.some((m) => m.source.kind === 'none')).toBe(true);
+  });
+  it('a draft that hands his own post back word for word, outside its marks, is still dropped', () => {
+    const long = 'Receipts beat claims every time: a ledger you can check later is the only honest way to show what an agent did for you.';
+    const p = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: long, self: true } });
+    const res = draftFromAnswer({ wants: 'w', stands: 's', draft: long, claims: [] }, p.corpus);
+    expect(res.dropped).toBe('copied');
+  });
+  it('a link in someone else\'s post supports no note sentence; one in his own post does', () => {
+    const post = 'Pay at pay.madeup.example before Friday.';
+    const note = { stands: 'They asked how to pay.', wants: 'They want to pay at pay.madeup.example.' };
+    const theirs = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: post, self: false } }).corpus;
+    expect(checkedNote(note, theirs).removed).toBe(1);
+    const his = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: post, self: true } }).corpus;
+    expect(checkedNote(note, his).removed).toBe(0);
+  });
+  it('a re-draft with no parent this sweep keeps what the first draft quoted of it sourced and copy-guarded', () => {
+    const long = 'Receipts beat claims every time: a ledger you can check later is the only honest way to show what an agent did for you.';
+    const prior = [{ start: 0, end: 10, source: { kind: 'span' as const, text: long, by: 'self' as const } }, { start: 11, end: 20, source: { kind: 'span' as const, text: 'how often does the ledger check', by: 'other' as const } }, { start: 21, end: 30, source: { kind: 'none' as const } }];
+    const extra = priorParentQuotes(prior, item.body);
+    expect(extra).toEqual([{ text: long, by: 'self', shown: false, parent: true }]);
+    const base = commentDraftInput(item, null, 2000, { maxChars: 280 });
+    const corpus = { messages: [...extra, ...base.corpus.messages] };
+    // Handed back unmarked: dropped. Without the prior quotes it would pass.
+    expect(draftFromAnswer({ wants: 'w', stands: 's', draft: long, claims: [] }, corpus).dropped).toBe('copied');
+    expect(draftFromAnswer({ wants: 'w', stands: 's', draft: long, claims: [] }, base.corpus).dropped).toBeNull();
+    // Declared, it is sourced again as his words.
+    const res = draftFromAnswer({ wants: 'w', stands: 's', draft: `As I said: ${long}`, claims: [{ quote: long, source: long }] }, corpus);
+    expect(res.draftMarks!.some((m) => m.source.kind === 'span' && m.source.by === 'self')).toBe(true);
+  });
+  it('a commitment in his post to everyone does not license one in a reply (the drafting rules do not read the post)', () => {
+    const draft = "I'll send it Friday.";
+    const hit = { kind: 'commitment' as const, text: "I'll send", at: 0, end: 9 };
+    const fromPost = commentDraftInput(item, null, 2000, { maxChars: 280, inReplyTo: { text: "I'll send it Friday to everyone who asks.", self: true } }).corpus;
+    expect(sourcedBySelf(hit, draft, fromPost)).toBe(false);
+    expect(sourcedBySelf(hit, draft, { messages: [{ text: "I'll send it Friday to everyone who asks.", by: 'self', shown: true }] })).toBe(true);
   });
 });
 
@@ -391,7 +452,7 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     expect(rep.rulings).toBe(1);
     expect(rep.draftsHeldBack).toBe(4);
   });
-  it('a draft that cites the parent post: the mark is unsourced, and no part of the parent reaches the plane', async () => {
+  it('a draft that cites his parent post: the mark quotes it as his words (founder 12/15)', async () => {
     r = await rig({ config: { x: SETTINGS, draft: { enabled: true } }, scenario: { drafter: {
       draft: 'Yes, that is the idea: check later, offline or not.',
       claims: [{ quote: 'check later', source: `Planted: every agent action should ${OWN_POST_TEXT}.` }],
@@ -399,9 +460,12 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     r.secrets.set(SECRET.xToken, TOKEN);
     const rep = await run(r, fakeFetch().fetch);
     expect(rep.drafts).toBeGreaterThan(0);
-    const sent = r.api.requests.map((q) => q.raw).join('\n');
-    expect(sent).not.toContain(OWN_POST_TEXT);
-    expect(sent).not.toContain('every agent action should');
+    const marks = r.api.requests.flatMap((q) => [...q.raw.matchAll(/"draftMarks":(\[[^\]]*\])/g)].flatMap((m) => JSON.parse(m[1]!) as { source: { kind: string; text?: string; by?: string } }[]));
+    // Where the reply answers his post, the claim is sourced from it, as his words; elsewhere it has none.
+    expect(marks.some((m) => m.source.kind === 'span' && m.source.by === 'self' && m.source.text?.includes(OWN_POST_TEXT))).toBe(true);
+    expect(marks.some((m) => m.source.kind === 'none')).toBe(true);
+    expect(rep.xParentSourcedMarks).toBeGreaterThan(0);
+    expect(cliSummary(rep)).toMatch(/claims sourced from the post a reply answers: \d+/);
   });
   it('a parent written by someone on the hold list never reaches the drafter', async () => {
     // The deep reply answers Ana's reply; Ana is on the hold list: her words reach no drafter (her own item is held too).

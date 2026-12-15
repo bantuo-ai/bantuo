@@ -2638,8 +2638,15 @@ model process reads X (design D1).
   continued and are still to read.
 - **What leaves the machine:** the same as LinkedIn (digest excerpt, fields `media` and `to-me`, summary, spans,
   ruling, draft, context note), plus the author's X handle and the post's link. The post an item answers (its parent)
-  stays on the machine: the drafter sees it, but it is not a source a mark may quote and the copy guard drops a draft
-  or note that repeats it; a parent by someone on the do-not-engage hold list is not given to the drafter. Drafts over
+  is not sent as such. Since 12/15 (founder) it is a source a draft's claim may rest on, like any message the drafter
+  was shown: a mark that rests on it carries the supporting words, copied exactly (at most 280 characters, within the
+  same per-ruling and per-item quote budget as every mark), with whose words they are (`self` when he wrote the post,
+  `other` otherwise). The copy guard still treats it as another's words even when he wrote it: a draft or note that
+  repeats it outside its marks is dropped. The drafting rules never read it (an offer or a commitment in his post to
+  everyone does not license one in a reply). A parent by someone on the do-not-engage hold list is not given to the
+  drafter at all. Someone else's post supports no sentence of the context note (a link or a number in it stays out of
+  the card's top line). A re-draft in a sweep that did not read the post again gets what the first draft quoted of it
+  back in the corpus, so those words stay sourced and copy-guarded. The summary counts the claims sourced from it. Drafts over
   X's 280 (weighted: a link, bare domains included, counts 23) are dropped, never cut.
   **Closing answered cards (vocabulary version 8, 12/14):** with a ledger that offers it (`capabilities.cardClose`),
   one more request, `POST /v1/cards/close`, carrying for each card he has already answered on X by hand the plane's

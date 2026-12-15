@@ -368,7 +368,7 @@ export function sourcedBySelf(hit: RuleHit, draftText: string, corpus: FactCorpu
   for (const t of tokens) { rest += `${sentence.slice(from, t.start)} `; from = t.end; }
   rest += sentence.slice(from);
   return corpus.messages.some((m) => {
-    if (m.copyOnly === true) return false;
+    if (m.parent === true) return false;
     if (m.by !== 'self') return false;
     const own = readsAs(m.text);
     return findWholeToken(own, hit.text) >= 0
