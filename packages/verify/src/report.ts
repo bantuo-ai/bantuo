@@ -282,8 +282,14 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  * It is not a seat's write and its route is not witnessed, so check 7 does not read it. A log without it reads exactly as
  * under 0.21.0, but for the version line. 0.18.0 to 0.21.0 refuse a version-8 log whole in one line ("a newer export
  * (event vocabulary 8)", exit 1). Publish this verifier before any ledger turns BANTUO_CARD_CLOSE on.
+ *
+ * 0.23.0 (12/15, founder: the X pack on the list). It accepts the X pack's manifest, `pack-x` 0.1.0 (`manifest-list.ts`),
+ * which the ledger has listed since the X pack was released (12/14). Nothing else changes. Under 0.22.0 the same log's X
+ * items print that manifest as "NOT on this verifier's list" (every implemented check still passes while no epoch draws);
+ * under 0.23.0 it is on the list, so while an epoch draws an X item must say `manifestListed` (the ledger writes it for a
+ * manifest on its own list) and a check scored under it counts toward its kind's rate.
  */
-export const VERIFIER_VERSION = '0.22.0';
+export const VERIFIER_VERSION = '0.23.0';
 
 export interface Report {
   verifier: string;

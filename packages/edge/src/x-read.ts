@@ -169,6 +169,31 @@ export function writeCursors(dataDir: string, before: XCursors, newest: XCursors
 }
 
 /**
+ * Reads cut at `x.X_MAX_PAGES` (12/15): each the cut request (no page token) and the oldest post it reached. The next sweep
+ * reads the rest (`x.xContinueRequest`) before it reads his own replies, and keeps going sweep after sweep until the gap is
+ * read or has left the window. Local only (mode 0600): it holds his own id and conversation ids, never the token.
+ */
+export const X_CONTINUE_FILE = 'x-continue.json';
+/** Continuations kept at most (one per cut read; the search has one per batch of conversations). */
+export const X_CONTINUE_MAX = 20;
+export interface XContinuation { readonly read: x.XReadKind; readonly path: string; readonly query: Readonly<Record<string, string>>; readonly untilId: string }
+export function readContinuations(dataDir: string): XContinuation[] {
+  const v = readJson(join(dataDir, X_CONTINUE_FILE)) as { cuts?: unknown } | null;
+  const out: XContinuation[] = [];
+  for (const c of Array.isArray(v?.cuts) ? v.cuts : []) {
+    if (!c || typeof c !== 'object') continue;
+    const { read, path, query, untilId } = c as Record<string, unknown>;
+    if (typeof read !== 'string' || !x.X_CONTINUED_READS.includes(read as x.XReadKind) || typeof path !== 'string' || typeof untilId !== 'string' || !x.X_ID.test(untilId)) continue;
+    if (!query || typeof query !== 'object' || Object.values(query).some((q) => typeof q !== 'string')) continue;
+    out.push({ read: read as x.XReadKind, path, query: query as Record<string, string>, untilId });
+  }
+  return out.slice(0, X_CONTINUE_MAX);
+}
+function writeContinuations(dataDir: string, cuts: readonly XContinuation[]): void {
+  writePrivate(join(dataDir, X_CONTINUE_FILE), { cuts: cuts.slice(0, X_CONTINUE_MAX) });
+}
+
+/**
  * One answered post: when he last answered it; whether a card for it was already named in a notice (`told`); and the
  * content hash of the item version whose close the plane took (`closedFor`, vocabulary version 8). The close is sent once
  * per VERSION of the item: a post read again as changed is ruled again and gets a new card, so its new version is sent
@@ -211,8 +236,14 @@ export interface XReadReport {
   /** Why X reading stopped early, if it did. */
   readonly stop?: 'cap' | 'sweep_cap' | 'spend_unreadable' | 'rate_limited' | 'credits' | 'auth' | 'http' | 'network' | 'too_large' | 'not_json' | 'refused' | 'stopped';
   readonly status?: number;
-  /** Reads that still had a next page after `X_MAX_PAGES`: older posts since the last sweep were not read. */
+  /** Reads that still had a next page after `X_MAX_PAGES`: their older posts are read by the next sweep (`continued`). */
   readonly truncated: number;
+  /**
+   * Cut reads of earlier sweeps continued this sweep (`read`), and those still not read to the end after it (`left`: kept for
+   * the next sweep). `dropped`: continuations given up because their gap has left the read window, or past the
+   * `X_CONTINUE_MAX` kept. Absent when there were none.
+   */
+  readonly continued?: { readonly read: number; readonly left: number; readonly dropped: number };
   /** Read 4: ids looked up, parents found, and why it did not run whole (its own line: the sweep's reads are unaffected). */
   readonly lookup?: { readonly ids: number; readonly parents: number; readonly failed?: string };
   /**
@@ -275,9 +306,18 @@ export async function readX(o: {
   let status: number | undefined;
   let truncated = 0;
   let booked = 0;
+  /** Reads cut this sweep (`fresh`), and earlier continuations still unfinished (`carried`): written, carried first, when the items are stored. */
+  const fresh: XContinuation[] = [];
+  const carried: XContinuation[] = [];
+  /** The continuation the last `read` queued when cut (and the rest of it was left out), else undefined. */
+  let lastCut: XContinuation | undefined;
+  /** Whether the last `read` was cut at the page limit (whether or not anything was left out). */
+  let lastWasCut = false;
   /** One read and its pages. False: reading stops for the sweep (the read is marked incomplete). */
   const read = async (first: x.XRequest): Promise<boolean> => {
     let req: x.XRequest | null = first;
+    let oldest: string | undefined;
+    lastCut = undefined; lastWasCut = false;
     for (let page = 1; req; page++) {
       if (!o.mayGo()) { stop = 'stopped'; complete[first.read] = false; return false; }
       const spent = spentThisMonth(o.dataDir, o.now);
@@ -297,21 +337,69 @@ export async function readX(o: {
       booked += cost;
       pageMax = Math.max(pageMax, cost);
       responses.push({ read: req.read, answer: r.answer });
+      const low = x.xOldestId(r.answer);
+      if (low !== undefined && (oldest === undefined || BigInt(low) < BigInt(oldest))) oldest = low;
       const next = x.xNextPage(req, r.answer);
-      if (next && page >= x.X_MAX_PAGES) { truncated++; break; }
+      if (next && page >= x.X_MAX_PAGES) {
+        lastWasCut = true;
+        // The rest, from the read's own lower bound up to the oldest post reached, is read by the next sweep.
+        // A read that already reached past its lower bound (or the window's start) left nothing out: none is queued.
+        if (oldest !== undefined && x.xContinueRequest(ctx, first, oldest) !== null) {
+          const { pagination_token: _t, ...query } = first.query;
+          lastCut = { read: first.read, path: first.path, query, untilId: oldest };
+        }
+        break;
+      }
       req = next;
     }
     return true;
   };
+  /** A read of this sweep (not a continuation): a cut is counted, and its continuation queued. */
+  const readNew = async (req: x.XRequest): Promise<boolean> => {
+    const ok = await read(req);
+    if (ok && lastWasCut) truncated++;
+    if (ok && lastCut) fresh.push(lastCut);
+    return ok;
+  };
   let go = true;
-  for (const req of x.xFirstRequests(ctx)) { if (go) go = await read(req); else complete[req.read] = false; }
+  for (const req of x.xFirstRequests(ctx)) { if (go) go = await readNew(req); else complete[req.read] = false; }
   // The search needs every own-posts page: without them a deep reply cannot be told from someone else's thread.
   if (go && complete['own-posts']) {
-    for (const req of x.xSearchRequests(ctx, x.xOwnConversationIds(responses))) { if (go) go = await read(req); else complete.search = false; }
+    for (const req of x.xSearchRequests(ctx, x.xOwnConversationIds(responses))) { if (go) go = await readNew(req); else complete.search = false; }
   } else complete.search = false;
+  // Reads cut by an earlier sweep: the rest of each, in the order cut (the oldest gaps first). They are the sweep's own
+  // business (like the lookup): one is started only while the sweep's share still holds a page of it and read 5's page,
+  // and one that fails, or meets the share, stops the continuations only. Its stop is not the sweep's, and it stays as
+  // it was. One still cut stays, lowered to its new oldest post; one whose gap left the window is given up.
+  const pending = readContinuations(o.dataDir);
+  let continuedRead = 0; let dropped = 0; let continuing = go;
+  const share = o.settings.monthlyCapUsd * X_SWEEP_SHARE;
+  const ownRepliesPage = x.X_OWN_REPLIES_PER_READ * x.X_PRICES_USD.postRead;
+  for (const c of pending) {
+    const req = x.xContinueRequest(ctx, c, c.untilId);
+    if (!req) { dropped++; continue; }
+    if (!continuing || booked + Math.min(req.maxCostUsd, pageMax) + ownRepliesPage > share) { continuing = false; carried.push(c); continue; }
+    const wasComplete = complete[c.read]; const stopBefore = stop; const statusBefore = status;
+    const ok = await read(req);
+    if (!ok) {
+      complete[c.read] = wasComplete;
+      // A stop the sweep must keep (the stop file, the lock, the monthly cap, X refusing the app) ends reading as before.
+      if (stop === 'stopped' || stop === 'cap' || stop === 'spend_unreadable' || stop === 'rate_limited' || stop === 'credits' || stop === 'auth') go = false;
+      else { stop = stopBefore; status = statusBefore; }
+      continuing = false;
+      carried.push(c);
+      continue;
+    }
+    continuedRead++;
+    // Cut again: the same filters, lowered to the new oldest post.
+    if (lastCut) carried.push({ ...c, untilId: lastCut.untilId });
+  }
+  // At most X_CONTINUE_MAX are kept, carried first; any past it is given up (counted with the rest, a stop line).
+  const overflow = Math.max(0, carried.length + fresh.length - X_CONTINUE_MAX);
+  const kept = [...carried, ...fresh].slice(0, X_CONTINUE_MAX);
   // Read 5, after the reads that make items (it must never starve them; what it misses this sweep, the next one reads from
   // its cursor) and before the lookup (an answered item needs no parent): the posts he has answered on X himself.
-  if (go) go = await read(x.xOwnRepliesRequest(ctx)); else complete['own-replies'] = false;
+  if (go) go = await readNew(x.xOwnRepliesRequest(ctx)); else complete['own-replies'] = false;
   const parsed = x.parseXReads(responses.filter((r) => r.read !== 'lookup'), ctx, o.ref, { mentions: complete.mentions, search: complete.search, ownReplies: complete['own-replies'] });
   // Remembered by keyed ref only, and kept even from a read that did not come back whole (each id in it is still his answer).
   const answeredEntries = readAnswered(o.dataDir, o.now);
@@ -366,10 +454,11 @@ export async function readX(o: {
     report: {
       calls, items: parsed.items.length, skips: parsed.skips, costUsd: Math.round(booked * 1e6) / 1e6,
       spentThisMonthUsd: spentThisMonth(o.dataDir, o.now) ?? 0, capUsd: o.settings.monthlyCapUsd, truncated, ...(lookup ? { lookup } : {}),
+      ...(pending.length || overflow ? { continued: { read: continuedRead, left: carried.length, dropped: dropped + overflow } } : {}),
       answered: { read: readNowAnswered.size, known: answered.size, notPosted: 0, noDraft: 0, inQueue: 0, ...(complete['own-replies'] ? {} : { incomplete: true as const }) },
       ...(stop ? { stop } : {}), ...(status !== undefined ? { status } : {}),
     },
-    commitCursors: () => writeCursors(o.dataDir, before, parsed.newest, o.now),
+    commitCursors: () => { writeCursors(o.dataDir, before, parsed.newest, o.now); writeContinuations(o.dataDir, kept); },
   };
 }
 

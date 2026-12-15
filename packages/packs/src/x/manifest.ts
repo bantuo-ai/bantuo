@@ -40,3 +40,9 @@ export const X_MANIFEST_0_1_0: PackManifest = PackManifest.parse({
 });
 
 export const X_MANIFEST: PackManifest = X_MANIFEST_0_1_0;
+
+/**
+ * The hash of 0.1.0 (`manifestHash`), pinned as a literal: the verifier's accepted list (verifier 0.23.0, founder 12/15)
+ * and the plane's list carry it, and their tests read it here as text. A test fails when it no longer matches the manifest.
+ */
+export const X_MANIFEST_HASH_0_1_0 = 'a21af66cc2bddfd4434ef7623c5c16daaff0543009a376195c157084cb4798a1';
