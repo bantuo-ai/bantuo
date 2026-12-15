@@ -150,15 +150,29 @@ describe('every guard of a first draft holds for a re-draft', () => {
     expect(rep.redrafts?.notMade).toEqual({ noteRefused: 1 });
   });
 
-  it('GUARD: the drafting rules in code: a re-draft that makes an offer is not posted as a draft', async () => {
+  it('GUARD: the drafting rules in code: a re-draft that makes a commitment is not posted as a draft', async () => {
     const rep = await (async () => {
-      const { open, req } = await drafted({ draft: { rules: { offers: true, commitments: false, dates: false, bannedWords: [] } }, redraftAnswer: answerJson('C6E-REDRAFT-w4 Happy to give you a free trial of it.') });
+      const { open, req } = await drafted({ draft: { rules: { offers: true, commitments: true, dates: false, bannedWords: [] } }, redraftAnswer: answerJson("C6E-REDRAFT-w4 I'll send you the write-up.") });
       open.redrafts.push(req);
       return r!.run();
     })();
     expect(rep.redrafts?.notMade).toEqual({ rules: 1 });
     expect(posts(r!)[0]!.redrafts[0]).toMatchObject({ result: 'rules' });
-    expect(JSON.stringify(posts(r!))).not.toContain('free trial');
+    expect(JSON.stringify(posts(r!))).not.toContain('write-up');
+  });
+
+  it('founder 2026-12-13 (option a): a re-draft that makes an offer is posted, the offer marked with no source and its label counted', async () => {
+    const draft = 'C6E-REDRAFT-w4 Happy to give you a free trial of it.';
+    const rep = await (async () => {
+      const { open, req } = await drafted({ draft: { rules: { offers: true, commitments: false, dates: false, bannedWords: [] } }, redraftAnswer: answerJson(draft) });
+      open.redrafts.push(req);
+      return r!.run();
+    })();
+    expect(rep.redrafts?.drafted).toBe(1);
+    const [sent] = posts(r!)[0]!.redrafts;
+    expect(sent).toMatchObject({ result: 'drafted', draft });
+    expect(sent!.draftMarks!.some((m) => m.source.kind === 'none' && sent!.draft!.slice(m.start, m.end).includes('free trial'))).toBe(true);
+    expect(rep.draftOfferMarks?.labels).toMatchObject({ 'offer:happy-to-give': 1, 'offer:free-access': 1, 'offer:trial': 1 });
   });
 
   it('GUARD: an unsourced claim is marked, never dropped (A3): a time no message holds', async () => {

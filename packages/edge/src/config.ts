@@ -193,6 +193,8 @@ export const EdgeConfig = z.strictObject({
    */
   self: z.strictObject({
     profileSlug: z.string().regex(PROFILE_SLUG, { message: 'self.profileSlug must be a LinkedIn public id: the <id> of linkedin.com/in/<id>/ (letters, digits, - and _; 3 to 100 characters), not an address' }).optional(),
+    /** 12/13: the person's member id(s) (`ACo…`): LinkedIn links their own messages in a conversation by it. */
+    memberIds: z.array(z.string().regex(/^ACo[A-Za-z0-9_-]{10,100}$/, { message: 'self.memberIds holds LinkedIn member ids (ACo…)' })).max(3).optional(),
   }).default({}),
   /**
    * Draft replies (T4 P3b). Off by default. On, the sweep drafts a reply for a message (kind
@@ -227,8 +229,10 @@ export const EdgeConfig = z.strictObject({
     notesFile: path.optional(),
     /**
      * B4 (cutover): the drafting rules, checked IN CODE on every draft after the drafter ran
-     * (`draft-rules.ts`). A draft that breaks one is DROPPED (no draft; the ruling and the note
-     * still go), and the sweep counts why. Each check is on by default.
+     * (`draft-rules.ts`). A draft with a commitment, a date or a banned word is DROPPED (no draft;
+     * the ruling and the note still go), and the sweep counts why. An offer is not a drop (founder
+     * 2026-12-13, option a): the draft is posted with each offer marked as a claim with no source,
+     * and the sweep counts which pattern fired, by label. Each check is on by default.
      *   - `offers`: an offer, a perk, a price or an amount, a discount, a free trial or pilot;
      *   - `commitments`: "I'll send", "let's meet", "I can set you up"...;
      *   - `dates`: a date or a time ("Tuesday", "next week", "3/14", "2 PM");
@@ -336,6 +340,20 @@ export const EdgeConfig = z.strictObject({
    * ("result: FAILED", exit 1, no check run) and a receipts file that holds it (exit 2).
    */
   skipLine: z.strictObject({ enabled: z.boolean().default(false) }).default({ enabled: false }),
+  /**
+   * X (12/14, plan `2026-12-14-x-pack-plan.md`): the person's X account, read by `sweep --channel x` with the app-only
+   * Bearer token in the keychain (`x-key set`). `monthlyCapUsd`: X reads stop for the month once the edge's own ledger
+   * would cross it (founder 12/14: $10). Absent: `sweep --channel x` reads nothing. `maxModelCalls` (12/14, optional):
+   * the model budget of an X sweep, used instead of `budget.maxModelCalls` (X reads far more items per sweep than LinkedIn).
+   */
+  x: z.strictObject({
+    userId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+    handle: z.string().regex(/^[A-Za-z0-9_]{1,15}$/),
+    monthlyCapUsd: z.number().positive().max(100).default(10),
+    maxModelCalls: z.int().min(1).max(1000).optional(),
+    /** 12/14: the drafter runs of an X sweep, used instead of `draft.maxPerSweep` (X rules far more replies a sweep). */
+    maxDraftsPerSweep: z.int().min(0).max(100).optional(),
+  }).optional(),
   /** Names or handles never to engage with: an item from one carries the `do-not-engage` trigger hit. */
   doNotEngage: z.array(z.string().min(1)).default([]),
   /** Local item history, in days; 90 at most (design, "Data lifecycle"). */

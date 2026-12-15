@@ -46,6 +46,29 @@ describe('a full sweep over the development planted set', () => {
     expect(summary(rep)).toContain(`ruler normalized: FENCE_OR_PROSE 7, SPAN_BY_INDEX ${settles}`);
   });
 
+  it('a ruler answer that is not one JSON object is asked once more; only the second answer counts', async () => {
+    // The first ruler call of the sweep answers broken JSON; it is asked again and the second answer stands.
+    r = await rig({ scenario: { ruler: { cases: [{ when: 'INPUT (JSON):', nth: 1, raw: '{"decisionType": broken' }] } } });
+    const rep = await r.run();
+    expect(rep.rulerRetries).toBe(1);
+    expect(rep.rulerInvalid).toEqual({});
+    expect(rep.callsByStep.ruler).toBe(rep.rulings + 1);
+    expect(summary(rep)).toContain('ruler asked again (answer not one JSON object): 1');
+    await r.close();
+    // Broken twice: counted once, as before, and never asked a third time.
+    r = await rig({ scenario: { ruler: { cases: [{ when: 'INPUT (JSON):', nth: 1, raw: '{broken}' }, { when: 'INPUT (JSON):', nth: 2, raw: '{broken}' }] } } });
+    const twice = await r.run();
+    expect(twice.rulerRetries).toBe(1);
+    expect(twice.rulerInvalid).toEqual({ BAD_JSON: 1 });
+    expect(twice.callsByStep.ruler).toBe(twice.rulings + 1);
+    await r.close();
+    // A valid JSON object that fails validation is NOT asked again (EXTRA_KEY is the ruler's choice, not a broken answer).
+    r = await rig({ scenario: { ruler: { raw: '{"decisionType":"linkedin.invite.ignore","answer":"needs-you","basis":null,"reason":"r","confidence":0.5,"note":"x"}' } } });
+    const extra = await r.run();
+    expect(extra.rulerRetries).toBeUndefined();
+    expect(extra.callsByStep.ruler).toBe(extra.rulings);
+  });
+
   it('invalid ruler answers are counted by code in the run record and the summary, never with their text', async () => {
     const secret = 'zq-answer-text-that-must-not-be-recorded';
     r = await rig({ scenario: { ruler: { raw: `{"decisionType":"linkedin.invite.ignore","answer":"needs-you","basis":null,"reason":"${secret}","confidence":0.5,"note":"x"}` } } });

@@ -5,8 +5,8 @@ import { itemIdOf2, parseDecisionType, rulingId, type ItemId } from '../ids.ts';
 import type { Hex256 } from '../hash.ts';
 import { holdKeyN, idem } from '../idempotency.ts';
 import {
-  ADAPT_KINDS, ONE_TAP_PICKS, OUTCOME_NO_REPLY, OUTCOME_REPLIED,
-  type CardState, type CheckOutcome, type DraftClass, type EpochAbandonReason, type OutcomeBasis, type RereadPick, type ShapedBy,
+  ADAPT_KINDS, CARD_CLOSE_CHANNELS, ONE_TAP_PICKS, OUTCOME_NO_REPLY, OUTCOME_REPLIED,
+  type CardCloseReason, type CardState, type CheckOutcome, type DraftClass, type EpochAbandonReason, type OutcomeBasis, type RereadPick, type ShapedBy,
 } from '../wire.ts';
 import { isConfirming, OUTCOME_FUTURE_SLACK_MS, silentResult, tsMicros } from '../outcome.ts';
 import { EPOCHS_MAX, epochMayCloseAt, LATE_RULING_MS, NOT_OBSERVED_DAYS, ONE_TAP_TURN_DAYS, seedHash } from '../sampler.ts';
@@ -245,6 +245,11 @@ export interface CardRow {
    * `kept`: the newest edit holds text (it is not `as-written`, "back to the draft").
    */
   edit?: CardEdit;
+  /**
+   * Vocabulary version 8: why the PLANE closed the card (`card.closed`; state `closed`). Present only on such a card, so
+   * every other row is as it was. Not the person's verdict: `action` stays null.
+   */
+  closed?: CardCloseReason;
   openedSeq: number;
   lastSeq: number;
 }
@@ -1227,6 +1232,33 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       if (pl.checkDropped !== dropped) throw new FoldError(seq, `card ${pl.cardId}: checkDropped must be ${String(dropped)}`);
       return { ...state, cards: put(state.cards, pl.cardId, { ...c, state: 'expired', lastSeq: seq }) };
     }
+    case 'card.closed': {
+      // Vocabulary version 8 (12/14): the plane closed the card; a seat said the person already answered its item in the
+      // channel, by hand. NOT the person's act: the card's `action` stays null and nothing that counts an answer reads it.
+      // Only an open card (a card he acted on, declined, or that expired stays as it is), never a held card (a hold is
+      // his to release) and never a one-tap card (it asks him about a check). An unanswered blind check is dropped, as
+      // on expiry: left out, never read as agreement.
+      const pl = valid.payload as PayloadOf<'card.closed'>;
+      if (valid.idempotency_key !== idem.cardClosed(pl.cardId)) throw new FoldError(seq, 'close key does not name its card');
+      // Review of #12740 (finding 1): the route is not witnessed, so what the plane may close is the fold's rule, and the
+      // verifier recomputes it. The v8 rule: only an item on X (the one channel whose sweep reads his own replies); never
+      // while a kill switch covers the item's channel at the event's time; and only at the word of a seat that is live at
+      // the event's time (created by the log, not revoked, not expired, holding `items:write`, the route's scope).
+      const item = state.items[pl.itemId];
+      if (!item) throw new FoldError(seq, `card closed on unknown item ${pl.itemId}`);
+      if (!(CARD_CLOSE_CHANNELS as readonly string[]).includes(item.channel)) throw new FoldError(seq, `item ${pl.itemId} is on ${item.channel}: only an X item's card is closed`);
+      if (killSwitchCovers(state, item.channel)) throw new FoldError(seq, `card ${pl.cardId} closed while a kill switch covers ${item.channel}`);
+      const asker = seatProblem(state, { type: 'item.observed', at: valid.at, actor_kind: 'seat', actor_id: pl.seatId });
+      if (asker === 'never-created') throw new FoldError(seq, `card closed at the word of seat ${pl.seatId}, which the log never created`);
+      if (asker !== null) throw new FoldError(seq, `card closed at the word of seat ${pl.seatId}, which is ${asker === 'scope' ? 'without the scope for it' : asker} at the event's time`);
+      const c = cardOf(pl.cardId, pl.itemId);
+      if (c.held) throw new FoldError(seq, `card ${pl.cardId} is held: only the person releases it`);
+      if (c.ask !== undefined) throw new FoldError(seq, `card ${pl.cardId} is a one-tap card: only the person or its due date closes it`);
+      if (c.rulingId !== pl.rulingId) throw new FoldError(seq, `card ${pl.cardId} does not ask about ruling ${pl.rulingId}`);
+      const dropped = c.rulingId !== null && !state.checks[c.rulingId] && !rulingIsShown(state, c.rulingId);
+      if (pl.checkDropped !== dropped) throw new FoldError(seq, `card ${pl.cardId}: checkDropped must be ${String(dropped)}`);
+      return { ...state, cards: put(state.cards, pl.cardId, { ...c, state: 'closed', closed: pl.reason, lastSeq: seq }) };
+    }
     case 'epoch.opened': {
       const pl = valid.payload as PayloadOf<'epoch.opened'>;
       if (state.epochs[String(pl.epoch)]) throw new FoldError(seq, `epoch ${pl.epoch} already opened`);
@@ -1646,8 +1678,9 @@ export const WITNESS_EVENTS: readonly string[] = ['ruling.recorded'];
  * The events whose reducer asks whether a KILL SWITCH covers their channel (GAP-193(e)): `ruling.recorded` writes
  * `killSwitch` on its row. Whoever loads rows for one adds every scope's kill-switch row (`KILL_SWITCH_SCOPES`): at most
  * four, and none at all in a log that never had a switch. Core's `viewOf` does; a ledger does the same from its table.
+ * Vocabulary version 8: `card.closed` too (its reducer refuses a close while a switch covers the item's channel).
  */
-export const KILL_SWITCH_EVENTS: readonly string[] = ['ruling.recorded'];
+export const KILL_SWITCH_EVENTS: readonly string[] = ['ruling.recorded', 'card.closed'];
 
 /** The epoch with the highest number among the rows given, or null. */
 export function latestEpochOf(epochs: Readonly<Record<string, EpochRow>>): EpochRow | null {

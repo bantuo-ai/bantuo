@@ -122,8 +122,17 @@ export const NODE_CUT = 100;
  * itself cut at 100). Null when the node is not at the cut length.
  */
 export function cutPrefix(node: string): string | null {
-  if (node.length < NODE_CUT) return null;
+  if (node.length < NODE_CUT && !cutByBytes(node)) return null;
   return normSpace(normSpace(node).replace(/(?:\.{1,3}|…)$/, ''));
+}
+/**
+ * 12/14 (history batch): `read_page` cuts a long name by its UTF-8 BYTES, not its characters: about 97 bytes, then
+ * `...`. A name with characters of more than one byte (`·`, accents) is cut shorter than 100 characters: seen at 97
+ * characters, 99 bytes. Such a node ends in an ellipsis and is at least 97 bytes long.
+ */
+const NODE_CUT_BYTES = NODE_CUT - 3;
+function cutByBytes(node: string): boolean {
+  return /(?:\.{3}|…)$/.test(node) && new TextEncoder().encode(node).length >= NODE_CUT_BYTES;
 }
 /** At most this many page-text lines are joined to show one node's text. */
 const MAX_JOIN = 40;
@@ -162,6 +171,16 @@ export const nodeText = (node: string): Matcher => (ls, at) => {
     acc = `${acc} ${normSpace(ls[k]!.text)}`;
     if (acc === n) return k;
     if (cut !== null && cut !== '' && acc.startsWith(cut)) return k;
+  }
+  // 12/13, live: `read_page` may join a message's lines with no space at all ("line oneline two"), while the
+  // page text keeps them on separate lines. Compare with all whitespace removed, line by line from `at`.
+  const sq = (x: string) => x.replace(/\s+/g, '');
+  const nq = sq(n), cq = cut !== null && cut !== '' ? sq(cut) : null;
+  let accq = sq(first.text);
+  for (let k = at + 1; k < ls.length && k - at < MAX_JOIN && accq.length < nq.length && nq.startsWith(accq); k++) {
+    accq += sq(ls[k]!.text);
+    if (accq === nq) return k;
+    if (cq !== null && accq.startsWith(cq)) return k;
   }
   return -1;
 };

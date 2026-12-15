@@ -79,6 +79,11 @@ export interface ThreadTarget {
    */
   readonly selfProfile?: string;
   /**
+   * Other ids of the person's own profile (12/13, live: LinkedIn links the person's own messages by
+   * their member id, `ACo…`, not by their public id). A speaker link with any of them is `self` too.
+   */
+  readonly selfAliases?: readonly string[];
+  /**
    * True when the edge already holds this item's conversation (the store then checks the
    * thread id and the participant's profile). Absent or false: this read would be the FIRST
    * bind of a conversation to the row, and the row's preview must then be enough to tell the
@@ -144,6 +149,8 @@ export interface ThreadMessage {
   readonly time: string;
   /** The day header the message stood under, as shown (`TODAY`), when there was one. */
   readonly day?: string;
+  /** A deleted message (12/14): its `text` is the fixed `[deleted message]`, never the person's words. Never an anchor. */
+  readonly deleted?: true;
   /** The message's whole text: an exact slice of the page text. */
   readonly text: string;
 }
@@ -178,6 +185,8 @@ export interface ThreadRead {
    * never a text, a length or a span.
    */
   readonly sentReply?: readonly ThreadMessage[];
+  /** System lines in the message list (12/13: a short text after a `presentation` node that is no day header) the read skipped. Absent when none. */
+  readonly skippedLines?: number;
 }
 
 /**
@@ -339,6 +348,12 @@ export interface RawItem {
    * allows; otherwise it is counted as `self_last`, as before.
    */
   readonly seenUnder?: readonly string[];
+  /**
+   * X (12/14): the post this item answers: for a `reply` the post it replies to, for a `quote` the post it quotes, when
+   * the API answer carried it (`self`: the person wrote it). Drafting context only: it stays on the machine like a thread's messages, and is never part of
+   * the body, a span, a field or anything posted to the plane.
+   */
+  readonly inReplyTo?: { readonly text: string; readonly self: boolean; /** Its author's handle, when the answer named them (the edge checks it against the hold list). */ readonly handle?: string };
 }
 
 export type WallKind = 'checkpoint' | 'login';
@@ -640,4 +655,10 @@ export interface ChannelPack {
    */
   detectWall(read: PageRead, page?: PageSpec): WallKind | null;
   deepLink(kind: string, ref: { threadId?: string }): string;
+  /**
+   * Whether a page structure shows an open conversation pane (12/12, the bounded wait on a
+   * thread page: the pane renders after the list). Recorded by the edge for the structure a
+   * thread read used; the parse still decides. Absent: the edge records nothing.
+   */
+  threadPaneShown?(links: string | undefined): boolean;
 }

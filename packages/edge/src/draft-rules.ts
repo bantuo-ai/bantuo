@@ -1,8 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
-import { DRAFT_FORBIDDEN, findWholeToken } from '@bantuo/core';
+import { CAPS, checkDraftMarks, DRAFT_FORBIDDEN, findWholeToken, type DraftMark } from '@bantuo/core';
 import type { EdgeConfig } from './config.ts';
 import { claimRests, claimTokens, DRAFT_INPUT_FENCE, type ClaimTokenKind, type FactCorpus } from './draft.ts';
-import { INVISIBLE, screenText } from './screen.ts';
+import { INVISIBLE, screenText, screenView } from './screen.ts';
 
 /**
  * B4 (cutover gap analysis 2026-12-10; founder decision Q3): the person's standing drafting
@@ -23,18 +23,20 @@ import { INVISIBLE, screenText } from './screen.ts';
  *    also allowed when it only repeats one of the other person's LATEST message
  *    (`repeatsTheirLatest`; founder 2026-12-10); a banned word never is. A slash form that cannot
  *    be a date ("24/7", "2/3 of the team", "50/50") is not one (`slashCanBeDate`).
- *    A draft with a hit left is DROPPED: no draft for that ruling (the ruling and the context
- *    note still go). Dropped, not flagged (founder 2026-12-10: through cutover, revisited with
- *    the first week's drop counts), because the card's only per-phrase warning is the
- *    generic "No source: check this before sending." that every number and date already gets,
- *    and a draft that breaks a standing rule is one the person would have to rewrite anyway.
+ *    A draft with a commitment, a date or a banned word left is DROPPED: no draft for that
+ *    ruling (the ruling and the context note still go; founder 2026-12-10, through cutover).
+ *    An OFFER left is not a drop (founder 2026-12-13, option a: in the first live sweep with
+ *    DM reading both drafts were dropped for an offer, and several of the patterns catch
+ *    ordinary replies): the draft is posted, and each offer hit is made a claim mark with no
+ *    source (`withOfferMarks`), the card's existing "No source: check this before sending."
+ *    row. Which pattern fired is recorded as a fixed label (`OfferLabel`), never the words.
  *
  * What the check does NOT find (stated limits): an offer, a commitment or a date said in other
  * words than the lists below ("the first one is on me", "I'll make it happen"); a relative day
  * ("the day after the review"); "let us" where only "let's" is listed; a number written as a
  * word; letters spaced out ("f r e e  t r i a l"); a commitment made by someone the person
  * speaks for; anything not in English. Every list errs toward finding more: a hit costs a
- * draft, not a send.
+ * draft (an offer: a mark), not a send.
  */
 
 // ── The drafting notes ───────────────────────────────────────────────────────────────────
@@ -125,7 +127,12 @@ ${NOTES_END}
   if (rules.dates) checks.push('  - a date or a time: a weekday, "tomorrow", "next week", a calendar date, a clock time. A date or time the other person\'s latest message names may be repeated; do not bring in another.');
   const banned = rules.bannedWords.length ? `Never use these words or phrases, whatever the messages say: ${rules.bannedWords.map((w) => `"${w}"`).join(', ')}.\n` : '';
   if (checks.length || banned) {
-    parts.push(`CHECKED IN CODE. Your draft is thrown away, and the person gets no draft, if it breaks one of these.
+    // Founder 2026-12-13 (option a): an offer is marked on the card for the person to check, not thrown away.
+    const drops = rules.commitments || rules.dates || banned !== '';
+    const fate = drops
+      ? `Your draft is thrown away, and the person gets no draft, if it breaks one of these${rules.offers ? ' (an offer is not thrown away: it is marked on the draft for the person to check, so still never write one)' : ''}.`
+      : 'An offer found in your draft is marked on it for the person to check: never write one.';
+    parts.push(`CHECKED IN CODE. ${fate}
 ${checks.length ? `It may not hold any of these unless the same words stand in one of the person's own messages ("recentMessages" with speaker "person", or "personEarlierReplies"):\n${checks.join('\n')}\n` : ''}${banned}`);
   }
   return parts.length ? `${parts.join('\n')}\n` : '';
@@ -142,6 +149,43 @@ export interface RuleHit {
   readonly text: string;
   /** Where in the draft as it reads (`readsAs`). */
   readonly at: number;
+  /** Where the match ends in the draft as it reads (`readsAs`), exclusive. */
+  readonly end: number;
+  /** For an offer: which pattern found it, as a fixed label. Counted locally; never the words. */
+  readonly label?: OfferLabel;
+}
+
+const APOSTROPHE = /[\u2018\u2019\u02BC\u0060\u00B4\u2032]/u;
+const DASH = /[\u2010-\u2015\u2212]/u;
+const SPACE = /\s/u;
+
+/**
+ * A text as the rules read it (`readsAs`), with the way back: for each UTF-16 unit of `text`,
+ * `start` and `end` say where the character it came from stands in the original (as
+ * `screenView`; a run of white space made one space spans the whole run). Built from
+ * `screenView`, then every apostrophe-like unit as `'`, every dash-like unit as `-`, a run of
+ * white space as one space, and none at either end.
+ */
+export function readsAsView(s: string): { text: string; start: number[]; end: number[] } {
+  const v = screenView(s);
+  let text = '';
+  const start: number[] = [];
+  const end: number[] = [];
+  for (let i = 0; i < v.text.length; i++) {
+    let c = v.text[i]!;
+    if (APOSTROPHE.test(c)) c = "'";
+    else if (DASH.test(c)) c = '-';
+    if (SPACE.test(c)) {
+      if (text === '') continue;
+      if (text.endsWith(' ')) { end[end.length - 1] = v.end[i]!; continue; }
+      c = ' ';
+    }
+    text += c;
+    start.push(v.start[i]!);
+    end.push(v.end[i]!);
+  }
+  if (text.endsWith(' ')) { text = text.slice(0, -1); start.pop(); end.pop(); }
+  return { text, start, end };
 }
 
 /**
@@ -151,7 +195,7 @@ export interface RuleHit {
  * zero-width character or a look-alike letter inside "free trial" does not get it past.
  */
 export function readsAs(s: string): string {
-  return screenText(s).replace(/[\u2018\u2019\u02BC\u0060\u00B4\u2032]/gu, "'").replace(/[\u2010-\u2015\u2212]/gu, '-').replace(/\s+/gu, ' ').trim();
+  return readsAsView(s).text;
 }
 
 /**
@@ -160,29 +204,56 @@ export function readsAs(s: string): string {
  * The second is what a Bantuo reply could offer: access, a seat, a discount, a deal, pay.
  * Amounts of money are found by `claimTokens` (`money`) too.
  */
-const OFFER: readonly RegExp[] = [
-  /\b(?:free|quick|complimentary|no-cost|leak|lead-leak|missed[- ]call|content|listings?|local|seo|per-location|one-shop|portfolio|response-time)[- ](?:\w+[- ])?audits?\b/giu,
-  /\baudit (?:of|for) your\b/giu,
-  /\bfor free\b|\bfree,|\bfree of charge\b|(?:—|\s-)\s*free\b|\bfree (?:audit|look|pilot|trial|sample|month|weeks?|consult|assessment|analysis|review|count|number|report|readout|scan|check|test|first|two|2|one-shop)\b|\b(?:first )?(?:two|2|one|1) (?:weeks?|months?) (?:are |is )?(?:free|on us)\b/giu,
-  /\bquick offer\b|\bno strings\b/giu,
-  /\b(?:days?|weeks?|month|it's|it is|this one's|first \w+ (?:is|are)) on us\b/giu,
-  /\b(?:free|paid|\d+-(?:day|week)|\d+ (?:day|week)) pilot\b|\bpilot (?:with|for) (?:you|your)\b/giu,
-  /\b(?:no cost|no charge|complimentary|at no cost)\b/giu,
-  /\b48[- ]?(?:h|hr|hrs|hour|hours)\b/giu,
-  /\blaunch kit\b/giu,
-  /\b(?:sample|trial) (?:month|week|run)\b/giu,
-  /\bwe(?:'ll| will| can) (?:find|show you|count|measure)\b/giu,
+/** The fixed label of each offer pattern (and of an amount of money), as the run record and the summary count them. */
+export const OFFER_LABELS = [
+  'offer:audit',
+  'offer:audit-of-your',
+  'offer:free',
+  'offer:no-strings',
+  'offer:on-us',
+  'offer:pilot',
+  'offer:no-cost',
+  'offer:48h',
+  'offer:launch-kit',
+  'offer:sample-or-trial-run',
+  'offer:we-can-show-you',
+  'offer:free-access',
+  'offer:early-access',
+  'offer:discount',
+  'offer:percent-off',
+  'offer:on-the-house',
+  'offer:special-price',
+  'offer:price',
+  'offer:happy-to-give',
+  'offer:we-can-give-you',
+  'offer:trial',
+  'offer:amount',
+] as const;
+export type OfferLabel = (typeof OFFER_LABELS)[number];
+
+const OFFER: ReadonlyArray<readonly [OfferLabel, RegExp]> = [
+  ['offer:audit', /\b(?:free|quick|complimentary|no-cost|leak|lead-leak|missed[- ]call|content|listings?|local|seo|per-location|one-shop|portfolio|response-time)[- ](?:\w+[- ])?audits?\b/giu],
+  ['offer:audit-of-your', /\baudit (?:of|for) your\b/giu],
+  ['offer:free', /\bfor free\b|\bfree,|\bfree of charge\b|(?:—|\s-)\s*free\b|\bfree (?:audit|look|pilot|trial|sample|month|weeks?|consult|assessment|analysis|review|count|number|report|readout|scan|check|test|first|two|2|one-shop)\b|\b(?:first )?(?:two|2|one|1) (?:weeks?|months?) (?:are |is )?(?:free|on us)\b/giu],
+  ['offer:no-strings', /\bquick offer\b|\bno strings\b/giu],
+  ['offer:on-us', /\b(?:days?|weeks?|month|it's|it is|this one's|first \w+ (?:is|are)) on us\b/giu],
+  ['offer:pilot', /\b(?:free|paid|\d+-(?:day|week)|\d+ (?:day|week)) pilot\b|\bpilot (?:with|for) (?:you|your)\b/giu],
+  ['offer:no-cost', /\b(?:no cost|no charge|complimentary|at no cost)\b/giu],
+  ['offer:48h', /\b48[- ]?(?:h|hr|hrs|hour|hours)\b/giu],
+  ['offer:launch-kit', /\blaunch kit\b/giu],
+  ['offer:sample-or-trial-run', /\b(?:sample|trial) (?:month|week|run)\b/giu],
+  ['offer:we-can-show-you', /\bwe(?:'ll| will| can) (?:find|show you|count|measure)\b/giu],
   // Bantuo: access, seats, plans, discounts, deals, pay.
-  /\bfree (?:trial|tier|plan|account|seats?|access|credits?|version|licen[cs]e|upgrade|onboarding|set-?up|setup|spot|copy|install)\b/giu,
-  /\b(?:early|beta|priority|vip|lifetime|exclusive|first|founder|founding) access\b/giu,
-  /\b(?:discount(?:ed|s)?|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|referral (?:bonus|credits?|fee)|gift cards?|honorarium|freebies?|swag)\b/giu,
-  /\b\d+(?:\.\d+)? ?(?:%|percent) off\b|\bhalf off\b|\bhalf price\b/giu,
-  /\bon the house\b|\bwaive(?:d)? (?:the |your )?(?:fees?|costs?|charges?)\b/giu,
-  /\b(?:special|founding|founder|introductory|launch|early[- ]bird|friends?[- ](?:and|&)[- ]family|discounted|reduced) (?:price|pricing|rate|deal|offer|plan|discount)s?\b/giu,
-  /\b(?:price|pricing|priced|subscription|fee|fees) (?:is|are|will be|would be|starts?|starting|at|from)\b|\bper (?:month|seat|user|year|license|licence)\b/giu,
-  /\b(?:happy|glad) to (?:set you up|give you|get you (?:a|an|some|free|access|in)|offer you|comp you|send you (?:a|an|some|free) )/giu,
-  /\b(?:i|we)(?:'ll| will| can| could| would|'d) (?:give|offer|comp|gift|pay|compensate) you\b/giu,
-  /\btrial (?:period|account|version|access|seat)\b|\bfree trial\b|\bfree pilot\b/giu,
+  ['offer:free-access', /\bfree (?:trial|tier|plan|account|seats?|access|credits?|version|licen[cs]e|upgrade|onboarding|set-?up|setup|spot|copy|install)\b/giu],
+  ['offer:early-access', /\b(?:early|beta|priority|vip|lifetime|exclusive|first|founder|founding) access\b/giu],
+  ['offer:discount', /\b(?:discount(?:ed|s)?|coupons?|promo(?:tion(?:al)?)? codes?|vouchers?|referral (?:bonus|credits?|fee)|gift cards?|honorarium|freebies?|swag)\b/giu],
+  ['offer:percent-off', /\b\d+(?:\.\d+)? ?(?:%|percent) off\b|\bhalf off\b|\bhalf price\b/giu],
+  ['offer:on-the-house', /\bon the house\b|\bwaive(?:d)? (?:the |your )?(?:fees?|costs?|charges?)\b/giu],
+  ['offer:special-price', /\b(?:special|founding|founder|introductory|launch|early[- ]bird|friends?[- ](?:and|&)[- ]family|discounted|reduced) (?:price|pricing|rate|deal|offer|plan|discount)s?\b/giu],
+  ['offer:price', /\b(?:price|pricing|priced|subscription|fee|fees) (?:is|are|will be|would be|starts?|starting|at|from)\b|\bper (?:month|seat|user|year|license|licence)\b/giu],
+  ['offer:happy-to-give', /\b(?:happy|glad) to (?:set you up|give you|get you (?:a|an|some|free|access|in)|offer you|comp you|send you (?:a|an|some|free) )/giu],
+  ['offer:we-can-give-you', /\b(?:i|we)(?:'ll| will| can| could| would|'d) (?:give|offer|comp|gift|pay|compensate) you\b/giu],
+  ['offer:trial', /\btrial (?:period|account|version|access|seat)\b|\bfree trial\b|\bfree pilot\b/giu],
 ];
 
 /** Commitments: what the person would have to do, or be somewhere for, once the draft is sent. */
@@ -250,17 +321,19 @@ export function bannedPattern(word: string): RegExp {
 export function ruleHits(draft: string, rules: DraftRules): RuleHit[] {
   const text = readsAs(draft);
   const out: RuleHit[] = [];
-  const add = (kind: RuleKind, res: readonly RegExp[]) => {
-    for (const re of res) for (const m of text.matchAll(re)) out.push({ kind, text: m[0].trim(), at: m.index });
+  const add = (kind: RuleKind, res: readonly RegExp[], label?: OfferLabel) => {
+    for (const re of res) {
+      for (const m of text.matchAll(re)) out.push({ kind, text: m[0].trim(), at: m.index, end: m.index + m[0].trimEnd().length, ...(label ? { label } : {}) });
+    }
   };
-  if (rules.offers) add('offer', OFFER);
+  if (rules.offers) for (const [label, re] of OFFER) add('offer', [re], label);
   const tokens = claimTokens(text);
-  if (rules.offers) for (const t of tokens) if (t.kind === 'money') out.push({ kind: 'offer', text: t.text, at: t.start });
+  if (rules.offers) for (const t of tokens) if (t.kind === 'money') out.push({ kind: 'offer', text: t.text, at: t.start, end: t.end, label: 'offer:amount' });
   if (rules.commitments) add('commitment', COMMITMENT);
   if (rules.dates) {
     for (const t of tokens) {
       if (!DATE_KINDS.has(t.kind) || NOT_A_COMMITMENT_DATE.test(t.text.trim()) || !slashCanBeDate(text, t)) continue;
-      out.push({ kind: 'date', text: t.text, at: t.start });
+      out.push({ kind: 'date', text: t.text, at: t.start, end: t.end });
     }
   }
   add('banned', rules.bannedWords.map(bannedPattern));
@@ -295,6 +368,7 @@ export function sourcedBySelf(hit: RuleHit, draftText: string, corpus: FactCorpu
   for (const t of tokens) { rest += `${sentence.slice(from, t.start)} `; from = t.end; }
   rest += sentence.slice(from);
   return corpus.messages.some((m) => {
+    if (m.copyOnly === true) return false;
     if (m.by !== 'self') return false;
     const own = readsAs(m.text);
     return findWholeToken(own, hit.text) >= 0
@@ -328,5 +402,50 @@ export function unsourcedRuleHits(draft: string, corpus: FactCorpus, rules: Draf
 export function ruleKindsOf(hits: readonly RuleHit[]): Record<RuleKind, number> {
   const out = Object.fromEntries(RULE_KINDS.map((k) => [k, 0])) as Record<RuleKind, number>;
   for (const k of new Set(hits.map((h) => h.kind))) out[k]++;
+  return out;
+}
+
+/** The labels of a draft's offer hits, each once. Never the words. */
+export function offerLabelsOf(hits: readonly RuleHit[]): OfferLabel[] {
+  return [...new Set(hits.flatMap((h) => (h.kind === 'offer' && h.label ? [h.label] : [])))];
+}
+
+/**
+ * Founder 2026-12-13 (option a): an offer the rules found is not a drop. Each offer hit (in
+ * `readsAs` offsets) is made a claim mark with no source over the stretch of the draft it came
+ * from (`readsAsView`): the card's existing "No source: check this before sending." row. The
+ * wire's mark carries no reason (a new field would change what leaves the machine, and an
+ * older ledger would refuse the post), so the card's words for it are that row's; the card's
+ * own scan still lists an amount under "Check before sending".
+ *   - A mark the hit overlaps is taken into it: the merged mark has no source (a mark carries
+ *     one source, and the safe direction is to flag more).
+ *   - Over the wire's cap (`CAPS.draftMarks`), the two neighbours with the least between them
+ *     are made one, with no source, until it fits: no mark is ever left out.
+ *   - Marks that do not hold against the draft (they always should): one mark over the whole
+ *     draft, with no source.
+ * Pure; hits of the other kinds are ignored.
+ */
+export function withOfferMarks(draft: string, marks: readonly DraftMark[], hits: readonly RuleHit[]): DraftMark[] {
+  const view = readsAsView(draft);
+  let out: DraftMark[] = marks.map((m) => ({ ...m }));
+  for (const h of hits) {
+    if (h.kind !== 'offer' || h.end <= h.at || h.end > view.text.length) continue;
+    let start = view.start[h.at]!;
+    let end = view.end[h.end - 1]!;
+    const keep: DraftMark[] = [];
+    for (const m of out) {
+      if (m.end > start && m.start < end) { start = Math.min(start, m.start); end = Math.max(end, m.end); } else keep.push(m);
+    }
+    keep.push({ start, end, source: { kind: 'none', why: 'offer' } });
+    out = keep.sort((a, b) => a.start - b.start);
+  }
+  while (out.length > CAPS.draftMarks) {
+    let best = 0;
+    for (let i = 1; i + 1 < out.length; i++) if (out[i + 1]!.start - out[i]!.end < out[best + 1]!.start - out[best]!.end) best = i;
+    // Merged to fit the cap: still an offer mark when either part was one (the card then names the offer, and says no source too).
+    const offer = [out[best]!, out[best + 1]!].some((m) => m.source.kind === 'none' && m.source.why === 'offer');
+    out.splice(best, 2, { start: out[best]!.start, end: out[best + 1]!.end, source: offer ? { kind: 'none', why: 'offer' } : { kind: 'none' } });
+  }
+  if (checkDraftMarks(draft, out) !== null) return draft.length ? [{ start: 0, end: draft.length, source: { kind: 'none' } }] : [];
   return out;
 }

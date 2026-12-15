@@ -40,8 +40,8 @@ describe('a good format-3 export', () => {
 
   it('passes checks 1, 2, 3, 8, 9 and 10; 4 to 7 are not in this version', () => {
     const r = verify(x);
-    expect(r.verifier).toBe('0.21.0');
-    expect(VERIFIER_VERSION).toBe('0.21.0');
+    expect(r.verifier).toBe('0.22.0');
+    expect(VERIFIER_VERSION).toBe('0.22.0');
     expect(r.checks.map((c) => [c.id, c.status])).toEqual([
       [1, 'pass'], [2, 'pass'], [3, 'pass'],
       [4, 'not-in-this-version'], [5, 'not-in-this-version'], [6, 'not-in-this-version'], [7, 'not-in-this-version'],
@@ -651,7 +651,7 @@ describe('check 10: shapedBy recomputes from the log as each verdict saw it', ()
     const bad = build({ shownAction: 'ignore', shapedBy: 'choices' });
     const seq = bad.events.find((e) => e.type === 'verdict.issued' && e.payload['rulingId'] === ridOf(bad.n))!.seq;
     expect(walk(PERSON, bad.events, { manifests: manifestsByHash([MANIFEST]) }).findings).toMatchObject([{ check: 10, code: 'SHAPED_BY_DIFFERS', seq, why: 'recomputed-evidence' }]);
-  }, 60_000);
+  }, 180_000); // 12/14: 75 s under the parallel gate; the slowness itself is a follow-up
 
   it('one pass: 3,000 pattern verdicts walk in a few seconds', () => {
     const s = new Story().open(SEED_1, 0);

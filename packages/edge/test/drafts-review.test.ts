@@ -1016,23 +1016,33 @@ describe('L4 and the guards that had no test', () => {
   });
 
   it('the budget is checked before the FIRST drafter run, on the comment path: with it spent no drafter starts', async () => {
-    // How many model calls the sweep makes before any drafter: the same sweep with drafting off.
-    r = await rig();
-    const off = await r.run();
+    // 12/14: a sweep extracts a new item only while the budget also covers its ruling and a drafter run, so only rulings
+    // that were already waiting can spend the budget before the first drafter: here, the items of a sweep whose post
+    // failed (extracted, never ruled), ruled by the next sweep.
+    const secondSweep = async (draft: object, maxModelCalls: number) => {
+      const rr = await rig({ config: on(0, draft), api: { failFirst: { '/v1/items': 3 } } });
+      r = rr;
+      const first = await rr.run();
+      expect(first.rulings).toBe(0);
+      rr.config = { ...rr.config, budget: { maxModelCalls } };
+      return { rr, rep: await rr.run() };
+    };
+    // How many model calls the second sweep makes before any drafter: the same sweeps with drafting off.
+    const { rr: offRig, rep: off } = await secondSweep({ enabled: false }, 100);
     expect(off.budgetHit).toBe(false);
-    await r.close();
-    r = await rig({ config: on(0, {}, { budget: { maxModelCalls: off.modelCalls } }) });
-    const rep = await r.run();
+    expect(off.callsByStep.extractor).toBe(0);
+    expect(off.rulings).toBeGreaterThan(0);
+    await offRig.close();
+    const { rr, rep } = await secondSweep({}, off.modelCalls);
     expect(rep.modelCalls).toBe(off.modelCalls);
     expect(rep.callsByStep.drafter).toBe(0);
-    expect(drafters(r)).toEqual([]);
+    expect(drafters(rr)).toEqual([]);
     expect(rep.budgetHit).toBe(true);
     expect(rep.draftsSkipped.budget).toBeGreaterThan(0);
     expect(rep.rulings).toBe(off.rulings);
     // One more call, and exactly one drafter runs.
-    await r.close();
-    r = await rig({ config: on(0, {}, { budget: { maxModelCalls: off.modelCalls + 1 } }) });
-    expect((await r.run()).callsByStep.drafter).toBe(1);
+    await rr.close();
+    expect((await secondSweep({}, off.modelCalls + 1)).rep.callsByStep.drafter).toBe(1);
   });
 
   it('`purge` takes an item\'s held-back count and its quoted-characters count with it (every per-item table)', () => {

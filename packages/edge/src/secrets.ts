@@ -11,7 +11,8 @@ export interface SecretStore {
   set(name: string, value: string): Promise<void>;
 }
 
-export const SECRET = { seatToken: 'seat-token', storeKey: 'store-key' } as const;
+/** `xToken` (12/14): the X API app-only Bearer token (`bantuo-edge x-key set`), read by `sweep --channel x` only. */
+export const SECRET = { seatToken: 'seat-token', storeKey: 'store-key', xToken: 'x-api-token' } as const;
 
 export class MemorySecrets implements SecretStore {
   private readonly m = new Map<string, string>();

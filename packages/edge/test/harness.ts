@@ -28,7 +28,8 @@ chmodSync(FAKE_CLAUDE, 0o755);
 
 export interface Scenario {
   /** `earlyText` (12/12): what a get_page_text made before any read_page returns (a pane that renders late). */
-  pages?: Record<string, { pageText: string; links?: string; navigateResult?: string; earlyText?: string }>;
+  /** `lateLinks`, `paneAfterReads` (fix round 2): the first `paneAfterReads` read_page calls return `lateLinks` (no pane yet). */
+  pages?: Record<string, { pageText: string; links?: string; navigateResult?: string; earlyText?: string; lateLinks?: string; paneAfterReads?: number }>;
   checkpoint?: { pageText: string; navigateResult?: string };
   init?: Partial<Record<'reader' | 'extractor' | 'ruler' | 'summarizer' | 'drafter', {
     extraTools?: readonly string[]; dropTools?: readonly string[]; extraMcp?: readonly string[]; model?: string; permissionMode?: string;
@@ -41,6 +42,8 @@ export interface Scenario {
     /** Browser pin: select another id, skip the select (navigate first), skip the list, pass other input, fail the select, select twice, navigate in the select's turn. */
     /** `textFirst` (12/12): read the text before the structure whatever the prompt says (the pre-12/12 order). */
     textFirst?: boolean;
+    /** Fix round 2: read the structure this many more times after the bounded wait, whatever the prompt says. */
+    extraStructureReads?: number;
     selectDevice?: string; skipSelect?: boolean; skipList?: boolean; selectInput?: unknown; selectError?: boolean; selectTwice?: boolean; navigateWithSelect?: boolean;
     navigateTwice?: boolean; secondUrl?: string; readOtherTab?: boolean; otherTabText?: string; readWithNavigate?: boolean; navigateExtraKey?: boolean;
     failNavigate?: boolean; skipPageText?: boolean; createTab?: boolean; hangOn?: string;

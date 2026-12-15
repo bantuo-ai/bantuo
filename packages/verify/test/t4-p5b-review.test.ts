@@ -386,7 +386,9 @@ describe('vocabulary versions 1 and 2', () => {
     expect(verify(export3(s.events(), { vocabularyVersion: 6 })).checks.length).toBeGreaterThan(0);
     // 0.21.0: version 7 (the two re-draft events) as well; the one after it is not.
     expect(verify(export3(s.events(), { vocabularyVersion: 7 })).checks.length).toBeGreaterThan(0);
-    expect(verify(export3(s.events(), { vocabularyVersion: 8 }))).toMatchObject({ ok: false, checks: [] });
+    // 0.22.0: version 8 (`card.closed`) as well; the one after it is not.
+    expect(verify(export3(s.events(), { vocabularyVersion: 8 })).checks.length).toBeGreaterThan(0);
+    expect(verify(export3(s.events(), { vocabularyVersion: 9 }))).toMatchObject({ ok: false, checks: [] });
     // Read at its own version, no check fails. (An abandonment makes check 3 PARTIAL since the second round of 12/4, A1.)
     expect(verify(export3(s.events()))).toMatchObject({ ok: false, partial: true });
     expect(verify(export3(s.events())).checks.filter((c) => c.status === 'fail')).toEqual([]);

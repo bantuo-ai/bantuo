@@ -135,11 +135,32 @@ export interface StructureNode {
   readonly href?: string;
 }
 
-// Review of #11330 (H6, P3): what follows `[ref_N]` must be attributes only, each ` key="value"`
-// with no quote or backslash in the value, to the end of the line. A line with anything else
-// there (a stray quote, a second `[ref_N]`) is not one node, so the structure is unusable (F10):
-// text that escaped its name can never become an attribute (an href) of a node.
-const ATTRS = '((?: [a-z][a-z-]*="[^"\\\\]*")*)';
+// Review of #11330 (H6, P3): what follows `[ref_N]` must be attributes only, each ` key="value"`,
+// to the end of the line. A line with anything else there (a stray quote, a second `[ref_N]`) is
+// not one node, so the structure is unusable (F10): text that escaped its name can never become
+// an attribute (an href) of a node.
+//
+// 12/13 (5 of ~22 sweeps refused the connections page): an attribute value is the same escaped
+// string a name is (`\"` inside it), because the tool escapes quotes inside an attribute value as
+// it does inside a name. A LinkedIn people-search link carries a JSON-like list in its query
+// (`?<param>=[\"<id>\"]&origin=…`), and before this one such link made the whole structure
+// unusable. The value grammar is the name's: a quote ends a value only when no backslash escapes
+// it, and each backslash takes the one character after it. So the line still splits one way only.
+//
+// Why this cannot let a name become an attribute (a test for each, broken on purpose in the PR):
+//   - The name grammar is unchanged and unambiguous, and it is tried first: a name ends at its
+//     first unescaped quote. Every quote a stranger writes in a name is escaped by the tool, so
+//     their text never holds the `="` that opens an attribute; the only quotes after the name are
+//     the tool's own, in pairs.
+//   - An href whose value holds ANY backslash is WITHHELD: the node keeps its role and name and
+//     has no href. So every href this parser can return is a backslash-free value, exactly the set
+//     the strict grammar returned before: no href was added, none is unescaped (nothing guessed
+//     about how the tool escapes), and a link that needed escaping is never a profile link.
+//   - A line with two `href` attributes gives no href (never "the first one").
+const VALUE = '"(?:[^"\\\\]|\\\\.)*"';
+const ATTRS = `((?: [a-z][a-z-]*=${VALUE})*)`;
+/** One attribute of a matched ATTRS run, in order: key, raw (still escaped) value. */
+const ATTR = / ([a-z][a-z-]*)="((?:[^"\\]|\\.)*)"/y;
 const NODE = new RegExp(`^(\\s*)([a-z]+)(?: "((?:[^"\\\\]|\\\\.)*)")? \\[ref_\\d+\\]${ATTRS}$`);
 /**
  * H6: `read_page` cuts a long name at about 100 characters. If it cuts AFTER escaping, a quote
@@ -147,12 +168,19 @@ const NODE = new RegExp(`^(\\s*)([a-z]+)(?: "((?:[^"\\\\]|\\\\.)*)")? \\[ref_\\d
  * reads as an escaped quote and the line as no node: one stranger's quote near character 100
  * would make the whole structure unusable. So a name of at least NAME_CUT_MIN escaped
  * characters that ends in one lone backslash right before its closing quote is read as cut
- * there (the backslash dropped). The attributes after it are as strict as ever.
+ * there (the backslash dropped). The attributes after it are read exactly as on any line. It is
+ * tried only when the plain form does not match.
  */
 const NODE_CUT_ESCAPE = new RegExp(`^(\\s*)([a-z]+) "((?:[^"\\\\]|\\\\.)*)\\\\" \\[ref_\\d+\\]${ATTRS}$`);
 const NAME_CUT_MIN = 95;
 /** Where the tool's trailer starts: nothing from this line on is structure. */
 const TRAILER = /^(?:Viewport: \d+x\d+|Tab Context:)$/;
+
+/** A line read as a name cut right after an escape (H6), or null. */
+function cutEscape(line: string): RegExpExecArray | null {
+  const m = NODE_CUT_ESCAPE.exec(line);
+  return m && m[3]!.length + 1 >= NAME_CUT_MIN ? m : null;
+}
 
 /** The structure's nodes, in order; null when any line before the trailer is not one node (unusable). */
 export function structureNodes(links: string | undefined): StructureNode[] | null {
@@ -160,10 +188,9 @@ export function structureNodes(links: string | undefined): StructureNode[] | nul
   for (const line of (links ?? '').split('\n')) {
     if (!line.trim()) continue;
     if (TRAILER.test(line.trim())) break;
-    const cutAt = NODE_CUT_ESCAPE.exec(line);
-    const m = NODE.exec(line) ?? (cutAt && cutAt[3]!.length + 1 >= NAME_CUT_MIN ? cutAt : null);
+    const m = NODE.exec(line) ?? cutEscape(line);
     if (!m) return null;
-    const href = /\bhref="([^"]*)"/.exec(m[4]!)?.[1];
+    const href = hrefOf(m[4]!);
     out.push({
       indent: m[1]!.length, role: m[2]!,
       ...(m[3] !== undefined ? { name: m[3].replace(/\\(.)/g, '$1') } : {}),
@@ -171,4 +198,15 @@ export function structureNodes(links: string | undefined): StructureNode[] | nul
     });
   }
   return out;
+}
+
+/**
+ * The href of a node's attribute run (already matched as ATTRS), or undefined: none, more than
+ * one, or a value holding a backslash (an escape: withheld, never unescaped or guessed).
+ */
+function hrefOf(attrs: string): string | undefined {
+  const hrefs: string[] = [];
+  ATTR.lastIndex = 0;
+  for (let a = ATTR.exec(attrs); a; a = ATTR.exec(attrs)) if (a[1] === 'href') hrefs.push(a[2]!);
+  return hrefs.length === 1 && !hrefs[0]!.includes('\\') ? hrefs[0] : undefined;
 }

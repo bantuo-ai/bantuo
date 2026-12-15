@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CaptureOnlyKind, PageRead } from '@bantuo/packs';
 
@@ -78,7 +78,7 @@ export function writePrivate(file: string, text: string) {
  * did before 12/12 (`null`: the reader returned none). `pageText` in the same file is the text
  * read after the structure, the one the parser used. Same privacy as the rest of the file.
  */
-export interface CaptureProbes { readonly textBeforeLinks: string | null }
+export interface CaptureProbes { readonly textBeforeLinks: string | null; /** Fix round 2: the `read_page` calls the bounded wait took (the structure kept is the last good one). */ readonly structureReads?: number }
 
 /** A capture-only page kept in a capture folder (C4-1, C5-1): its file there and what it is. */
 export interface CaptureOnlyFile { readonly file: string; readonly kind: CaptureOnlyKind }
@@ -215,4 +215,109 @@ export function deleteAllCaptures(dataDir: string, now: Date): string[] {
 export function formatAge(ms: number): string {
   const h = Math.max(0, ms) / 3600e3;
   return h < 1 ? `${Math.round(h * 60)}m` : `${h.toFixed(1)}h`;
+}
+
+// ── The thread corpus (`bantuo-edge capture-threads`, founder 12/13) ─────────────────────────
+//
+// A batch of past conversations kept on this machine to replay the thread reader against
+// (`replay-threads`), until a date the person chose (`--keep-until`, at most 30 days ahead).
+// Same privacy as a capture (0700/0600, never sent, excluded from backups where possible); its
+// own retention: deleted by the first sweep or `captures` listing after its keep-until date. A
+// folder that cannot say its date (no manifest, a broken one, a date past the cap) is held to
+// the cap from when it was made: never kept longer than that. The 48-hour captures are untouched.
+
+/** The most days ahead `--keep-until` may name. */
+export const CORPUS_KEEP_MAX_DAYS = 30;
+const DAY_MS = 86400e3;
+
+export function corpusRoot(dataDir: string): string {
+  return join(dataDir, 'corpus');
+}
+
+/** The manifest file in a corpus folder. */
+export const CORPUS_MANIFEST = 'corpus.json';
+export const CORPUS_KIND = 'bantuo-thread-corpus';
+export interface CorpusManifest {
+  readonly kind: typeof CORPUS_KIND;
+  readonly version: 1;
+  readonly created: string;
+  /** The date the person gave (`YYYY-MM-DD`, local calendar). */
+  readonly keepUntil: string;
+  /** When it is deleted: the local midnight that ends `keepUntil`. */
+  readonly expiresAt: string;
+  readonly conversations: number;
+}
+
+/** `YYYY-MM-DD` as the local midnight that ENDS that day, or null when it is no real date. */
+export function endOfLocalDay(date: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const start = new Date(y, mo - 1, d);
+  if (start.getFullYear() !== y || start.getMonth() !== mo - 1 || start.getDate() !== d) return null;
+  return new Date(y, mo - 1, d + 1);
+}
+
+/**
+ * `--keep-until`: REQUIRED (no default), a real `YYYY-MM-DD` date, today at the earliest and at
+ * most `CORPUS_KEEP_MAX_DAYS` local calendar days ahead. A refusal says why.
+ */
+export function parseKeepUntil(value: string | undefined, now: Date): { ok: true; keepUntil: string; expiresAt: Date } | { ok: false; why: string } {
+  if (value === undefined) return { ok: false, why: `--keep-until YYYY-MM-DD is required: the date until which the corpus is kept, at most ${CORPUS_KEEP_MAX_DAYS} days ahead. There is no default` };
+  const expiresAt = endOfLocalDay(value);
+  if (!expiresAt) return { ok: false, why: '--keep-until must be a real date written YYYY-MM-DD' };
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (expiresAt.getTime() <= today.getTime()) return { ok: false, why: '--keep-until is in the past' };
+  const last = new Date(today.getFullYear(), today.getMonth(), today.getDate() + CORPUS_KEEP_MAX_DAYS + 1);
+  if (expiresAt.getTime() > last.getTime()) return { ok: false, why: `--keep-until is more than ${CORPUS_KEEP_MAX_DAYS} days ahead` };
+  return { ok: true, keepUntil: value, expiresAt };
+}
+
+export interface CorpusEntry {
+  readonly path: string;
+  readonly created: Date;
+  /** When it is deleted: its keep-until's end, never later than `CORPUS_KEEP_MAX_DAYS` + 1 days after `created`. */
+  readonly expiresAt: Date;
+  /** The keep-until date its manifest says, or null when that could not be read. */
+  readonly keepUntil: string | null;
+  readonly conversations: number;
+}
+
+/** Every corpus folder, oldest first. Reads each manifest only: no conversation is read. */
+export function listCorpora(dataDir: string): CorpusEntry[] {
+  const root = corpusRoot(dataDir);
+  if (!existsSync(root)) return [];
+  const out: CorpusEntry[] = [];
+  for (const name of readdirSync(root)) {
+    const path = join(root, name);
+    let st;
+    try { st = statSync(path); } catch { continue; }
+    const created = (name.startsWith('threads-') ? sweepIdTime(name.slice('threads-'.length)) : null) ?? st.mtime;
+    // The cap: whatever the manifest says, never kept past it.
+    const cap = new Date(created.getTime() + (CORPUS_KEEP_MAX_DAYS + 1) * DAY_MS);
+    let expiresAt = cap;
+    let keepUntil: string | null = null;
+    let conversations = 0;
+    if (st.isDirectory()) {
+      try {
+        const m = JSON.parse(readFileSync(join(path, CORPUS_MANIFEST), 'utf8')) as Partial<CorpusManifest>;
+        const end = typeof m.keepUntil === 'string' ? endOfLocalDay(m.keepUntil) : null;
+        if (m.kind === CORPUS_KIND && end) { keepUntil = m.keepUntil!; expiresAt = end.getTime() < cap.getTime() ? end : cap; }
+      } catch { /* no readable manifest: held to the cap */ }
+      try { conversations = readdirSync(path).filter((f) => /^\d+\.json$/.test(f)).length; } catch { /* unreadable: 0 */ }
+    }
+    out.push({ path, created, expiresAt, keepUntil, conversations });
+  }
+  return out.sort((a, b) => a.created.getTime() - b.created.getTime());
+}
+
+/** Delete every corpus folder whose keep-until date (or cap) has passed. Returns the paths deleted. */
+export function deleteExpiredCorpora(dataDir: string, now: Date): string[] {
+  const gone: string[] = [];
+  for (const c of listCorpora(dataDir)) {
+    if (now.getTime() < c.expiresAt.getTime()) continue;
+    rmSync(c.path, { recursive: true, force: true });
+    gone.push(c.path);
+  }
+  return gone;
 }

@@ -437,7 +437,7 @@ npx bantuo-verify export.json --receipts laptop.json --receipts desktop.json
   folder's first receipt fails that file), and give the verifier that new install's file only:
   what the two copies sent is then reported as not witnessed (PARTIAL
   `WITNESS_STARTS_LATE` or `SEAT_NOT_WITNESSED`, never a failure) and everything the new
-  install sends is witnessed (run end to end in `plane/test/f7-5d-times.test.ts`). Either way
+  install sends is witnessed (run end to end in `plane/test/f7-5d-times.suite.ts`). Either way
   your record does not witness the log for that stretch. Do not copy a data folder that witnesses; a second
   computer is a second install, with its own sign-in and its own journal.
 - **One view of the log.** What any file's requests wrote is known to all of them. A seat's

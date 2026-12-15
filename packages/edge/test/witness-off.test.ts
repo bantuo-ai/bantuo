@@ -136,7 +136,7 @@ describe('witness.enabled off: the edge it was', () => {
    */
   const pinned = (sweeps: Fingerprint[], undo: { requests: (s: string) => string }) => ({
     requests: sweeps.map((s) => sha(undo.requests(s.requests))), files: sweeps.map((s) => sha(s.files.join('\n'))), schema: sha(oldSchema(sweeps[2]!.schema)),
-    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, '').replace(SELF_ROWS, ''))), printed: sweeps.map((s) => sha(s.printed.replace(SELF_ROWS_LINE, ''))),
+    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, '').replace(SELF_ROWS, '').replace(THREAD_REASONS, ''))), printed: sweeps.map((s) => sha(s.printed.replace(SELF_ROWS_LINE, ''))),
   });
   /** GAP-195 (12/11): the run-record purge counter the run record gained. 0 here (no old run record). */
   const GAP195_RUNS = /\n {2}"runsPurged": 0,(?=\n)/;
@@ -144,6 +144,11 @@ describe('witness.enabled off: the edge it was', () => {
   const GAP201_COPIED = /,\n {4}"copied": 0(?=\n {2}\})/;
   /** GAP-201 review (12/11): the counter of notes dropped for copying, right after `contextNotesCut`. 0 with drafting off. */
   const GAP201_NOTES_COPIED = /\n {2}"contextNotesCopied": 0,(?=\n)/;
+  /**
+   * 12/13 (thread refusal reasons): the run record's `threadRefusedReasons`, right after `threadRefused`. Empty here (no
+   * thread is read in this story). Undone byte for byte; every pinned value is UNCHANGED.
+   */
+  const THREAD_REASONS = /\n {2}"threadRefusedReasons": \{\},(?=\n)/;
   /** B5 (12/10): the one counter the run record gained, as `JSON.stringify(report, null, 2)` writes it. */
   const DNE_COUNTER = /\n {4}"doNotEngage": 0,(?=\n)/;
   /**
@@ -160,6 +165,7 @@ describe('witness.enabled off: the edge it was', () => {
     expect(sweeps.map((s) => (s.record.match(SELF_ROWS) ?? []).length)).toEqual([1, 1, 1]);
     expect(sweeps.map((s) => SELF_ROWS_LINE.test(s.printed))).toEqual([true, false, false]);
   };
+  const threadReasonsOnce = (sweeps: Fingerprint[]) => expect(sweeps.map((s) => (s.record.match(THREAD_REASONS) ?? []).length)).toEqual([1, 1, 1]);
   const dneCounterOnce = (sweeps: Fingerprint[]) => expect(sweeps.map((s) => s.record.split('"doNotEngage"').length - 1)).toEqual([1, 1, 1]);
   /** 1: the two new columns, as SQLite holds the item table's SQL; the new table (with the index SQLite makes for its key) and the trigger are rows of their own. */
   const SCHEME_COLUMN = ', hash_scheme integer not null default 1, hash_rev integer not null default 0';
@@ -242,6 +248,7 @@ describe('witness.enabled off: the edge it was', () => {
     if (process.env['BANTUO_PRINT_PINS']) console.log(`PINS ${JSON.stringify(got)}`);
     expect(got).toEqual(MAIN);
     dneCounterOnce(sweeps);
+    threadReasonsOnce(sweeps);
     selfRowsOnce(sweeps);
     // What was undone, counted: the word once on each of the twenty digests (ten items, posted twice: the retry), nowhere else; the columns once.
     expect(digestsOf(r)).toHaveLength(20);
@@ -268,6 +275,7 @@ describe('witness.enabled off: the edge it was', () => {
     expect(pinned(sweeps, { requests: undoBuckets })).toEqual(MAIN);
     expect(guardTriggers(sweeps[2]!.schema)).toEqual(GUARDS);
     dneCounterOnce(sweeps);
+    threadReasonsOnce(sweeps);
     selfRowsOnce(sweeps);
     // GAP-191: no posted span overlaps its digest's excerpt or another span, and some span is still sent (the invite's ask after its excerpt).
     const ds = digestsOf(r) as Array<{ excerpt?: string; spans: Array<{ start: number; end: number }> }>;

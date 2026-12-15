@@ -57,6 +57,8 @@ export const idem = {
   cardDeferred: (card: string, n: number) => `card-later:${card}:${n}`,
   cardDeclined: (card: string) => `card-no:${card}`,
   cardExpired: (card: string) => `card-expired:${card}`,
+  /** Vocabulary version 8: the plane closed the card (`card.closed`). Once per card. */
+  cardClosed: (card: string) => `card-closed:${card}`,
   checkAnswered: (ruling: string) => `check:${ruling}`,
   checkReread: (ruling: string) => `reread:${ruling}`,
   missConfirmed: (ruling: string) => `miss:${ruling}`,
