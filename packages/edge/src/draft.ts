@@ -73,7 +73,7 @@ Step 2. Then write "draft": the reply, in the person's own voice.
   - When the person's own past replies show that they politely decline this kind of request, decline politely in the same way.
   - Plain text only: no markdown, and no placeholders such as [name] or <date>.
   - When the input has "maxChars", the whole draft fits in that many characters, counting every link as 23. When it has "inReplyTo", the message answers that post ("by": "person" means the person wrote it): reply in the context of that post.
-Then list "claims": every part of the draft that states a fact (a name, a number, a date or a time, a price, a link, an email address, something that was said or agreed). For each one, "quote" is that part copied exactly from your draft, and "source" is the words that support it, copied exactly from the "text" of ONE message in the input (or from "body"), or null when no message supports it. Never give the summary or a field as a source.
+Then list "claims": every part of the draft that states a fact (a name, a number, a date or a time, a price, a link, an email address, something that was said or agreed). For each one, "quote" is that part copied exactly from your draft, and "source" is the words that support it, copied exactly from the "text" of ONE message in the input (or from "body", or from the "text" of "inReplyTo"), or null when no message supports it. Never give the summary or a field as a source.
 
 Answer with exactly one JSON object and nothing else, with exactly these four keys:
 {"wants": "...", "stands": "...", "draft": "...", "claims": [{"quote": "...", "source": "..."}, {"quote": "...", "source": null}]}
@@ -130,11 +130,13 @@ export interface CorpusMessage {
   /** The other person's latest message (a `dm`), or the item's body (a `comment`). */
   readonly latest?: boolean;
   /**
-   * X (12/14, adversarial review of #12658): a text the copy guard checks a draft and a note against, and NOTHING else
-   * reads: no claim is sourced from it, no note sentence is supported by it, no drafting rule finds the person's words in
-   * it. The post an X item answers: the drafter sees it, but nothing of it may leave as a mark's source.
+   * X: the post an X item answers (its parent). Founder 12/15: a claim may be sourced from it like any message the drafter
+   * was shown, and a mark may quote it (`by`: `self` when he wrote it, else `other`). It differs in two ways: the copy
+   * guard counts it as another's words even when he wrote it (a reply that hands his post back word for word, outside its
+   * marks, is dropped as before), and no drafting rule finds the person's words in it (an offer or a commitment in his
+   * post to everyone does not license one in a reply).
    */
-  readonly copyOnly?: true;
+  readonly parent?: true;
 }
 
 /**
@@ -249,13 +251,28 @@ export function commentDraftInput(
       ...(parent ? { inReplyTo: parent } : {}),
       ...(x ? { maxChars: x.maxChars } : {}),
     },
-    // The parent is in the corpus for the copy guard only (`copyOnly`), and as the OTHER person's words even when he wrote
-    // it: a draft that repeats it word for word is dropped, and no mark's source can quote it to the plane.
+    // The parent (founder 12/15): a source a mark may quote, by whoever wrote it; still guarded against copying (`parent`).
     corpus: { messages: [
-      ...(parent ? [{ text: parent.text, by: 'other' as const, shown: false, copyOnly: true as const }] : []),
+      ...(parent ? [{ text: parent.text, by: parent.by === 'person' ? 'self' as const : 'other' as const, shown: true, parent: true as const }] : []),
       { text: item.body, by: 'other', shown: true, latest: true },
     ] },
   };
+}
+
+/**
+ * An X re-draft whose parent post this sweep did not read again (review of #12783): the words of the parent a first draft's
+ * marks quoted, as parent texts of the corpus. The previous draft may carry them; without them in the corpus a re-draft
+ * could repeat them with no mark and past the copy guard. With them, they are sourced and guarded as before. Not shown to
+ * the drafter as messages (`shown` false: no undeclared token, no note sentence rests on them). Quotes of the item's own
+ * body are left out (the body is in the corpus already).
+ */
+export function priorParentQuotes(marks: readonly DraftMark[] | undefined, body: string): CorpusMessage[] {
+  const out: CorpusMessage[] = [];
+  for (const m of marks ?? []) {
+    if (m.source.kind !== 'span' || body.includes(m.source.text)) continue;
+    out.push({ text: m.source.text, by: m.source.by === 'self' ? 'self' : 'other', shown: false, parent: true });
+  }
+  return out;
 }
 
 /**
@@ -942,7 +959,7 @@ export function factCheck(
   draft: string, claims: ReadonlyArray<{ readonly quote: string; readonly source: string | null }>, corpus: FactCorpus, budget: number = MARK_SOURCE_BUDGET,
 ): FactCheck {
   const tokens = claimTokens(draft);
-  const msgs = corpus.messages.filter((m) => m.copyOnly !== true).map((m) => ({ ...m, n: norm(m.text) }));
+  const msgs = corpus.messages.map((m) => ({ ...m, n: norm(m.text) }));
   /** Where a link, an address, a number to call or to pay may come from: the person's own messages and the other person's latest. */
   const support = msgs.filter((m) => m.by === 'self' || m.latest === true);
   /** Where an undeclared token's source is taken from: of those, the ones the drafter was shown; the person's own first, the most recent first. */
@@ -1232,7 +1249,9 @@ function noteFinds(text: string): Array<{ text: string; joined: boolean }> {
  * part goes or stays whole.
  */
 export function checkedNote(note: ContextNote, corpus: FactCorpus): { note?: ContextNote; removed: number } {
-  const shown = corpus.messages.filter((m) => m.shown && m.copyOnly !== true);
+  // Someone else's X parent supports no note sentence (review of #12783): a link or a number in a post the item answers is
+  // the third party's, and a note is the card's top line. His own parent does.
+  const shown = corpus.messages.filter((m) => m.shown && !(m.parent === true && m.by === 'other'));
   const supported = (text: string) => noteFinds(text).every((f) => !f.joined && shown.some((m) => findToken(m.text, f.text) >= 0));
   let removed = 0;
   const part = (text: string): string => {
@@ -1270,7 +1289,8 @@ const copyWords = (s: string) => plainText(s).split(/\s+/u).map(copyWord).filter
 /**
  * GAP-201: the longest run of whole words (as they read, case-folded, punctuation around each word ignored) that `text`
  * shares, word for word and in order, with one of the OTHER person's messages in the corpus, in characters (the words
- * joined by one space). The person's own messages do not count: a reply may repeat the person's own words. A draft
+ * joined by one space). The person's own messages do not count: a reply may repeat the person's own words. An X parent
+ * counts whoever wrote it (`parent`). A draft
  * must not hand the other person's text back unmarked: what a sourced mark quotes is already bounded by the source
  * budget, so the caller passes only the text no sourced mark covers.
  */
@@ -1279,7 +1299,7 @@ export function longestCopiedRun(text: string, corpus: FactCorpus): number {
   if (a.length === 0) return 0;
   let best = 0;
   for (const m of corpus.messages) {
-    if (m.by !== 'other') continue;
+    if (m.by !== 'other' && m.parent !== true) continue;
     const b = copyWords(m.text);
     // Longest common run of words, by characters: prev[j] is the run ending at a[i-1] and b[j-1].
     let prev = new Array<number>(b.length + 1).fill(0);
@@ -1313,7 +1333,7 @@ export function copiedChars(text: string, corpus: FactCorpus): number {
   if (a.length === 0) return 0;
   const covered = new Array<boolean>(a.length).fill(false);
   for (const m of corpus.messages) {
-    if (m.by !== 'other') continue;
+    if (m.by !== 'other' && m.parent !== true) continue;
     const b = copyWords(m.text);
     // prev[j] is the run, in words, ending at a[i-1] and b[j-1]. A run that reaches the piece size marks its words;
     // longer, it marks only the newest word (the ones before it are marked already), so this stays one pass per cell.

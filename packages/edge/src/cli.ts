@@ -254,6 +254,7 @@ export function summary(r: SweepReport): string {
     `  screened (held in code) ${r.screened}, extracted ${r.extracted}, holds ${r.holds}${r.holdsLocal ? ` (and ${r.holdsLocal} held on this machine only: the plane did not take the hold)` : ''}${r.holdsRequeued ? ` (and ${r.holdsRequeued} to post again: the plane did not know the item)` : ''}, rulings ${r.rulings}`,
     ...(Object.keys(r.rulerInvalid).length ? [`  ruler invalid: ${counts(r.rulerInvalid)}`] : []),
     ...(r.rulerRetries ? [`  ruler asked again (answer not one JSON object): ${r.rulerRetries}`] : []),
+    ...(r.xParentSourcedMarks ? [`  claims sourced from the post a reply answers: ${r.xParentSourcedMarks}`] : []),
     ...(Object.keys(r.rulerNormalized).length ? [`  ruler normalized: ${counts(r.rulerNormalized)}`] : []),
     ...r.layoutDrift.map((d) => `  ${d.summary}`),
     ...r.parseAmbiguous.map((a) => `  not read (parse_ambiguous): ${a.page} ${a.section}: ${a.reason}`),
