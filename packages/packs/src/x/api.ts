@@ -204,7 +204,7 @@ const PATHS: ReadonlyArray<readonly [XReadKind, RegExp]> = [
   ['search', /^\/2\/tweets\/search\/recent$/],
   ['lookup', /^\/2\/tweets$/],
 ];
-const QUERY_KEYS: ReadonlySet<string> = new Set(['ids', 'max_results', 'exclude', 'start_time', 'since_id', 'query', 'tweet.fields', 'expansions', 'user.fields', 'pagination_token']);
+const QUERY_KEYS: ReadonlySet<string> = new Set(['ids', 'max_results', 'exclude', 'start_time', 'since_id', 'query', 'tweet.fields', 'expansions', 'user.fields', 'pagination_token', 'until_id']);
 
 /** The next page of a read, from its answer's `meta.next_token`; null when there is none or it is not a token. */
 export function xNextPage(req: XRequest, answer: unknown): XRequest | null {
@@ -212,6 +212,42 @@ export function xNextPage(req: XRequest, answer: unknown): XRequest | null {
   const next = meta && typeof meta === 'object' ? (meta as { next_token?: unknown }).next_token : undefined;
   if (typeof next !== 'string' || !PAGE_TOKEN.test(next)) return null;
   return { ...req, query: { ...req.query, pagination_token: next } };
+}
+
+/** The reads a cut read is continued for (`xContinueRequest`): each makes items, or (own replies) answered ids. */
+export const X_CONTINUED_READS: readonly XReadKind[] = ['mentions', 'search', 'own-replies'];
+
+/** The oldest status id in an answer's `data` (what a cut read was read down to), or undefined. */
+export function xOldestId(answer: unknown): string | undefined {
+  const data = answer && typeof answer === 'object' ? (answer as { data?: unknown }).data : undefined;
+  let min: bigint | undefined;
+  for (const t of Array.isArray(data) ? data : []) {
+    const id = t && typeof t === 'object' ? (t as { id?: unknown }).id : undefined;
+    if (typeof id === 'string' && X_ID.test(id) && (min === undefined || BigInt(id) < min)) min = BigInt(id);
+  }
+  return min === undefined ? undefined : min.toString();
+}
+
+/**
+ * The rest of a read cut at `X_MAX_PAGES` (12/15): the same request (same read, path and filters), from its own lower
+ * bound up to `untilId` (exclusive), the oldest post the cut read reached. A lower bound older than the window gives way to
+ * the window's start; a continuation whose `untilId` is already out of the window (or not above its lower bound) is over:
+ * null. The pagination token is never kept (X's tokens are for one walk); the continuation pages on its own.
+ */
+export function xContinueRequest(ctx: XReadContext, cut: Pick<XRequest, 'read' | 'path' | 'query'>, untilId: string): XRequest | null {
+  checkContext(ctx);
+  if (!X_CONTINUED_READS.includes(cut.read) || !X_ID.test(untilId)) return null;
+  const until = snowflakeTime(untilId);
+  if (!until || until.getTime() <= ctx.now.getTime() - X_LOOKBACK_HOURS * 3_600_000) return null;
+  const { pagination_token: _t, until_id: _u, since_id: since, start_time: _s, ...rest } = cut.query;
+  // The stored since_id is the cut request's own (its overlap already applied): kept while it is in the window.
+  const keepSince = since !== undefined && cursorInWindow(since, ctx.now) !== undefined;
+  const bound: Record<string, string> = keepSince ? { since_id: since } : { start_time: windowStart(ctx.now) };
+  if (bound['since_id'] !== undefined && BigInt(untilId) <= BigInt(bound['since_id'])) return null;
+  const max = Number(rest['max_results']);
+  const per = cut.read === 'own-replies' ? X_PRICES_USD.postRead : worstPerResult;
+  const req: XRequest = { read: cut.read, path: cut.path, query: { ...rest, ...bound, until_id: untilId }, maxCostUsd: (Number.isInteger(max) ? max : 0) * per };
+  return isAllowedXRequest(req, ctx.selfId) ? req : null;
 }
 
 /**
@@ -233,13 +269,19 @@ export function isAllowedXRequest(r: XRequest, selfId: string): boolean {
     // Ids only: no max_results, no cursor, no window, no query.
     const ids = q['ids']?.split(',') ?? [];
     return ids.length >= 1 && ids.length <= X_LOOKUP_IDS && ids.every((id) => X_ID.test(id)) && q['ids']!.length <= 2_100
-      && ['max_results', 'since_id', 'start_time', 'pagination_token', 'query', 'exclude'].every((k) => q[k] === undefined);
+      && ['max_results', 'since_id', 'start_time', 'until_id', 'pagination_token', 'query', 'exclude'].every((k) => q[k] === undefined);
   }
   if (q['ids'] !== undefined) return false;
   const max = Number(q['max_results']);
   if (!Number.isInteger(max) || max < 5 || max > MAX_RESULTS[r.read]) return false;
   if (q['since_id'] !== undefined && !X_ID.test(q['since_id'])) return false;
   if (q['start_time'] !== undefined && !ISO_SECOND.test(q['start_time'])) return false;
+  // A continuation's upper bound: only on a read of the window, never above its lower bound, and never on own posts
+  // (that read is not continued: its pages decide the search's conversations in the same sweep).
+  if (q['until_id'] !== undefined) {
+    if (!X_ID.test(q['until_id']) || r.read === 'own-posts' || (q['since_id'] === undefined && q['start_time'] === undefined)) return false;
+    if (q['since_id'] !== undefined && BigInt(q['until_id']) <= BigInt(q['since_id'])) return false;
+  }
   if (q['pagination_token'] !== undefined && !PAGE_TOKEN.test(q['pagination_token'])) return false;
   if ((q['query'] !== undefined) !== (r.read === 'search')) return false;
   // The two reads of his own timeline share a path; they are told apart by their shape. Own posts: originals only. Own

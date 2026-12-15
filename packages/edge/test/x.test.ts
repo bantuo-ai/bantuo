@@ -8,7 +8,7 @@ import { commentDraftInput, drafterPrompt } from '../src/draft.ts';
 import { MemorySecrets, SECRET } from '../src/secrets.ts';
 import { sweep } from '../src/sweep.ts';
 import {
-  answerResources, bookSpend, readCursors, X_ANSWERED_FILE, X_SWEEP_SHARE, readX, spentThisMonth, X_CURSOR_FILE, X_POST_MAX, X_SPEND_FILE, xGet, xPack, xWeightedLength,
+  answerResources, bookSpend, readContinuations, readCursors, X_CONTINUE_FILE, X_CONTINUE_MAX, X_ANSWERED_FILE, X_SWEEP_SHARE, readX, spentThisMonth, X_CURSOR_FILE, X_POST_MAX, X_SPEND_FILE, xGet, xPack, xWeightedLength,
 } from '../src/x-read.ts';
 import { plantedItems, rig, type Rig } from './harness.ts';
 import { codeChecks } from '../src/checks.ts';
@@ -193,6 +193,110 @@ describe('readX', () => {
     expect(mentionCalls[1]!.url.searchParams.get('pagination_token')).toBe('nextpagetoken1');
     expect(out.report.truncated).toBe(1);
     expect(out.items.filter((i) => i.kind === 'mention')).toHaveLength(1); // the same page three times: one item
+  });
+  it('a read cut at the page limit is continued by the next sweep, down from the oldest post it reached', async () => {
+    const dir = tmp();
+    // The planted mentions hold one post from before the window: a read that reached it left nothing out. Here the
+    // pages stop inside the window.
+    const windowStart = NOW.getTime() - x.X_LOOKBACK_HOURS * 3_600_000;
+    const a0 = answerFor('mentions') as { data: { id: string }[]; meta?: object };
+    const inWindow = { ...a0, data: a0.data.filter((t) => (x.snowflakeTime(String(t.id))?.getTime() ?? 0) > windowStart) };
+    const cutting = fakeFetch((u) => json(readOf(u) === 'mentions' ? { ...inWindow, meta: { ...inWindow.meta, next_token: 'nextpagetoken1' } } : answerFor(readOf(u))));
+    const first = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: cutting.fetch, mayGo: () => true });
+    expect(first.report.truncated).toBe(1);
+    expect(first.report.continued).toBeUndefined();
+    // Nothing is kept until the items are stored.
+    expect(readContinuations(dir)).toEqual([]);
+    first.commitCursors();
+    const oldest = x.xOldestId(inWindow)!;
+    const [cut] = readContinuations(dir);
+    expect(cut).toMatchObject({ read: 'mentions', untilId: oldest });
+    expect(cut!.query['pagination_token']).toBeUndefined();
+    const firstMentions = cutting.calls.find((c) => readOf(c.url) === 'mentions')!.url.searchParams;
+
+    const f = fakeFetch();
+    const second = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    const cont = f.calls.filter((c) => readOf(c.url) === 'mentions' && c.url.searchParams.has('until_id'));
+    expect(cont).toHaveLength(1);
+    expect(cont[0]!.url.searchParams.get('until_id')).toBe(oldest);
+    // The continuation keeps the cut read's own lower bound, not the cursor the cut read moved.
+    expect(cont[0]!.url.searchParams.get('start_time') ?? cont[0]!.url.searchParams.get('since_id')).toBe(firstMentions.get('start_time') ?? firstMentions.get('since_id'));
+    expect(second.report.continued).toEqual({ read: 1, left: 0, dropped: 0 });
+    second.commitCursors();
+    expect(readContinuations(dir)).toEqual([]);
+  });
+  it('a continuation cut again stays, lowered to the new oldest post; one that fails stays as it was and the cursor still moves', async () => {
+    const dir = tmp();
+    const later = x.plantedId(new Date(NOW.getTime() - 1_800_000), 77);
+    const query = { ...x.xFirstRequests(SELF)[1]!.query };
+    writeFileSync(join(dir, X_CONTINUE_FILE), JSON.stringify({ cuts: [{ read: 'mentions', path: x.xFirstRequests(SELF)[1]!.path, query, untilId: later }] }));
+    const windowStart = NOW.getTime() - x.X_LOOKBACK_HOURS * 3_600_000;
+    const a0 = answerFor('mentions') as { data: { id: string }[]; meta?: object };
+    const inWindow = { ...a0, data: a0.data.filter((t) => (x.snowflakeTime(String(t.id))?.getTime() ?? 0) > windowStart && BigInt(String(t.id)) < BigInt(later)) };
+    const again = fakeFetch((u) => json(readOf(u) === 'mentions' && u.searchParams.has('until_id') ? { ...inWindow, meta: { ...inWindow.meta, next_token: 'nextpagetoken2' } } : answerFor(readOf(u))));
+    const r = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: again.fetch, mayGo: () => true });
+    expect(r.report.continued).toEqual({ read: 1, left: 1, dropped: 0 });
+    r.commitCursors();
+    expect(readContinuations(dir)).toEqual([{ read: 'mentions', path: x.xFirstRequests(SELF)[1]!.path, query, untilId: x.xOldestId(inWindow) }]);
+
+    const dir2 = tmp();
+    writeFileSync(join(dir2, X_CONTINUE_FILE), JSON.stringify({ cuts: [{ read: 'mentions', path: x.xFirstRequests(SELF)[1]!.path, query, untilId: later }] }));
+    const failing = fakeFetch((u) => (u.searchParams.has('until_id') ? json({}, 503) : json(answerFor(readOf(u)))));
+    const r2 = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir2, now: NOW, ref: REF, fetch: failing.fetch, mayGo: () => true });
+    expect(r2.report.continued).toEqual({ read: 0, left: 1, dropped: 0 });
+    r2.commitCursors();
+    expect(readContinuations(dir2)).toEqual([{ read: 'mentions', path: x.xFirstRequests(SELF)[1]!.path, query, untilId: later }]);
+    expect(readCursors(dir2).mentions).toBeDefined();
+  });
+  it('continuations stay inside the sweep\'s share, never take read 5\'s page, and their failure is not the sweep\'s stop', async () => {
+    const dir = tmp();
+    const m = x.xFirstRequests(SELF)[1]!;
+    const cuts = Array.from({ length: 5 }, (_, i) => ({ read: 'mentions', path: m.path, query: m.query, untilId: x.plantedId(new Date(NOW.getTime() - (60 + i) * 60_000), 90 + i) }));
+    writeFileSync(join(dir, X_CONTINUE_FILE), JSON.stringify({ cuts }));
+    // A $2 month: a fifth is $0.40, one page's reservation. No continuation fits beside read 5's page.
+    const f = fakeFetch();
+    const r = await readX({ settings: { ...SETTINGS, monthlyCapUsd: 2 }, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(f.calls.some((c) => c.url.searchParams.has('until_id'))).toBe(false);
+    expect(r.report.continued).toEqual({ read: 0, left: 5, dropped: 0 });
+    r.commitCursors();
+    expect(readContinuations(dir).map((c) => c.untilId)).toEqual(cuts.map((c) => c.untilId));
+
+    // An HTTP failure on a continuation: read 5 and the lookup still run, and the sweep reports no stop.
+    const dir2 = tmp();
+    writeFileSync(join(dir2, X_CONTINUE_FILE), JSON.stringify({ cuts }));
+    const failing = fakeFetch((u) => (u.searchParams.has('until_id') ? json({}, 503) : json(answerFor(readOf(u)))));
+    const r2 = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir2, now: NOW, ref: REF, fetch: failing.fetch, mayGo: () => true });
+    expect(r2.report.stop).toBeUndefined();
+    expect(failing.calls.filter((c) => c.url.searchParams.has('until_id'))).toHaveLength(1);
+    expect(failing.calls.some((c) => readOf(c.url) === 'own-replies')).toBe(true);
+    expect(r2.report.continued).toEqual({ read: 0, left: 5, dropped: 0 });
+  });
+  it('kept continuations: earlier ones first, at most the limit, any past it given up and counted', async () => {
+    const dir = tmp();
+    const m = x.xFirstRequests(SELF)[1]!;
+    const windowStart = NOW.getTime() - x.X_LOOKBACK_HOURS * 3_600_000;
+    const a0 = answerFor('mentions') as { data: { id: string }[]; meta?: object };
+    const inWindow = { ...a0, data: a0.data.filter((t) => (x.snowflakeTime(String(t.id))?.getTime() ?? 0) > windowStart) };
+    const old = Array.from({ length: X_CONTINUE_MAX }, (_, i) => ({ read: 'mentions', path: m.path, query: m.query, untilId: x.plantedId(new Date(NOW.getTime() - (60 + i) * 60_000), 100 + i) }));
+    writeFileSync(join(dir, X_CONTINUE_FILE), JSON.stringify({ cuts: old }));
+    // Every continuation fails (kept), and this sweep's own mentions read is cut: one more than the limit.
+    const f = fakeFetch((u) => (u.searchParams.has('until_id') ? json({}, 503) : json(readOf(u) === 'mentions' ? { ...inWindow, meta: { ...inWindow.meta, next_token: 'nextpagetoken1' } } : answerFor(readOf(u)))));
+    const r = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(r.report.truncated).toBe(1);
+    expect(r.report.continued).toEqual({ read: 0, left: X_CONTINUE_MAX, dropped: 1 });
+    r.commitCursors();
+    expect(readContinuations(dir).map((c) => c.untilId)).toEqual(old.map((c) => c.untilId));
+  });
+  it('a continuation whose gap has left the window is given up, with no call, and reported', async () => {
+    const dir = tmp();
+    const old = x.plantedId(new Date(NOW.getTime() - (x.X_LOOKBACK_HOURS + 1) * 3_600_000), 5);
+    writeFileSync(join(dir, X_CONTINUE_FILE), JSON.stringify({ cuts: [{ read: 'mentions', path: x.xFirstRequests(SELF)[1]!.path, query: x.xFirstRequests(SELF)[1]!.query, untilId: old }, { read: 'own-posts', path: 'x', query: {}, untilId: old }, 'junk'] }));
+    const f = fakeFetch();
+    const r = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(f.calls.some((c) => c.url.searchParams.has('until_id'))).toBe(false);
+    expect(r.report.continued).toEqual({ read: 0, left: 0, dropped: 1 });
+    r.commitCursors();
+    expect(readContinuations(dir)).toEqual([]);
   });
   it('mayGo false: no call at all', async () => {
     const f = fakeFetch();

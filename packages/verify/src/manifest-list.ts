@@ -17,7 +17,8 @@
  *     carry `manifestListed`. Leaving it out would make that item's rulings impossible to
  *     draw, which is a way to choose what is checked: check 3 fails (`LISTED_FLAG_MISSING`).
  *
- * The hashes are those of LinkedIn 0.2.0, 0.3.0 and 0.4.0 as `@bantuo/packs` defines them
+ * The hashes are those of LinkedIn 0.2.0, 0.3.0 and 0.4.0, and X 0.1.0 (since 0.23.0, founder 12/15; the ledger has listed
+ * it since the X pack was released, 12/14), as `@bantuo/packs` defines them
  * (`manifestHash`: SHA-256 of the canonical JSON). A test in `@bantuo/packs` recomputes each
  * from the pack's own manifests and fails when this list and the pack differ; a test here
  * reads the pack's pinned hashes. A new pack version means a new verifier release.
@@ -45,6 +46,7 @@ export const ACCEPTED_MANIFESTS: readonly AcceptedManifest[] = [
   { id: 'pack-linkedin', version: '0.2.0', hash: '4ae41fb2d4a7b248c498be998af3d9e70f20339a926e2993d6d27caa14815bcf' },
   { id: 'pack-linkedin', version: '0.3.0', hash: '01fafad02bd1d710812639b10bcdb9b1f30f407a24ff9ea90c418cdf0ae14de0' },
   { id: 'pack-linkedin', version: '0.4.0', hash: '383e3aa2aaa7c16d131fb6b61b9afb3b58c2d3e6e5368fd4e7317631060b8761' },
+  { id: 'pack-x', version: '0.1.0', hash: 'a21af66cc2bddfd4434ef7623c5c16daaff0543009a376195c157084cb4798a1' },
 ];
 
 /**

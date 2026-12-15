@@ -1494,7 +1494,8 @@ async function sweepUnder(deps: SweepDeps, lock: SweepLock): Promise<SweepReport
         else if (xr.report.stop === 'spend_unreadable') report.stops.push('the X spend ledger cannot be read: X reads stopped (it never runs without one)');
         else if (xr.report.stop !== undefined && xr.report.stop !== 'stopped') report.stops.push(`X reading stopped (${xr.report.stop}${xr.report.status !== undefined ? ` ${xr.report.status}` : ''})`);
         if (xr.report.lookup?.failed) report.notices.push(`the X lookup of waiting items did not run whole (${xr.report.lookup.failed}): some drafts this sweep go without the post they answer`);
-        if (xr.report.truncated > 0) report.stops.push(`${xr.report.truncated} X read(s) had more than ${x.X_MAX_PAGES} pages since the last sweep: the older posts were NOT read (look at X's notifications by hand)`);
+        if (xr.report.truncated > 0) report.notices.push(`${xr.report.truncated} X read(s) had more than ${x.X_MAX_PAGES} pages since the last sweep: the older posts are read by the next sweep`);
+        if (xr.report.continued?.dropped) report.stops.push(`${xr.report.continued.dropped} X read(s) cut by an earlier sweep were given up (their posts left the ${x.X_LOOKBACK_HOURS}-hour window, or more were waiting than are kept): those posts were NOT read (look at X's notifications by hand)`);
         if (xr.report.stop !== undefined) readingStopped = true;
         const refCount = new Map<string, number>();
         for (const it of xr.items) refCount.set(keyOf(it), (refCount.get(keyOf(it)) ?? 0) + 1);

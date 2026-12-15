@@ -2623,7 +2623,19 @@ model process reads X (design D1).
   own-replies reads;
   they move only after the items are stored, and only for a read whose requests all came back. Each read starts 5
   minutes before its cursor (posts X indexes late); a cursor older than 72 hours, or dated in the future, gives way to
-  the window's start. A read follows at most 3 pages; what is left is a stop line in the summary.
+  the window's start. A read follows at most 3 pages.
+- **Cut reads are continued (12/15).** A read with a fourth page (more replies between two sweeps than 3 pages hold) moves
+  its cursor past the newest posts as before, and the rest is kept in `x-continue.json` (0600, at most 20): the cut
+  request (its read, path and filters, never a page token) and the oldest post it reached. The next sweep, after the
+  search and before read 5, asks for the same read from its own lower bound up to that post (`until_id`, which the
+  allowlist takes only above the lower bound, and never on the own-posts read or the lookup), and so on sweep after sweep
+  until the gap is read, earlier gaps first. A read that already reached its lower bound queues nothing. A continuation is
+  started only while the sweep's share still holds a page of it and a page of read 5, so catching up never takes read 5,
+  the lookup or the sweep's other reads down. One that fails, or does not fit, stays for the next sweep (and the read's
+  cursor still moves); its failure stops the continuations only, unless it is a stop the sweep keeps anyway (the stop file,
+  the monthly cap, a 429, spent credits, a refused token). One whose gap has left the 72-hour window, or past the 20 kept,
+  is given up, and that is a stop line in the summary: those posts were not read. The summary says how many were
+  continued and are still to read.
 - **What leaves the machine:** the same as LinkedIn (digest excerpt, fields `media` and `to-me`, summary, spans,
   ruling, draft, context note), plus the author's X handle and the post's link. The post an item answers (its parent)
   stays on the machine: the drafter sees it, but it is not a source a mark may quote and the copy guard drops a draft
@@ -2646,7 +2658,7 @@ model process reads X (design D1).
 - **Read 5: his own replies (12/14, founder-approved).** He answers many replies on X by hand. After the reads that make
   items (so it never takes their share of the sweep's spend; what it misses, the next sweep reads from its cursor) and
   before the lookup, the edge reads his own timeline with replies included (`GET /2/users/:id/tweets`, `exclude=retweets`,
-  up to 100 posts a page and 3 pages, its own cursor by the mentions cursor's rules; no expansions, so posts only: at most
+  up to 100 posts a page and 3 pages (continued like the others when cut), its own cursor by the mentions cursor's rules; no expansions, so posts only: at most
   $0.50 a page, about $0.50 a day at his pace). The allowlist tells this read from the own-posts read by its shape (`exclude`,
   no expansions or user fields) and pins both to his id. From the posts HE wrote (by `author_id`; a post without one does
   not count) it takes the ids he replied to (`replied_to`) or quoted (`quoted`). Nothing from this read is an item.
