@@ -1,4 +1,4 @@
-import { CAPS, checkedLink, cleanPartyName, cutCodePoints, type ItemDigest } from '@bantuo/core';
+import { CAPS, checkedLink, cleanPartyName, cutCodePoints, X_USER_ID, type ItemDigest } from '@bantuo/core';
 import type { RawParty } from '@bantuo/packs';
 
 /**
@@ -34,13 +34,22 @@ export function cutExcerpt(body: string, cap: number = CAPS.excerpt): string | u
  * code produced: the digest and the party line), and the name is neither the quoted
  * instruction nor the body.
  */
-export function partyDigest(p: RawParty, hosts: readonly string[]): ItemDigest['party'] {
+/**
+ * `authorId` (X, 12/20) is sent only when the ledger says it takes it (`capabilities.partyAuthorId`): a ledger built before
+ * the field refuses the whole post for the unknown key (bodies are strict).
+ */
+export function partyDigest(p: RawParty, hosts: readonly string[], opts: { authorId?: boolean } = {}): ItemDigest['party'] {
   const name = cleanPartyName(p.name);
   const handle = p.handle !== undefined && p.handle.length <= 128 ? p.handle : undefined;
   const profileUrl = checkedLink(p.profileUrl, hosts, 512);
+  // Email (12/20): the sender's address, as the pack read it (lower case, one `@`, no space or angle bracket).
+  const address = p.address !== undefined && p.address.length <= 320 && /^[^\s<>@]+@[^\s<>@]+$/.test(p.address) ? p.address : undefined;
+  const authorId = opts.authorId === true && p.authorId !== undefined && X_USER_ID.test(p.authorId) ? p.authorId : undefined;
   return {
     ...(name ? { name } : {}),
     ...(handle ? { handle } : {}),
+    ...(address ? { address } : {}),
     ...(profileUrl ? { profileUrl } : {}),
+    ...(authorId ? { authorId } : {}),
   };
 }

@@ -11,7 +11,7 @@ import { KILL_SWITCH_SCOPES } from './killswitch.ts';
  * an assertion made for another hold, another item or another person carries another
  * challenge. The event that records the act stores this hash.
  */
-export const ACT_TYPES = ['hold.release', 'passkey.remove', 'passkey.add', 'killswitch.off'] as const;
+export const ACT_TYPES = ['hold.release', 'passkey.remove', 'passkey.add', 'killswitch.off', 'party.erase'] as const;
 
 const common = {
   person: z.string().regex(UUID),
@@ -29,6 +29,11 @@ export const Act = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('passkey.add'), ids: z.strictObject({}), ...common }),
   /** Turn the kill switch for `scope` off again (GAP-193(e), I5: a stop is free, lifting it takes a passkey). */
   z.strictObject({ type: z.literal('killswitch.off'), ids: z.strictObject({ scope: z.enum(KILL_SWITCH_SCOPES) }), ...common }),
+  /**
+   * Erase one third party (per-party keys P4): destroy the key `keyId`, for good. The act names the key's random id and
+   * nothing of the party: `items` is how many items the screen said it covers, so what was shown is what is approved.
+   */
+  z.strictObject({ type: z.literal('party.erase'), ids: z.strictObject({ keyId: z.string().regex(UUID), items: z.number().int().min(0).max(1_000_000) }), ...common }),
 ]);
 export type Act = z.infer<typeof Act>;
 

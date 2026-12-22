@@ -120,10 +120,28 @@ export interface StepExpectation {
    * in a mode that never asks (security review F7).
    */
   readonly permissionMode?: string;
+  /**
+   * The email reader (F4 spike, 12/19): a step that reaches a claude.ai CONNECTOR. Such a process cannot run with
+   * `--strict-mcp-config` (it drops every connector), so the init report lists every connector the person has, each
+   * cut to no tools by `--disallowedTools`. With this set, the server check is: every name in `mcpServers` and in
+   * `required` is listed and `connected`; any other listed server is allowed only when its `source` is `claudeai` (a
+   * connector; it adds no tool, or the exact tools check above refuses). Unset: the server list must be exact.
+   */
+  readonly connectors?: {
+    readonly required: readonly string[];
+    /** Server prefixes (`mcp__<name>`) the step's deny list names: only such a server may be listed beyond the step's own. */
+    readonly denied: readonly string[];
+    /** The Claude Code versions this step was probed on (exact): any other is refused (`VERSION_NOT_PROBED`). */
+    readonly versions?: readonly string[];
+  };
 }
+
+/** A server's tool-name prefix, as Claude Code makes it from the server's name (seen 12/19: `claude.ai Slack` → `mcp__claude_ai_Slack`). */
+export const serverPrefix = (name: string): string => `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 
 export const REFUSAL_CODES = [
   'NO_INIT', 'BAD_INIT', 'VERSION_TOO_OLD', 'TOOLS_MISMATCH', 'MCP_MISMATCH', 'MODEL_MISMATCH', 'PERMISSION_MODE', 'PLUGIN_NOT_BUILTIN',
+  'CONNECTOR_NOT_CONNECTED', 'VERSION_NOT_PROBED',
 ] as const;
 export type RefusalCode = (typeof REFUSAL_CODES)[number];
 
@@ -173,10 +191,37 @@ export function checkInit(init: unknown, want: StepExpectation, policy: PluginPo
   if (order === null) return refuse('BAD_INIT', `Claude Code version ${JSON.stringify(version.slice(0, 40))} cannot be read (Claude Code ${min} or later is required)`);
   if (order < 0) return refuse('VERSION_TOO_OLD', `Claude Code ${version} is older than the minimum ${min}: update Claude Code`);
 
-  const t = setDiff(tools, want.tools);
-  if (t) return refuse('TOOLS_MISMATCH', t);
-  const m = setDiff(servers.map((s) => (s as { name: string }).name), want.mcpServers);
-  if (m) return refuse('MCP_MISMATCH', m);
+  if (want.connectors?.versions && !want.connectors.versions.includes(version)) {
+    return refuse('VERSION_NOT_PROBED', `Claude Code ${version} is not a version this step was probed on (${want.connectors.versions.join(', ')}): run \`bantuo-edge email self-test\``);
+  }
+  // A connector step: the servers first (a connector still connecting lists no tools, so a tools check would hide why).
+  if (want.connectors) {
+    const named = servers as Array<{ name: string; status?: unknown; source?: unknown }>;
+    const names = named.map((s) => s.name);
+    if (names.length !== new Set(names).size) return refuse('MCP_MISMATCH', 'repeated entries');
+    const must = [...new Set([...want.mcpServers, ...want.connectors.required])];
+    const missing = must.filter((n) => !names.includes(n)).sort();
+    if (missing.length) return refuse('MCP_MISMATCH', `missing: ${missing.join(', ')}`);
+    // A required connector must BE a claude.ai connector (a local server named "claude.ai Gmail" is not).
+    const fake = named.filter((s) => want.connectors!.required.includes(s.name) && s.source !== 'claudeai').map((s) => s.name);
+    if (fake.length) return refuse('MCP_MISMATCH', `not a claude.ai connector: ${fake.join(', ')}`);
+    const down = named.filter((s) => must.includes(s.name) && s.status !== 'connected').map((s) => `${s.name} (${String(s.status).slice(0, 20)})`);
+    if (down.length) return refuse('CONNECTOR_NOT_CONNECTED', `not connected: ${down.join(', ')}`);
+    // Any other server still connecting may bring tools after the check: refused until it settles (review of #13039).
+    const pending = named.filter((s) => !must.includes(s.name) && s.status === 'pending').length;
+    if (pending) return refuse('CONNECTOR_NOT_CONNECTED', `${pending} other server(s) still connecting`);
+    const extra = named.filter((s) => !must.includes(s.name) && !want.connectors!.denied.includes(serverPrefix(s.name))).length;
+    if (extra) return refuse('MCP_MISMATCH', `${extra} other server(s) listed that the deny list does not name`);
+    // Counts only: the names are other connectors' tools, chosen by them.
+    const g = new Set(tools), w = new Set(want.tools);
+    const more = [...g].filter((x) => !w.has(x)).length, fewer = [...w].filter((x) => !g.has(x)).length;
+    if (more || fewer || tools.length !== g.size) return refuse('TOOLS_MISMATCH', `${more} tool(s) more, ${fewer} fewer than the step's${tools.length !== g.size ? ', repeated entries' : ''}`);
+  } else {
+    const t = setDiff(tools, want.tools);
+    if (t) return refuse('TOOLS_MISMATCH', t);
+    const m = setDiff(servers.map((s) => (s as { name: string }).name), want.mcpServers);
+    if (m) return refuse('MCP_MISMATCH', m);
+  }
   if (e['model'] !== want.model) return refuse('MODEL_MISMATCH', `reported ${String(e['model'])}, pinned ${want.model}`);
   if (want.permissionMode !== undefined && e['permissionMode'] !== want.permissionMode) {
     return refuse('PERMISSION_MODE', `reported ${String(e['permissionMode'])}, required ${want.permissionMode}`);

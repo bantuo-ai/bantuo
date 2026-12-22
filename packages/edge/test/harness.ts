@@ -68,6 +68,13 @@ export interface Scenario {
   drafter?: DrafterAnswer & { cases?: ReadonlyArray<DrafterAnswer & { when: string }> };
   /** The thread summarizer (T4 P2): a fixed summary, a raw answer, or the first n answers not JSON. */
   summarizer?: { summary?: string; raw?: string; invalidFirst?: number };
+  /**
+   * The email reader (12/20): the Gmail connector's answers by call (the search; a thread by id; a RAW message by id, absent:
+   * Gmail's INVALID_ARGUMENT), ids whose calls the model skips, and one unplanned call it makes after the planned ones.
+   */
+  email?: { search?: string; threads?: Record<string, string>; raw?: Record<string, string>; skip?: readonly string[]; extraCall?: { tool: string; input: Record<string, unknown> }; extraCallOn?: string };
+  /** The claude.ai connectors the fake lists (Gmail and Slack by default): new Gmail tools, more connectors, absent or failed ones. */
+  connectors?: { newGmailTools?: readonly string[]; more?: ReadonlyArray<{ name: string; tools: readonly string[] }>; absent?: readonly string[]; down?: readonly string[]; pending?: readonly string[]; local?: ReadonlyArray<{ name: string; tools: readonly string[] }> };
 }
 
 /**
@@ -81,9 +88,11 @@ export interface RulerAnswer { badSpan?: boolean; answer?: string; decisionType?
 
 export interface DrafterAnswer {
   wants?: string; stands?: string; draft?: string; claims?: ReadonlyArray<{ quote: string; source: string | null }>; raw?: string; invalidFirst?: number;
+  /** X parity (12/16): the alternate the fake writes when the prompt asks for one; `noAlt`: none. */
+  altDraft?: unknown; altClaims?: unknown; noAlt?: boolean;
 }
 
-export interface LogEntry { kind: string; n?: number; args?: string[]; prompt?: string; envKeys?: string[] }
+export interface LogEntry { kind: string; n?: number; args?: string[]; prompt?: string; envKeys?: string[]; images?: Array<{ type?: string; mediaType?: string; bytes: number; head: string }> }
 export interface ExecEntry { step: string; tool: string; input: unknown }
 
 export interface Rig {

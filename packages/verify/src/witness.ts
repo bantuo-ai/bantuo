@@ -2876,8 +2876,8 @@ function stepHeldUnwitnessed(c: Shared, o: PricingInput): void {
   }
 }
 
-/** The events that can move no count, wherever they stand: a receipt, a restore marker, a seat's or a decision type's creation, the adaptation switches. */
-const MOVES_NO_COUNT: ReadonlySet<string> = new Set(['receipt.issued', 'log.restored', 'seat.created', 'seat.revoked', 'type.created', 'adapt.started', 'adapt.stopped']);
+/** The events that can move no count, wherever they stand: a receipt, a restore marker, a seat's or a decision type's creation, the adaptation switches, a party's key destroyed. */
+const MOVES_NO_COUNT: ReadonlySet<string> = new Set(['receipt.issued', 'log.restored', 'seat.created', 'seat.revoked', 'type.created', 'adapt.started', 'adapt.stopped', 'key.shredded']);
 const TURN_TYPES: ReadonlySet<string> = new Set(['epoch.opened', 'epoch.closed', 'epoch.abandoned']);
 
 /**

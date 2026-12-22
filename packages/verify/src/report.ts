@@ -288,8 +288,16 @@ import { WITNESS_NO_RECEIPT, WITNESS_NOTHING_TO_CHECK } from './witness.ts';
  * items print that manifest as "NOT on this verifier's list" (every implemented check still passes while no epoch draws);
  * under 0.23.0 it is on the list, so while an epoch draws an X item must say `manifestListed` (the ledger writes it for a
  * manifest on its own list) and a check scored under it counts toward its kind's rate.
+ *
+ * 0.24.0 (12/22, per-party keys P4: erase one third party). A minor version: it reads something every earlier version
+ * refuses. It reads core's vocabulary version 9 (`key.shredded`: a party's key was destroyed; the key's random id and the
+ * act's hashes, nothing of the party and no item). Check 2 folds it: the event's key names the key destroyed; the person's
+ * erase carries its act and assertion; the ledger's own (an erase applied again) stands only in a log with a `log.restored`.
+ * It moves no count and no row, and it is not a seat's write, so check 7 does not read it. That the content is gone is the
+ * ledger's word: a log cannot prove a key was destroyed everywhere. 0.18.0 to 0.23.0 refuse a version-9 log whole in one
+ * line ("a newer export (event vocabulary 9)", exit 1). Publish this verifier before any ledger turns BANTUO_PARTY_ERASE on.
  */
-export const VERIFIER_VERSION = '0.23.0';
+export const VERIFIER_VERSION = '0.24.0';
 
 export interface Report {
   verifier: string;

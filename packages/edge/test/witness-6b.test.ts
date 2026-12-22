@@ -14,7 +14,7 @@ import { rig, type Rig } from './harness.ts';
  * silent: against a ledger that does not answer a hello, every sweep sends the same open hello
  * again and the journal gets no new row. (Against a ledger that answers NO write, a sweep stops
  * even earlier, at registering the pack, and journals nothing: the real-ledger test of that is
- * the ledger package's `f7-6-cut-age.test.ts`.) So the key is written on EVERY `receipts export`, whatever
+ * the ledger package's `f7-6-cut-age.suite.ts`.) So the key is written on EVERY `receipts export`, whatever
  * the hello came to. It is file-level: under neither chain of the journal. The ledger is the
  * edge's fake (`fake-api.ts`); every id, hash and text is made up. Every test marked GUARD was
  * run with its guard taken out on purpose and seen to fail (the table is in the PR).

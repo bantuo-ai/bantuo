@@ -526,7 +526,8 @@ export function plantedThreadSearch(p: PlantedPane): PageRead {
         ...(m.shared !== undefined ? [n(4, 'link', `View the shared post: ${m.shared.title}`, `href="${m.shared.href}"`), n(5, 'generic', m.shared.title), n(5, 'img')] : []),
         ...(m.image ? [n(4, 'figure'), n(5, 'img', 'Attachment')] : []),
         ...(urlLess !== '' ? [n(4, 'generic', cut(urlLess.replace(/\s*\n\s*/g, ' ')))] : []),
-        ...(m.url !== undefined ? [n(5, 'link', undefined, `href="${m.url}"`)] : []),
+        // The site names a link typed in a message "Open <address>" (12/19, the saved conversations).
+        ...(m.url !== undefined ? [n(5, 'link', `Open ${m.url}`, `href="${m.url}"`)] : []),
         ...(m.preview ? [
           n(5, 'link', 'Open notes.example/ledger', 'href="https://notes.example/ledger"'),
           n(4, 'listitem'), n(5, 'heading', 'A ledger'), n(6, 'generic', 'A ledger'),

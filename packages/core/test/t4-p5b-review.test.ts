@@ -99,9 +99,9 @@ describe('GUARD (finding 2): only a listed manifest makes a ruling eligible, and
 describe('GUARD (finding 4): epoch.abandoned', () => {
   it('is the one name vocabulary version 2 adds; a log without it is a version-1 log', () => {
     // 12/5: version 3 added the two names that say when adaptation is on; `epoch.abandoned` is still the one name of version 2.
-    expect(VOCABULARY_VERSION).toBe(8); // 12/14: version 8 added `card.closed` (the queue close for answered cards); 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
-    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'] });
+    expect(VOCABULARY_VERSION).toBe(9); // 12/22: version 9 gave a payload to `key.shredded` (per-party keys P4); 12/14: version 8 added `card.closed` (the queue close for answered cards); 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(VOCABULARY_VERSIONS).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'], 9: ['key.shredded'] });
     expect(EVENTS['epoch.abandoned']).toMatchObject({ group: 'sampler', actors: ['plane'], content: 'none' });
     expect(vocabularyVersionOf(head().map((r) => r.type))).toBe(1);
     expect(vocabularyVersionOf([...head(), abandoned()].map((r) => r.type))).toBe(2);

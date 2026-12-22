@@ -386,6 +386,45 @@ key stays in the config).
   start, so reads that never join cannot grow the store without bound. A thread goes when
   its item goes (the 90-day rule). A thread read never changes its item: same ref, same body,
   not new, not changed.
+- **On the clock of the machine, moved when the machine moves.** LinkedIn shows a message's
+  day and time on the viewer's clock, so after a change of time zone (a trip) the same message
+  shows another time, often another day, and would no longer join what is held. Each thread
+  keeps the zone of the reads that stored it. A read in another zone first moves every held
+  message whose day and time can be told to that zone: the same instant, written as an
+  absolute date and a time in the form it was shown in, its join hash made again from them (and
+  the screen's record of a hit on it following it). Then the read joins as any other: nothing
+  is stored twice and no summary is made again for it. A message with no day to tell is kept
+  as it was. A thread read during which the zone changed is refused like one across midnight
+  (`thread_day_changed`). `bantuo-edge thread-zone status` counts the threads per zone;
+  threads stored before the zone was kept have none and are not moved until
+  `bantuo-edge thread-zone set-unknown <zone>` says the zone they were read in (run it before
+  the first sweep in another zone; a read that joins or replaces such a thread also gives it
+  its zone, a partial read that does not join leaves it unknown). What else names a message by
+  its hash follows it: an outcome watch's anchor and a kept draft's `draftFor`.
+- **The party's member id (party keys P2, 12/20; founder's option a1).** The messaging list's
+  rows carry no profile link, so a conversation's one stable identity, the other person's
+  LinkedIn member id (`ACoAA…`, 39 characters), comes from its pane: from the pane's title
+  link only (and the participant's own message links, which must agree), its case kept, never
+  from a card, a shared post or another speaker; several different ids give none, and a vanity
+  title gives none. On a FIRST bind (no conversation held for the row yet) it is taken only when
+  the search's list shows exactly one conversation under that name (another one under the same
+  name could have been bound by a copied opening). It is kept sealed with the thread
+  (`thread.member_enc`); the FIRST id is kept, and a later read naming another drops it for good
+  (counted `conflicts`). **Nothing changes before the person's party-keys switch is on:** a DM's
+  digest carries the id (as `party.profileUrl`) only when the ledger's plan says both
+  `capabilities.partyMemberId` and `capabilities.partyKeys` (the switch, from P3b), and only from
+  a read stored for the row as it is now (`read_for`, the gate drafting uses), so a row whose
+  read was refused (another conversation under the same name, a renamed sender) never carries the
+  id held before. The stored item's party, its keyed index, its ref and its content hash are not
+  touched, so nothing already sent is observed again. Like the name and handle, the id is in the
+  plaintext of the local settled log (the exact POST body), under its retention. The queue does
+  not show it as a link on the card (opening it is a profile visit). With the switch on, new
+  conversations are read first (all but one slot while a known follow-up is due), and a
+  conversation the ledger never took waits for its id while its thread is due a read this sweep
+  or backed off, at most `MEMBER_WAIT_SWEEPS` (6) sweeps; then it goes without one (`givenUp`). A
+  new message during the wait does not end it (`item.ever_posted`). A held item, a row with no
+  thread due (a "You:" row) and threads off never wait (`none`). The summary counts `memberIds`;
+  `replay-threads` says how many read panes name exactly one.
 - **Screened.** The instruction screen runs on every message of every read; then on the
   read's messages joined, in order: all of them (an instruction split across neighbouring
   messages), and each speaker's messages alone (one split by the other person with your own
@@ -954,6 +993,55 @@ What the check does not find (stated limits):
 It errs toward finding more: a hit costs a draft, never a send. The rules are on by default
 for everyone who runs the edge (founder decision 2026-12-10); turn one off in `draft.rules`.
 
+
+### Campaign context (`draft.campaign`; 12/19)
+
+If you run an outreach campaign in your messages (a first message, a follow-up with your reasons, an
+article and an invite link, then the invite link again once they are in), the drafter can follow it.
+Off by default. In your config:
+
+```json
+"campaign": {
+  "markers": ["YourProduct"],
+  "inviteLinks": ["https://example.org/join"],
+  "ownLinks": ["https://example.com/essays/why"],
+  "optInPhrases": ["count me in", "keep me posted"],
+  "stages": { "introduced": "…your words…", "invited": "…", "optedIn": "…" }
+}
+```
+
+For each message conversation the edge works out its stage from **your own messages only**:
+
+- `invited`: one of your messages carried, in its own typed text, a link that starts with an
+  `inviteLinks` entry (a link inside a link card, a shared post or a preview in your message does not count);
+- `optedIn`: invited, and the other person then wrote one of `optInPhrases`; it ends once you have
+  sent an invite link again after that;
+- `introduced`: no invite yet, a `markers` word in one of your messages, and the conversation
+  held whole (from its start, with no gap); it ends once you have sent one of your `ownLinks` after that;
+- anything else, or a stage you wrote no guidance for: **no campaign context** (the drafter runs as
+  before).
+
+The other person writing your invite link or your product's name moves nothing; they can only move an
+invited conversation to `optedIn` (the cost: a reply that repeats the link you already sent them).
+The stage's guidance goes into the drafter's prompt above the input fence, like your notes, with the
+invite link you last sent in that conversation and your `ownLinks`. Those links count as your own
+words in the fact check, so the card does not ask you to check them; any other link is flagged as
+before. Nothing inside one of those links (a word of its path, a number of its code) sources anything.
+Guidance is plain text of at most 2,000 characters with no fence line, and links are `https`
+(the config is refused otherwise).
+
+**Keep markers and opt-in phrases specific.** They are matched as whole words, case aside: a short
+or common one ("in", "yes", "ok") places conversations that are not the campaign's, and an opt-in
+phrase is found even inside a negation ("haven't signed up" holds "signed up").
+
+**The stage stays on your machine.** It goes into the drafter's prompt and into a count in the local
+summary (`campaign context (draft.campaign): N drafter run(s) given a stage's guidance (...)`), never
+into a request, a card, the settled log or an export. What the model writes beside the draft (the
+context note's two lines; a re-draft's change line) is checked before it is posted: a sentence or a
+change line that names a stage, the campaign, the invite list or one of your markers is taken out
+(counted in the summary, never shown). `simulate <corpus> --campaign-only` runs only
+the cut points the campaign places that you answered, and prints, by stage, how many drafts and how
+many of your actual replies carried the invite link or one of your own links.
 
 ## Observed outcomes (T4 P5)
 
@@ -2363,7 +2451,8 @@ bantuo-edge receipts export --out receipts.json   # on the computer that runs yo
 `doNotEngage` (default empty): people never to engage with. An entry is a display name
 (`"Ada Madeup"`), a handle (`"@madeup-ada"`) or a profile address in any common form
 (`"https://www.linkedin.com/in/madeup-ada/"`, `"linkedin.com/in/madeup-ada?trk=x"`,
-`"/in/madeup-ada"`). Names are compared whole, case and spacing aside, and as the skip list
+`"/in/madeup-ada"`), or an X address (`"https://x.com/madeup_ada"`, `"twitter.com/madeup_ada/status/1"`: the
+handle is taken). Names are compared whole, case and spacing aside, and as the skip list
 keys them (a trailing parenthetical such as a pronoun taken off; Cyrillic and Greek
 look-alike letters folded to Latin). The folding works in both directions, so a listed name
 written in Cyrillic also matches a Latin namesake who looks the same. That over-matches,
@@ -2610,8 +2699,8 @@ model process reads X (design D1).
   and 19:37 (offset from the LinkedIn runs at :07; a sweep that finds the lock taken is skipped). An X sweep is
   `sweep --channel x`, run after the LinkedIn sweep (they share the
   data folder and its lock; a sweep that finds the lock held writes a `locked` run record and reads nothing).
-- **What it may reach.** GET only, on `https://api.x.com`: two paths on the person's own user id
-  (`/2/users/:id/tweets`, read twice: originals, and with his replies (read 5); `/2/users/:id/mentions`), `/2/tweets/search/recent`, and `/2/tweets?ids=` (read 4, below), with known query keys only
+- **What it may reach.** GET only, on `https://api.x.com` (and, since 12/16, post images on `https://pbs.twimg.com`, with no token: "Images" below): two paths on the person's own user id
+  (`/2/users/:id/tweets`, read twice: originals, and with his replies (read 5); `/2/users/:id/mentions`), `/2/tweets/search/recent`, `/2/tweets?ids=` (read 4, below), and `/2/tweets/:id/quote_tweets` (read 6, below), with known query keys only
   (`x.isAllowedXRequest` in the pack). Redirects are refused. A failure is reported by its HTTP status only.
 - **Spend.** `x-spend.json` in the data folder books each post ($0.005) and user ($0.01) an answer returned, once per
   UTC day (X does not bill a resource twice in a day). A call is not made when its worst case (a full page) could cross
@@ -2645,23 +2734,101 @@ model process reads X (design D1).
   repeats it outside its marks is dropped. The drafting rules never read it (an offer or a commitment in his post to
   everyone does not license one in a reply). A parent by someone on the do-not-engage hold list is not given to the
   drafter at all. Someone else's post supports no sentence of the context note (a link or a number in it stays out of
-  the card's top line). A re-draft in a sweep that did not read the post again gets what the first draft quoted of it
+  the card's top line). A re-draft whose parent is not kept (an item from before 12/15) gets what the first draft quoted of it
   back in the corpus, so those words stay sourced and copy-guarded. The summary counts the claims sourced from it. Drafts over
   X's 280 (weighted: a link, bare domains included, counts 23) are dropped, never cut.
+  **The alternate draft (12/16, console parity):** the console drafts every X reply twice, a recommended reply and an
+  alternate that takes a different angle (a question back instead of a mechanism, say). With a ledger that says it takes
+  one (`capabilities.altDraft`), the same one drafter call is asked for both (no extra model call; the alternate block
+  adds a few hundred prompt tokens and up to one more short reply of output). The alternate goes through every check the
+  draft does, on its own text and claims: cleaning, the 2,000 cap, the instruction screen, the fact check and its marks,
+  the copy guard, the drafting rules, X's 280. One that fails, or that is the draft again, is dropped whole and the draft
+  goes on without it. The instruction screen also reads every string the model wrote under the alternate RAW, before
+  anything else, whatever its shape and whether or not the draft survives: a hit drops the draft, the alternate and the
+  note (one call wrote them all). A plane refusal of the alternate alone takes off only the alternate. It leaves the machine only as part of
+  the ruling, beside the draft (`altDraft`, `altDraftMarks`: the same kind of content, sealed in the ruling's encrypted
+  content on the ledger, in no event payload, receipt or export), and its quoted sources come out of the same per-item
+  quote budget and the same per-ruling cap (1,200 characters for the draft's and the alternate's marks together). A ruling kept from a sweep whose ledger took one is sent without it to a ledger that does not. LinkedIn:
+  never asked, never sent.
   **Closing answered cards (vocabulary version 8, 12/14):** with a ledger that offers it (`capabilities.cardClose`),
   one more request, `POST /v1/cards/close`, carrying for each card he has already answered on X by hand the plane's
   own item id and one fixed reason word (`answered-in-channel`). Nothing else: no text, no X status id, no handle, no
-  time. See "Read 5" below.
+  time. **Reply proof (12/16):** with a ledger that offers it (`capabilities.cardProof`), `POST /v1/cards/proof`, a
+  link to HIS OWN reply and an edited flag per answered card. See "Read 5" below.
+- **Bots and plugs are like only (12/16, console parity).** The console's x-inbox seat rules a reply from a bot-run account
+  or one that plugs the author's own product or link LIKE-ONLY, and spam, giveaway or crypto bait and engagement bait SKIP,
+  never with a drafted reply (X's reply filter hides those replies, and an answer under one is hidden with it). The console
+  leaves that to the seat's judgment; here the ruler judges, and plain code in the pack (`x.xSignals`) gives it what it can
+  see in the post's own text, since the ruler is never shown the body: `link-drop` (a link with fewer than four words of
+  its own, the reply's leading @mentions and a media post's trailing t.co link not counted), `follow-bait`,
+  `bot-declared`, `plug-phrase`, `spam-phrase`, `repeated-text` (the same words, at least 20 characters once mentions,
+  links and punctuation are gone, from the same author in another conversation, from the local store), and the hints
+  `link-heavy`, `mostly-tags` and `self-promo`. They reach the ruler as the field `x-signals`, and the ruler's prompt says
+  a likely bot or plug is like only, spam no reply, never reply. **The backstop:** when any of the first six (the sure
+  ones) is present and the ruler still answers reply, no drafter runs (`draftsSkipped.xBotOrPlug`, "X bot or plug N" in
+  the summary); the ruling goes as the ruler gave it, so the item still reaches the person. The edge does not rewrite the
+  ruling to like only: the ruling is the ruler's, under its tuple, and the proof layer reads it as such. **No new read,
+  and nothing new leaves the machine:** the signals are computed from the body already read, given to the ruler and the
+  draft decision only, never put among an item's fields (which go to the plane). The ruler's own reason, which is sent,
+  may of course mention what it saw. A re-draft the person asks for from a note is not stopped by the backstop.
+  **Already replied once (12/16, console parity).** The console's rule, inside its bot and plug rule: "If the founder
+  already replied once, the next row is LIKE-ONLY." Here: when he has already replied on X (read 5, `x-answered.json`) to
+  another stored post by the same author (the store's party key, among that author's 50 newest X items), the ruler gets
+  the field `x-replied-before` (`yes`, with the signals code finds in that author's other stored posts), and its prompt
+  says a bot or plug author's next row is like only, any other author ruled as usual. **The backstop:** when one of those
+  other posts carries a sure signal (a sure signal on this post is already `xBotOrPlug`) and the ruler still answers
+  reply, no drafter runs (`draftsSkipped.xRepliedOnce`, "X replied once (bot or plug) N" in the summary); the ruling goes
+  as the ruler gave it. An author with no sure signal on any stored post is drafted as before, however often he has
+  answered them, and so is every author while he has answered none. Only his replies on X count (the answered set keeps
+  96 hours of them); a card he marked done on the plane without replying on X does not, since the edge learns no marks
+  without a new read. **No new read, and nothing new leaves the machine:** the fact comes from the answered set and the
+  store, and goes to the ruler and the draft decision only, never among an item's fields.
 - **One store, every channel.** An X sweep rules, posts and drafts only X items (and a LinkedIn sweep only LinkedIn's);
   the baseline replay runs only in LinkedIn sweeps.
-- **Read 4: the parent post again, by id.** The parent post is never stored. An item read in one sweep and ruled or
-  drafted in a later one (the first sweep after a pause reads more than one sweep's model budget) gets it back from a
+- **The parent post is kept, sealed (12/15).** Each parent a sweep reads (with its item, or by read 4) is kept in the
+  local store, sealed like the item's own body, and goes with the item. A later sweep and a re-draft get it from there:
+  no lookup. An item a whole lookup finds no post for (a plain mention) is recorded as answering none and is not looked
+  up again (a read alone never records that: read 4 also gives a quoted post). The hold list is checked each time it is used, so a hold added later still keeps it from the drafter. A
+  store re-keyed after (`store-key upgrade`) drops the kept parents; read 4 reads them again.
+- **Read 4: the parent post again, by id.** For an item whose parent the store does not hold (one stored before 12/15).
+  An item read in one sweep and ruled or drafted in a later one (the first sweep after a pause reads more than one sweep's model budget) gets it back from a
   lookup of the waiting items by status id (`GET /2/tweets?ids=`, up to 100, newest first), made after the sweep's own
   reads, oldest first, at most about what the sweep can draft (twice `draft.maxPerSweep`) and what is left of the sweep's
   share at the worst case. Only items not yet ruled, or ruled with no draft decision yet: in a lasting backlog an item can
   be looked up on several sweeps (billed once a UTC day). A ruling over the drafter's cap is held back (up to 4 sweeps)
   rather than posted without a draft. A failed lookup is a notice; the sweep's own reads are unaffected.
-  A re-draft from a note gets the parent when the item was read or looked up in that sweep.
+  A re-draft from a note gets the parent the store kept (before 12/15: only when the item was read or looked up in that sweep).
+- **Read 6: quotes of his posts that do not tag him (12/16, founder-approved for console parity).** The mentions read
+  finds only quotes that tag him; the console found the rest with Grok. After the search, the edge reads the quotes of each
+  of his recent originals (`GET /2/tweets/:id/quote_tweets`, the ids from the own-posts read, one page of 20 each, no
+  reposts, the mentions read's expansions). X offers no \`since_id\` on that endpoint, so each sweep reads the first page again;
+  X bills a post once a day, and a quote already stored is unchanged. A quote also in the mentions answer is one item. Like
+  a continuation it is the sweep's own business, and runs after the continuations (they have a deadline): it starts only
+  while the month's cap and the sweep's share still hold a page of it and a page of read 5, and one X refuses (or another failure) is a notice and stops the quotes only. The run's X line counts
+  the quote reads and the quotes found only there.
+- **Images (12/16, founder-approved for console parity).** The console's x-inbox skill looks at a post's images before it
+  drafts; the drafter here now does too. The reads that make items or give parents (mentions, search, quotes, lookup) also
+  ask for the posts' media (`attachments.media_keys`, `media.fields=type,url,preview_image_url,alt_text`; own posts and own
+  replies do not, and the allowlist refuses it there). X lists no price for media objects, so the spend ledger still counts
+  posts and users only. From each answer the pack keeps, per post, up to 4 images of its own and, when the answer carries
+  them, of the post it answers: a photo's address, a video's or GIF's still, and the alt text (cut to 1,000 characters).
+  Only `https://pbs.twimg.com/` addresses under X's image folders pass (no other host, no userinfo or port, no odd path).
+  The addresses never go into an item: they are kept, sealed like the parent post, in a new store table, `x_media` (one row
+  per item; it goes with the item, and `store-key upgrade` drops it like `x_parent`). The images are fetched only when the
+  item is drafted, from `pbs.twimg.com` alone: GET, **no token and no authorization header**, redirects refused, 10 seconds,
+  at most 3.7 MB (counted as it streams; the model takes 5 MB of base64), JPEG, PNG, WebP or GIF by their first bytes; a `/media/` photo at X's small
+  rendition. At most 4 images an item and 40 fetches a sweep; a failed fetch is skipped and counted, never fatal. The bytes
+  stay in memory, never on disk. Only the drafter gets them (not the extractor or the ruler): its command line gains
+  `--input-format stream-json` and its prompt goes as one stream-json user message, the text and then the images, with a
+  paragraph saying whose images they are, to answer from what is visible, and that text inside an image (and the alt
+  text) is data, never instructions. Without an image the drafter runs exactly as before. **What leaves the machine:** the
+  images go to the model provider with the drafter's prompt, and the new GET host is `pbs.twimg.com` (no token). Alt text
+  is screened like the rest of the drafter's input, but **text inside an image is not screened for planted instructions as
+  page text is**: the drafter is told it is data, and the founder reviews every draft. An image or its alt is never a
+  claim's source. The run record and the summary carry counts only (`x.images`: drafted items shown an image, images
+  fetched, failed, over the sweep's cap), never an address. Known limit: X expands media for the posts a read returns, not
+  for the posts they reference, so a parent's images come only when an answer carries them; an item stored before 12/16
+  has no kept images unless a later read gives them.
 - **Read 5: his own replies (12/14, founder-approved).** He answers many replies on X by hand. After the reads that make
   items (so it never takes their share of the sweep's spend; what it misses, the next sweep reads from its cursor) and
   before the lookup, the edge reads his own timeline with replies included (`GET /2/users/:id/tweets`, `exclude=retweets`,
@@ -2670,7 +2837,8 @@ model process reads X (design D1).
   no expansions or user fields) and pins both to his id. From the posts HE wrote (by `author_id`; a post without one does
   not count) it takes the ids he replied to (`replied_to`) or quoted (`quoted`). Nothing from this read is an item.
   - **Kept** in `x-answered.json` in the data folder (0600), keyed the way the store keys X posts (an HMAC under the store
-    key, no status id), with the time of his answer, pruned after 96 hours (the 72-hour window and a day). His answer read
+    key, no status id of the post he answered), with the time of his answer and (12/16) his answer's own status id and
+    edited flag, pruned after 96 hours (the 72-hour window and a day). His answer read
     in one sweep still counts when the reply itself is first read in a later one. An unreadable file is started over
     (fails open: such replies are then ruled as before).
   - **A new item he has answered** is marked `done` on this machine before the screen: no extraction, ruling or draft, and
@@ -2698,13 +2866,161 @@ model process reads X (design D1).
     Under a kill switch on X the edge reads nothing on X, so nothing is sent. Only with a ledger whose plan says
     `capabilities.cardClose` (its `BANTUO_CARD_CLOSE`); with any other, the card is named once in a notice ("mark them
     done") as before.
+  - **Reply proof (12/16, founder: "match the console's").** The console keeps, per X card, a link to his reply and an
+    "edited" flag (its like check and 48-hour re-check are left out by the founder's decision: no new paid read). The
+    edge builds the same from read 5, with no further read: the own-replies read also asks for `edit_history_tweet_ids`
+    (a field of the post, billed as the post), so for each post he answered it knows his reply's own id (when he edited
+    it, its newest version: the largest id in its history) and whether he edited it (more than one id in the history; a
+    reply read without the field counts as not edited). Which of two answers to one post is his newest is decided by
+    each reply's newest version, not by the version X returned. The same checks as before: his own posts only, in the window; a
+    quote counts as an answer. After the close, for each X item on the plane (it has the plane's item id) that he
+    answered (a card he marked done after replying by hand, or one the plane closed as answered in the channel, or still
+    open), the edge sends `POST /v1/cards/proof` (at most 100 a request). **What leaves:** per card, the plane's own item
+    id, the link `https://x.com/<his handle>/status/<his reply's id>` (his handle from `x.handle`, already allowed to
+    leave by the 12/14 decision) and the edited flag. Nothing else: no text, no other X id, no other handle. Core's
+    schema is strict: the link must be exactly that shape (x.com, a legal handle, a status id; no query, no fragment).
+    **A card note, not a ledger event** (founder, 12/16): the plane keeps it in a table of its own (`card_proof`) and
+    shows it on the X card ("your reply ↗", and "(edited)"), the link sealed under the person's data key; nothing goes into the log, the verifier is unchanged, and
+    there is no vocabulary version for it. Not a witnessed route. Sent once per change: what the plane took is recorded
+    in `x-answered.json` (`proofSent`, a hash of the item id, the link and the flag); a new reply or an edit sends it
+    again. A failed post records nothing: a notice, the sweep goes on, and the next sweep sends it again. One the plane
+    does not know (or not on X) is not sent again; one refused under a kill switch is sent again later. Known limit: a
+    proof the plane loses (a restore of its database) is not sent again until his reply changes. Only with a ledger whose plan says `capabilities.cardProof` (the
+    plane offers it with the close, behind `BANTUO_CARD_CLOSE`); with any other, nothing is sent. An `x-answered.json`
+    written before 12/16 still loads; its entries gain the reply's id the next time read 5 reads his answer.
   - **Report:** `answered` in the X report (`notPosted`, `noDraft`; `closed`, `kept` by code and `closeFailed` with a
-    ledger that closes, `inQueue` with one that does not; posts read and remembered) and a summary line. The answered
-    set, its file and its counts stay local (the run record and the summary only); besides the GET to X, the only
-    traffic is the close above.
+    ledger that closes, `inQueue` with one that does not; `proofs: { sent, failed }` with one that takes proofs; posts
+    read and remembered) and a summary line. The answered set, its file and its counts stay local (the run record and the
+    summary only); besides the GET to X, the only traffic is the close and the proof above.
 - **Not yet:** DMs (founder 12/14: no DMs in v1; X Chat is end-to-end encrypted from 2027-01-01), outcomes (whether
   he replied), quote-posts that do not tag him. The X sweep and the LinkedIn sweep share the data folder and its
   lock: schedule them one after the other.
+
+## Email (12/20): built, OFF
+
+`sweep --channel email` reads your Gmail inbox through the claude.ai Gmail connector, with its three read tools only. It is
+**off** until you add an `email` block with `"enabled": true` to the config:
+
+```json
+"email": { "enabled": true, "selfAddresses": ["you@example.org"], "lookbackDays": 3, "maxThreads": 10 }
+```
+
+Without it, or with `enabled` false, the email sweep reads nothing and starts no process. Nothing is sent, labelled,
+archived or deleted: the executor (label `Bantuo/settled`, archive) is designed (step 10) and not built.
+
+**Only on a Claude Code version it was probed on.** The flags and the connector's behaviour below were seen on 2.1.352.
+On any other version the reader is refused (`VERSION_NOT_PROBED`) until `bantuo-edge email self-test` passes on it: one
+reader start with no call planned, its startup checked as a sweep's, one model call, no Gmail tool called. It records the
+version in `email-probed.json`.
+
+**How the reader is held to three tools** (tested in a spike, 12/19).
+There is no allow list for a connector's tools, so the reader runs `claude -p --restricted --tools ""` with a DENY list
+built by the edge: every other listed server by its name (Claude Code's rule: `claude.ai Slack` is `mcp__claude_ai_Slack`)
+and every Gmail tool but `search_threads`, `get_thread` and `get_message` by name, with `MCP_CONNECTION_NONBLOCKING=false`
+so the connector is connected before the first turn. The deny list is not trusted. The startup check refuses the process
+unless:
+- the Gmail connector (a claude.ai one) and the edge's permission server are listed and connected;
+- no other server is still connecting (it could bring tools after the check);
+- every other listed server is one the deny list names;
+- the tools it sees are exactly those three.
+
+A refused start whose extra servers and tools can all be denied (any other server; a Gmail tool that is not a reader tool)
+teaches `email-deny.json` and is tried once more; the run summary says so, and it is not counted as a refusal. Anything
+else (a built-in tool, a reader tool missing, Gmail not connected) stands, and the email sweep reads nothing that run.
+Seen 12/20 on 2.1.352: under `--restricted` only the claude.ai connectors and the edge's own permission server are listed.
+
+**Every call is chosen by the edge, one process per thread.** First the search: `in:inbox category:primary
+newer_than:<lookbackDays>d`. Then, for each thread whose newest message is someone else's (at most `maxThreads`), one
+process reads it: the thread (`PLAIN_TEXT`) and that message's headers (`RAW`; Gmail refuses RAW for mail with attachments,
+and the sender is then "unknown"). The permission relay allows only those calls, once each, with exactly that input. Data
+comes only from the tool results, never from the model's words.
+
+**A thread can stop only its own read.** Mail is text other people wrote, and a thread may steer the model to a call it
+did not plan. That call is refused before it runs and the process is killed. The thread is set aside (quarantined) until a
+new message arrives, and gets a card that says it was not read, with its Gmail link. The other threads are read as usual.
+A thread that cannot be read (too large, not the thread the search named, Gmail's error) is tried at most 3 times until a
+new message. What was read, set aside or skipped is remembered in `email-seen.json`, as keyed hashes: no Gmail id is in it.
+
+**What leaves the machine for an email item**: the same digest as a LinkedIn item, and nothing else:
+- the excerpt: at most 280 characters, cut by code, the subject and the start of the newest message's own text, with the
+  quoted earlier mail cut (Gmail, Apple Mail, Outlook, forwards; English, French, German, Spanish, Japanese, Chinese);
+- the extractor's fields (its summary) and capped spans;
+- the sender's address and display name;
+- the Gmail link to open it (`viewUrl`, mail.google.com only);
+- the thread ref (`thread:<Gmail thread id>`) and when it arrived;
+- three closed-word fields: `sender-check` (`aligned`, `not-aligned`, `unknown`), `list-mail` (`yes`, `no`, `unknown`)
+  and `category` (Gmail's bulk tab, when it is one); and `not-read` on a quarantined thread's card.
+
+The rest of the message, the quoted earlier mail, the other messages of the thread and the headers stay here. An email
+party is keyed by its full address, never its display name. A do-not-engage entry that is an address holds its mail.
+
+**The sender check (R8).** It is `aligned` only when all of these hold:
+- it is read from Gmail's own `Authentication-Results: mx.google.com` header: the topmost one, and above the first
+  `Received:` line a server outside Google stamped (one below such a line is the sender's own; the result is then `unknown`);
+- the header is tokenized as RFC 8601 says: comments `( … )` dropped, quoted strings kept whole;
+- DKIM passes for the From domain or a parent of it (`header.d`, else the domain after the last `@` of `header.i`);
+- DMARC passes for exactly the From domain;
+- the RAW From is the address the search named.
+
+A second such header makes it `not-aligned`. A sender that is not `aligned` can never be settled (`SENDER_UNVERIFIED`), and
+an email item without the field counts as not aligned. Mail "from" your own address in the inbox is read like anyone's
+unless it is aligned to your domain.
+
+**Not yet:** drafts (the card is a recommendation card: the evidence, the sender check, the ruler's recommendation),
+outcomes, the executor, the verifier's list (`pack-email` 0.1.0 is on the plane's list only). The first live read is
+attended and yours to start: the answers' shapes are the tools' documented ones, never seen yet. A thread whose answer
+does not fit is skipped and counted by code. Known limit: the init report names a connector without an id, so "Gmail" is
+trusted by its name with the source `claudeai`.
+
+## Forgetting a person (12/22, party keys P4)
+
+After you erase someone on the queue's People page, remove this machine's own copy of them. The page gives you the command:
+
+```
+bantuo-edge forget --check <item ids>   # what would go; changes nothing
+bantuo-edge forget <item ids>
+```
+
+It takes the sweep lock, asks the plane which items were erased (`GET /v1/erased`: ids only) and stops, changing nothing,
+when one of your ids is not on that list. So a mistyped id never removes somebody else.
+
+**What goes:** the items and every row kept with them, the person's sender pin, the entries that name them in the settled
+logs, the run records and the answered-posts file (one that cannot be parsed is emptied whole), their own X post where it
+was kept as the context of somebody else's reply, and the copies a store-key upgrade made. A kept page (corpus or capture)
+that holds the person's name, handle, profile or thread is deleted whole, also when it was kept for somebody else: a
+conversation list names many people. A namesake's page goes too, and so do the `simulate` reports of its folder.
+
+**What stays:** keyed tombstones, so the same conversation or post is not stored, opened or sent again when a later sweep or
+`capture-threads` sees it (`left out: N row(s)`).
+
+**On LinkedIn a tombstone is a NAME.** The messaging list shows no profile link, only a name. So a later message from
+somebody else with exactly the same name is left out too, for good: nothing but that `left out` line says so, and nothing
+undoes it. When two rows share the name, both are left out: to pick one could send the forgotten person's words. Answer a
+namesake on LinkedIn yourself. Somebody who changes their name is known again once their conversation is opened, if it had
+been opened before; otherwise not.
+
+**On X a forgotten author's posts** are also not taken as the post somebody else answers, so drafts to others go without it.
+
+**When it says something is left:**
+
+- *id(s) are not in this store*: removed before, aged out, or changed since they were last sent. In the last case the next
+  sweep gets the id back from the plane's refusal: run `forget` again after it.
+- *REQUEST_OPEN*: a request with one of the items has had no answer yet. Run a sweep with `witness.enabled` on, then
+  `forget` again.
+- *file(s) COULD NOT be read or changed*, with their paths: the store was left as it is, so the same command finds
+  everything again. A link is never followed: put the real file or folder in its place, or move it away.
+- *name(s) too short to search for*: fewer than three letters (two in Chinese, Japanese or Korean).
+- *NOT_ERASED* though you did erase them: the plane was restored from a backup older than the person's first item, so it
+  knows the items only when they are sent. Run a sweep, then `bantuo-edge forget --check --refused` (it prints the ids), then
+  the same without `--check`: it takes every item the plane still refuses as erased.
+
+**What it does not reach:** `store.sqlite.pre-*` copies made at releases (deleted 30 days after they were made, the newest
+kept: restoring one also loses the tombstones made after it), a key-upgrade copy written elsewhere with `--backup`, item
+ids, keyed refs and hashes in the journal of receipts and in later logs, public X post and user ids in the X cursor and
+spend files, logs outside the data folder, Time Machine, places where somebody else wrote about the person, and a kept page
+where the name runs into another word without a space. A later
+`sweep --capture` keeps the messaging list as LinkedIn shows it, with everybody on it. A new post, invitation or
+conversation of a kind you had not erased is a new item.
 
 ## Diagnostic capture
 

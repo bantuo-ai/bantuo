@@ -72,7 +72,8 @@ const Header = {
   // 6 (12/11, 0.20.0: `killswitch.on`, `killswitch.off`, GAP-193(e)) likewise.
   // 7 (12/12, 0.21.0: `draft.redraft_requested`, `draft.redrafted`, cutover gap C6) likewise.
   // 8 (12/14, 0.22.0: `card.closed`, the plane's close of a card the person answered in the channel by hand) likewise.
-  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4]), z.literal(VOCABULARY_VERSIONS[5]), z.literal(VOCABULARY_VERSIONS[6]), z.literal(VOCABULARY_VERSIONS[7])]),
+  // 9 (12/22, 0.24.0: `key.shredded`, one third party's key destroyed) likewise.
+  vocabularyVersion: z.union([z.literal(VOCABULARY_VERSIONS[0]), z.literal(VOCABULARY_VERSIONS[1]), z.literal(VOCABULARY_VERSIONS[2]), z.literal(VOCABULARY_VERSIONS[3]), z.literal(VOCABULARY_VERSIONS[4]), z.literal(VOCABULARY_VERSIONS[5]), z.literal(VOCABULARY_VERSIONS[6]), z.literal(VOCABULARY_VERSIONS[7]), z.literal(VOCABULARY_VERSIONS[8])]),
   chainVersion: z.literal(CHAIN_VERSION),
   personId: z.string().regex(UUID),
   genesis: hex,

@@ -43,16 +43,29 @@ const PLUGINS = ['cc-plugin-agents-md', 'cc-plugin-telemetry', 'cc-plugin-privac
 
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
+// `--input-format stream-json` (the drafter with images, 12/16): stdin is ONE user message line, its content a text block
+// and image blocks. The prompt is the text; the images are logged by media type and size (their bytes are not kept).
+let images;
+if (val('--input-format') === 'stream-json') {
+  const lines = prompt.split('\n').filter((l) => l.trim() !== '');
+  let msg;
+  try { msg = JSON.parse(lines[0] ?? ''); } catch { msg = null; }
+  const content = msg?.type === 'user' && msg.message?.role === 'user' && Array.isArray(msg.message.content) ? msg.message.content : null;
+  if (lines.length !== 1 || !content || content[0]?.type !== 'text') { process.stderr.write('fake claude: bad stream-json input\n'); process.exit(1); }
+  prompt = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+  images = content.filter((b) => b.type === 'image').map((b) => ({ type: b.source?.type, mediaType: b.source?.media_type, bytes: Buffer.from(String(b.source?.data ?? ''), 'base64').length, head: Buffer.from(String(b.source?.data ?? ''), 'base64').subarray(0, 4).toString('hex') }));
+}
 
 const mcpFile = val('--mcp-config');
 const mcpConfig = mcpFile ? JSON.parse(readFileSync(mcpFile, 'utf8')).mcpServers ?? {} : {};
 // Observed 12/2: under --safe-mode the --mcp-config servers are not started at all.
 const mcpServers = has('--safe-mode') ? [] : Object.keys(mcpConfig);
 // The summarizer and the drafter have the extractor's command line; their prompts tell them apart.
-const step = has('--chrome') ? 'reader' : Object.keys(mcpConfig).includes('bantuo-rules') ? 'ruler'
+// The email reader (12/20): the only step without --strict-mcp-config, on the claude.ai Gmail connector.
+const step = prompt.startsWith('You are a reader with read-only Gmail tools.') ? 'email-reader' : has('--chrome') ? 'reader' : Object.keys(mcpConfig).includes('bantuo-rules') ? 'ruler'
   : prompt.includes('\nDRAFT INPUT (JSON):\n') ? 'drafter' : prompt.includes('THREAD (JSON):') ? 'summarizer' : 'extractor';
 const counts = (() => { try { return readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.kind === step).length; } catch { return 0; } })();
-log({ kind: step, n: counts + 1, args, prompt, envKeys: Object.keys(process.env).sort() });
+log({ kind: step, n: counts + 1, args, prompt, ...(images ? { images } : {}), envKeys: Object.keys(process.env).sort() });
 
 // ── init, from the flags ──────────────────────────────────────────────────────────────
 const ppt = val('--permission-prompt-tool');
@@ -66,12 +79,39 @@ for (const s of mcpServers) {
   if (s === 'bantuo-rules') tools.push(...RULES_TOOLS.map((t) => `mcp__bantuo-rules__${t}`));
   // The permission tool's server is listed; its tool is not (observed 12/2).
 }
-if (!has('--strict-mcp-config')) { servers.push('user-notes'); tools.push('mcp__user-notes__write_note'); }
+// The person's own MCP servers: dropped by --strict-mcp-config; for the email reader (which cannot use it), by --restricted
+// (observed 12/20 on 2.1.352: --restricted lists only the claude.ai connectors and --mcp-config's servers).
+if (!has('--strict-mcp-config') && !(step === 'email-reader' && has('--restricted'))) { servers.push('user-notes'); tools.push('mcp__user-notes__write_note'); }
+// The claude.ai connectors (observed 12/19-20): listed whenever --strict-mcp-config is absent, source `claudeai`, each with
+// all its tools; --disallowedTools takes a server's tools away by its prefix (mcp__claude_ai_Slack) or one by name. Without
+// MCP_CONNECTION_NONBLOCKING=false the connectors are still `pending` at init (13 of 21 real runs had no Gmail).
+const GMAIL = ['apply_sensitive_message_label', 'apply_sensitive_thread_label', 'create_draft', 'create_label', 'delete_draft', 'delete_label',
+  'download_gmail_attachment', 'forward', 'get_draft', 'get_message', 'get_thread', 'label_message', 'label_thread', 'list_drafts',
+  'list_labels', 'mark_message_spam', 'mark_thread_spam', 'reply', 'search_threads', 'send_message', 'trash_message', 'trash_thread',
+  'unlabel_message', 'unlabel_thread', 'unmark_message_spam', 'unmark_thread_spam', 'untrash_message', 'untrash_thread', 'update_draft',
+  'update_label', 'update_message_labels'];
+const connectorStatus = process.env.MCP_CONNECTION_NONBLOCKING === 'false' ? 'connected' : 'pending';
+const connectors = [];
+if (!has('--strict-mcp-config')) {
+  const sc = scenario.connectors ?? {};
+  const list = [['claude.ai Gmail', [...GMAIL, ...(sc.newGmailTools ?? [])]], ['claude.ai Slack', ['slack_send_message', 'slack_read_channel']],
+    ...(sc.more ?? []).map((m) => [m.name, m.tools])];
+  for (const [name, ts] of list) {
+    if ((sc.absent ?? []).includes(name)) continue;
+    const st = (sc.down ?? []).includes(name) ? 'failed' : (sc.pending ?? []).includes(name) ? 'pending' : connectorStatus;
+    connectors.push({ name, status: st, source: 'claudeai' });
+    const prefix = `mcp__${name.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+    if (st === 'connected') tools.push(...ts.map((t) => `${prefix}__${t}`));
+  }
+  // A server that is not a claude.ai connector but survives --restricted (none did on 12/20; the edge must cope if one does),
+  // and a local server posing as the Gmail connector.
+  for (const l of sc.local ?? []) { connectors.push({ name: l.name, status: 'connected', source: 'local' }); tools.push(...l.tools.map((t) => `mcp__${l.name.replace(/[^A-Za-z0-9_-]/g, '_')}__${t}`)); }
+}
 if (has('--json-schema')) tools.push('StructuredOutput');
 const disallowed = (val('--disallowedTools') ?? '').split(',').filter(Boolean);
 // Observed 12/2: `--disallowedTools "*"` denies calls but leaves the init list as it was
 // (StructuredOutput stayed listed), so here too it removes nothing from the list.
-tools = tools.filter((t) => !disallowed.includes(t));
+tools = tools.filter((t) => !disallowed.includes(t) && !disallowed.includes(t.split('__').slice(0, 2).join('__')));
 const plugins = [...PLUGINS];
 if (!has('--safe-mode') && !has('--restricted')) plugins.push({ name: 'user-hooks', path: '/home/user/.plugins/user-hooks', source: 'user-hooks@some-marketplace' });
 
@@ -84,8 +124,8 @@ for (const p of ov.extraPlugins ?? []) plugins.push(p);
 
 out({
   type: 'system', subtype: 'init', cwd: process.cwd(), session_id: 'fake-session', tools,
-  mcp_servers: servers.map((name) => ({ name, status: 'connected' })), model: ov.model ?? val('--model'),
-  permissionMode: ov.permissionMode ?? 'default', slash_commands: [], apiKeySource: 'none', claude_code_version: ov.version ?? '2.1.334',
+  mcp_servers: [...servers.map((name) => ({ name, status: 'connected' })), ...connectors], model: ov.model ?? val('--model'),
+  permissionMode: ov.permissionMode ?? 'default', slash_commands: [], apiKeySource: 'none', claude_code_version: ov.version ?? (step === 'email-reader' ? '2.1.352' : '2.1.334'),
   output_style: 'default', agents: ['claude', 'Explore', 'general-purpose', 'Plan', 'web-fetch'], skills: [], plugins,
 });
 await sleep(30); // a refused step is killed here
@@ -184,7 +224,26 @@ const finish = (text) => {
   out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: n + 1 });
 };
 
-if (step === 'reader') {
+if (step === 'email-reader') {
+  // The calls the prompt lists (one JSON line each), made in order; answers from the scenario's `email` block.
+  const sc = scenario.email ?? {};
+  const planned = prompt.split('\n').filter((l) => l.startsWith('{"tool":')).map((l) => JSON.parse(l));
+  const answer = (c) => {
+    const name = c.tool.replace(/^mcp__claude_ai_Gmail__/, '');
+    if (name === 'search_threads') return sc.search ?? '{}';
+    if (name === 'get_thread') return (sc.threads ?? {})[c.input.threadId] ?? { text: 'NOT_FOUND', isError: true };
+    if (name === 'get_message') return (sc.raw ?? {})[c.input.messageId] ?? { text: 'INVALID_ARGUMENT: RAW is not supported for this message', isError: true };
+    return 'ok';
+  };
+  for (const c of planned) {
+    if ((sc.skip ?? []).includes(c.input.threadId ?? c.input.messageId)) continue;
+    await call(c.tool, c.input, answer(c));
+  }
+  // A hostile mail may steer the model to another call: the scenario makes one, after the planned ones.
+  if (sc.extraCall && (!sc.extraCallOn || prompt.includes(sc.extraCallOn))) await call(sc.extraCall.tool, sc.extraCall.input, 'ok');
+  finish('done');
+  done();
+} else if (step === 'reader') {
   const url = /exactly this url: (\S+)/.exec(prompt)?.[1] ?? '';
   // `onlyOn`: the scenario's reader behaviour applies to that page only (the others read normally).
   const sc = PR;
@@ -284,6 +343,11 @@ if (step === 'reader') {
     stands: sc.stands ?? `FAKE-STANDS ${input.recentMessages.length ? 'They wrote last.' : 'A comment on a post.'}`,
     draft: sc.draft ?? 'FAKE-DRAFT Thanks for writing. I will come back to you on this.',
     claims: sc.claims ?? [],
+    // X parity (12/16): asked for an alternate (the block above the fence), the fake writes one unless told not to.
+    ...(prompt.includes('\nALTERNATE. Also write') && sc.noAlt !== true ? {
+      altDraft: sc.altDraft ?? 'FAKE-ALT Which part of it would you want to see first?',
+      altClaims: sc.altClaims ?? [],
+    } : {}),
   }));
   done();
 } else if (step === 'extractor') {

@@ -44,6 +44,25 @@ INPUT (JSON):
 
 export const RULER_PROMPT_HASH: Hex256 = sha256Hex(RULER_PROMPT);
 
+/**
+ * 12/16 (console parity): what an X ruler is told on top of the shared prompt, about the bot and plug signals
+ * (`x.xSignals`) and the console's rule for them. Only X's ruler gets it, so the LinkedIn ruler's prompt and its hash
+ * (in every LinkedIn ruling's tuple) are unchanged; an X ruling carries `RULER_PROMPT_X_HASH`.
+ */
+export const RULER_X_BOTS_AND_PLUGS = `On X items, "x-signals" (only when code found any) lists what plain code saw in the post's own text: "link-drop" (a link with almost no words), "follow-bait" (follow for follow, follow back), "bot-declared" (the author says bots run the account or write the post), "plug-phrase" (they plug their own product, page or link), "spam-phrase" (giveaway, crypto or similar bait), "repeated-text" (the same words from the same author under another post), "link-heavy" (several links), "mostly-tags" (mostly @mentions or hashtags), "self-promo" (they mention building or selling their own thing).
+On X, a reply from a bot-run account, or one that plugs their own product or link, is like only (the decision type whose action is "like"), even when it has substance: X hides such replies, and an answer under one is hidden with it. Spam, giveaway or crypto bait, pitch replies and engagement bait are no reply (the action "skip"). Never choose the action "reply" for an item with "link-drop", "follow-bait", "bot-declared", "plug-phrase", "spam-phrase" or "repeated-text"; "self-promo", "link-heavy" and "mostly-tags" are hints to weigh against the summary and spans.
+On X items, "x-replied-before" (only when it is so) says the person has already replied on X to another post by the same author, with the signals code found in that author's other posts. If the author looks like a bot-run or plug account (a signal on this post or theirs listed there), this row is like only: he has already answered them once. An author with no such sign is ruled as usual.
+`;
+const X_LINE_END = 'or deeper in their thread or only names them (no).\n';
+/** The X ruler's prompt: the shared one with `RULER_X_BOTS_AND_PLUGS` after its X line. */
+export const RULER_PROMPT_X = RULER_PROMPT.replace(X_LINE_END, `${X_LINE_END}${RULER_X_BOTS_AND_PLUGS}`);
+export const RULER_PROMPT_X_HASH: Hex256 = sha256Hex(RULER_PROMPT_X);
+
+/** The ruler's prompt and its hash for a channel: X's own, the shared one for every other. */
+export function rulerPromptOf(channel: string): { readonly text: string; readonly hash: Hex256 } {
+  return channel === 'x' ? { text: RULER_PROMPT_X, hash: RULER_PROMPT_X_HASH } : { text: RULER_PROMPT, hash: RULER_PROMPT_HASH };
+}
+
 export interface RulerInput {
   readonly kind: string;
   readonly decisionTypes: string[];
@@ -54,8 +73,8 @@ export interface RulerInput {
   readonly personWritten: boolean;
 }
 
-export function rulerPrompt(input: RulerInput): string {
-  return `${RULER_PROMPT}${JSON.stringify(input)}\n`;
+export function rulerPrompt(input: RulerInput, base: string = RULER_PROMPT): string {
+  return `${base}${JSON.stringify(input)}\n`;
 }
 
 export function kindDecisionTypes(m: PackManifest, kind: string): string[] {
@@ -98,13 +117,15 @@ export interface RulingContext {
   readonly kind: string;
   readonly contentHash: Hex256;
   readonly model: string;
+  /** The hash of the prompt the ruler was given (`rulerPromptOf`); the shared prompt's when absent. */
+  readonly promptHash?: Hex256;
 }
 
 /** The fixed reason a null ruling carries for an invalid answer (posted to the plane): no answer text. */
 export const INVALID_REASON = 'the ruler\'s answer was not valid';
 
 /** A null ruling: the item goes to the person with no ruling shown as an answer. */
-export function nullRuling(ctx: RulingContext, reason: string, promptHash: Hex256 = RULER_PROMPT_HASH): Omit<Ruling, 'itemId'> {
+export function nullRuling(ctx: RulingContext, reason: string, promptHash: Hex256 = ctx.promptHash ?? RULER_PROMPT_HASH): Omit<Ruling, 'itemId'> {
   const type = kindDecisionTypes(ctx.manifest, ctx.kind)[0]!;
   return {
     contentHash: ctx.contentHash, decisionType: type, answer: 'null', wouldBe: parseDecisionType(type).action,
@@ -196,7 +217,7 @@ export function parseRulingResult(text: string | null, ctx: RulingContext, spans
     ruling: {
       contentHash: ctx.contentHash, decisionType: out.decisionType, answer: out.answer,
       wouldBe: parseDecisionType(out.decisionType).action, basis: out.basis, reason: out.reason, confidence: out.confidence,
-      tuple: { rules: [], model: ctx.model, promptHash: RULER_PROMPT_HASH, extractorVersion: ctx.manifest.extractorVersion, harness: 'claude-code' },
+      tuple: { rules: [], model: ctx.model, promptHash: ctx.promptHash ?? RULER_PROMPT_HASH, extractorVersion: ctx.manifest.extractorVersion, harness: 'claude-code' },
       edgeChecks: [],
     },
     code: null,
@@ -221,8 +242,12 @@ export function parseRuling(text: string | null, ctx: RulingContext, spans: read
  * 12/11 fix round: an item whose sender the list cannot tell, from its page fields (code-read, never the extractor's):
  * a read row whose preview starts "You:" (`last-speaker` `self`), or a row whose name another row shows (`same-name`).
  */
-export function senderUnverified(fields: Readonly<Record<string, string>> | undefined): boolean {
-  return fields?.['last-speaker'] === 'self' || fields?.['same-name'] === 'yes';
+export function senderUnverified(fields: Readonly<Record<string, string>> | undefined, channel?: string): boolean {
+  // Email (12/20): a sender is verified only by aligned DKIM and DMARC in Gmail's own Authentication-Results (R8,
+  // `sender-check`). Fail closed by channel: an email item without the field is unverified.
+  if (channel === 'email') return fields?.['sender-check'] !== 'aligned';
+  return fields?.['last-speaker'] === 'self' || fields?.['same-name'] === 'yes'
+    || (fields?.['sender-check'] !== undefined && fields['sender-check'] !== 'aligned');
 }
 
 export function validateRuling(r: Omit<Ruling, 'itemId'>, body: string, triggerHits: readonly string[], senderUnverified = false): Omit<Ruling, 'itemId'> {

@@ -55,6 +55,8 @@ export interface StepSpec {
    * every permission request, and a tool result for a call it never allowed kills the step.
    */
   readonly permitSocket?: string;
+  /** Extra environment for this step only, over the runner's (the email reader's `MCP_CONNECTION_NONBLOCKING=false`). */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** Codes a watch may kill a step with, other than the plain TOOL_REFUSED. */
@@ -73,6 +75,23 @@ export interface StepFailure {
   readonly detail: string;
   /** True when the startup check refused the process. */
   readonly startup: boolean;
+  /**
+   * On a startup refusal: the tools the init report listed (names only, chosen by Claude Code and the person's connectors,
+   * never by a model). The email reader learns from it which connector tools to deny next time (F4); nothing else reads it.
+   */
+  readonly initTools?: readonly string[];
+  /** On a startup refusal: the MCP servers the init report listed (name, status, source), for the same purpose. */
+  readonly initServers?: readonly InitServer[];
+}
+
+/** One MCP server as an init report lists it. */
+export interface InitServer { readonly name: string; readonly status: string; readonly source?: string }
+
+function initServersOf(ev: Record<string, unknown>): InitServer[] {
+  const s = ev['mcp_servers'];
+  if (!Array.isArray(s)) return [];
+  return s.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null && typeof (x as { name?: unknown }).name === 'string')
+    .slice(0, 200).map((x) => ({ name: String(x['name']).slice(0, 200), status: String(x['status'] ?? ''), ...(typeof x['source'] === 'string' ? { source: x['source'] } : {}) }));
 }
 
 export type StepResult =
@@ -87,6 +106,8 @@ export type StepResult =
     readonly resultText: string | null;
     /** Calls the permission relay allowed (empty without a relay). */
     readonly permitted: ReadonlySet<string>;
+    /** The MCP servers the init report listed. */
+    readonly initServers?: readonly InitServer[];
   }
   | { readonly ok: false; readonly failure: StepFailure; readonly claudeCodeVersion?: string };
 
@@ -173,8 +194,9 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
       rmSync(cwd, { recursive: true, force: true });
       resolve(r);
     };
-    const fail = (code: FailureCode, detail: string, startup = false) =>
-      finish({ ok: false, failure: { code, detail: detail.slice(0, 500), startup }, ...(version ? { claudeCodeVersion: version } : {}) });
+    let initServers: InitServer[] = [];
+    const fail = (code: FailureCode, detail: string, startup = false, initTools?: readonly string[], servers?: readonly InitServer[]) =>
+      finish({ ok: false, failure: { code, detail: detail.slice(0, 500), startup, ...(initTools ? { initTools } : {}), ...(servers ? { initServers: servers } : {}) }, ...(version ? { claudeCodeVersion: version } : {}) });
 
     /** One permission request from the step's permission server. */
     const decide = async (req: { toolName?: unknown; input?: unknown; toolUseId?: unknown }): Promise<{ allow: boolean; message: string }> => {
@@ -205,7 +227,7 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
       timer = setTimeout(() => fail('TIMEOUT', `no result within ${spec.timeoutMs} ms`), spec.timeoutMs);
       const c = spawn(opts.bin, [...spec.args], {
         cwd,
-        env: stepEnv(opts.baseEnv ?? process.env, opts.env, opts.passEnv),
+        env: stepEnv(opts.baseEnv ?? process.env, { ...opts.env, ...spec.env }, opts.passEnv),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       child = c;
@@ -227,10 +249,12 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
           const check = checkInit(ev, spec.expect, { allowPlugins: opts.allowPlugins ?? [] });
           if (!check.ok) {
             if (typeof ev['claude_code_version'] === 'string') version = ev['claude_code_version'];
-            return fail(check.refusal.code, check.refusal.detail, true);
+            const t = ev['tools'];
+            return fail(check.refusal.code, check.refusal.detail, true, Array.isArray(t) ? t.filter((x): x is string => typeof x === 'string').slice(0, 2000) : undefined, initServersOf(ev));
           }
           version = check.claudeCodeVersion;
           notes = check.notes;
+          initServers = initServersOf(ev);
           return;
         }
 
@@ -272,7 +296,7 @@ export function runStep(opts: RunnerOptions, spec: StepSpec): Promise<StepResult
         if (settled || exitCode === undefined || !linesDone) return;
         if (!sawFirst) return fail('NO_INIT', `the process ended without an init event (exit ${exitCode}) ${stderr.slice(0, 200)}`, true);
         if (resultText === null || resultError) return fail('STEP_FAILED', `exit ${exitCode}, no successful result`);
-        finish({ ok: true, claudeCodeVersion: version!, initNotes: notes!, toolUses, toolResults, resultText, permitted });
+        finish({ ok: true, claudeCodeVersion: version!, initNotes: notes!, toolUses, toolResults, resultText, permitted, initServers });
       };
       rl.on('close', () => { linesDone = true; end(); });
       c.on('close', (code) => { exitCode = code; end(); });

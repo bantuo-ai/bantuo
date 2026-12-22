@@ -1,3 +1,4 @@
+import { LI_MEMBER_ID } from '@bantuo/core';
 import type { CaptureOffer, CaptureOnlyKind, PageSpec, RefMaker, ThreadAnchor, ThreadBinding } from '../types.ts';
 import { NODE_CUT } from './structure.ts';
 import { normSpace } from './text.ts';
@@ -198,6 +199,20 @@ export function profileId(href: string | undefined): string | null {
   try { id = decodeURIComponent(m[1]!); } catch { return null; }
   id = id.normalize('NFC').toLowerCase();
   return PROFILE_ID.test(id) ? id : null;
+}
+/**
+ * A profile link's MEMBER id with its case KEPT (`ACoAA` and 34 more characters; party keys P2, 12/20), from a link written
+ * as `profileId` reads one (`/in/<id>/`, with or without the origin); or null when the link is not a member id (a vanity
+ * id, anything else). Unlike `profileId`, never lower-cased: the member id is the LinkedIn party's one stable identity
+ * (`partyIdentityInput`, `linkedin:member:`), and its case is part of it.
+ */
+export function memberIdOf(href: string | undefined): string | null {
+  const m = /^(?:https:\/\/www\.linkedin\.com)?\/in\/([^/\s?#]+)\/?$/.exec(href ?? '');
+  if (!m) return null;
+  let id: string;
+  try { id = decodeURIComponent(m[1]!); } catch { return null; }
+  id = id.normalize('NFC');
+  return LI_MEMBER_ID.test(id) ? id : null;
 }
 /**
  * A profile link's public id in ONE form, for matching a person across pages (review of #11455,

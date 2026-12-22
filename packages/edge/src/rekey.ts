@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { HEX256, SENDER_BUCKET_LABEL } from '@bantuo/core';
 import type { RawParty } from '@bantuo/packs';
 import { blindIndex, open, seal, senderBucket, storeKeys, type StoreKeys } from './crypto.ts';
-import { dayKey, installKeySchemeGuard, partyIndexInput, registerStoreBuild, seatMarkInput, Store, STORE_FILE_MODE, threadMessageIndexInput, type RulingRecord } from './store.ts';
+import { dayCandidates, installKeySchemeGuard, partyIndexInput, registerStoreBuild, seatMarkInput, Store, STORE_FILE_MODE, threadMessageIndexInput, type RulingRecord } from './store.ts';
 
 /**
  * GAP-198(e): the ONE-TIME move of an edge store made before per-job subkeys (key scheme 1: the
@@ -86,17 +86,6 @@ export function storeKeyScheme(db: DatabaseSync): 1 | 2 | null {
 const hasTable = (db: DatabaseSync, t: string) => !!db.prepare(`select 1 from sqlite_master where type = 'table' and name = ?`).get(t);
 const cols = (db: DatabaseSync, t: string) => (db.prepare(`pragma table_info(${t})`).all() as Array<{ name: string }>).map((c) => c.name);
 
-/** Every day key a message's label could have been given by a read on a day from `from` to `to` (this machine's calendar). */
-function dayCandidates(day: string | undefined, from: number, to: number): string[] {
-  if (day === undefined) return [dayKey(undefined, new Date(to))];
-  const out = new Set<string>();
-  for (let t = from; t <= to + DAY; t += DAY) {
-    const d = new Date(t);
-    out.add(dayKey(day, new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12)));
-  }
-  return [...out];
-}
-
 interface Plan {
   counts: Omit<StoreRekeyCounts, 'status' | 'backup'>;
   run(db: DatabaseSync): void;
@@ -149,17 +138,20 @@ function plan(db: DatabaseSync, raw: Buffer, nk: StoreKeys, now: Date, token: st
     return wrapMsg(old);
   };
 
-  const threads = db.prepare('select item_key, participant_enc, summary_enc, href_enc from thread').all() as Array<{ item_key: string; participant_enc: Uint8Array; summary_enc: Uint8Array | null; href_enc: Uint8Array | null }>;
+  const hasMember = (db.prepare('pragma table_info(thread)').all() as Array<{ name: string }>).some((c) => c.name === 'member_enc');
+  const threads = db.prepare(`select item_key, participant_enc, summary_enc, href_enc, ${hasMember ? 'member_enc' : 'null as member_enc'} from thread`).all() as Array<{ item_key: string; participant_enc: Uint8Array; summary_enc: Uint8Array | null; href_enc: Uint8Array | null; member_enc: Uint8Array | null }>;
   for (const t of threads) {
     const out: Array<Uint8Array | null> = [];
-    for (const [col, v] of [['thread-participant', t.participant_enc], ['thread-summary', t.summary_enc], ['thread-href', t.href_enc]] as const) {
+    for (const [col, v] of [['thread-participant', t.participant_enc], ['thread-summary', t.summary_enc], ['thread-href', t.href_enc], ['thread-member', t.member_enc]] as const) {
       const aad = `${t.item_key}#${col}`;
       const pt = openRaw(v, aad);
       const enc = reseal(pt, aad);
       sealedCheck(enc, aad, pt);
       out.push(enc);
     }
-    writes.push((d) => d.prepare('update thread set participant_enc = ?, summary_enc = ?, href_enc = ? where item_key = ?').run(out[0]!, out[1]!, out[2]!, t.item_key));
+    writes.push((d) => hasMember
+      ? d.prepare('update thread set participant_enc = ?, summary_enc = ?, href_enc = ?, member_enc = ? where item_key = ?').run(out[0]!, out[1]!, out[2]!, out[3]!, t.item_key)
+      : d.prepare('update thread set participant_enc = ?, summary_enc = ?, href_enc = ? where item_key = ?').run(out[0]!, out[1]!, out[2]!, t.item_key));
   }
 
   const screenHits = { mapped: 0, wrapped: 0 };
@@ -309,6 +301,10 @@ export function upgradeStoreKeys(file: string, storeKey: Buffer, o: { dryRun?: b
       // Read again under the write lock: what was planned is still what is there (a sweep holds the same lock, so this is belt and braces).
       if (storeKeyScheme(db) === 2) { db.exec('rollback'); throw new StoreRekeyRefused('RACE', 'the store was upgraded meanwhile; nothing was written'); }
       p.run(db);
+      // X parent posts (12/15) are a cache sealed under the old key: dropped, a later lookup reads them again.
+      if (db.prepare("select 1 from sqlite_master where type = 'table' and name = 'x_parent'").get()) db.exec('delete from x_parent');
+      // X images (12/16): their addresses, sealed under the old key, likewise; a later read gives them again.
+      if (db.prepare("select 1 from sqlite_master where type = 'table' and name = 'x_media'").get()) db.exec('delete from x_media');
       db.exec('commit');
     } catch (e) {
       try { db.exec('rollback'); } catch { /* already rolled back */ }
