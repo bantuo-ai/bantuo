@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { CARD_CLOSES_ROUTE, CardClosesPost, HoldsPost, idem, itemIdOf2, ItemsPost, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OutcomesPost, PackPost, parseDecisionType, ReceiptsPost, ReplaysPost, ReplaysPreflightPost, rulingId as coreRulingId, RulingsPost, tupleHash, type Hex256, type ItemId, type Outcome, type PackManifest, type ReplayPreflight, type ReplayReport, RedraftsPost, RedraftsPostUnwitnessed } from '@bantuo/core';
+import { CARD_CLOSES_ROUTE, CardClosesPost, CARD_PROOFS_ROUTE, CardProofsPost, HoldsPost, idem, itemIdOf2, ItemsPost, kindOutcomeSpec, manifestDecisionTypes, manifestHash, OutcomesPost, PackPost, parseDecisionType, ReceiptsPost, ReplaysPost, ReplaysPreflightPost, rulingId as coreRulingId, RulingsPost, tupleHash, type Hex256, type ItemId, type Outcome, type PackManifest, type ReplayPreflight, type ReplayReport, RedraftsPost, RedraftsPostUnwitnessed } from '@bantuo/core';
 
 /** The person and the seats of the fake ledger when it issues receipts. Made up. */
 export const FAKE_PERSON = '0f0e0d0c-0b0a-4908-8706-050403020100';
@@ -61,6 +61,14 @@ export interface FakeApiOptions {
   failFirst?: Record<string, number>;
   /** Answer every posted item with this status (as the plane does for another seat's item, or for a seat that is behind). The item is known by its id all the same. */
   itemStatus?: 'duplicate' | 'stale';
+  /** Party keys P3b: refuse a CHANGED item that carries no profile link with this code (as the plane does for a keyed item). */
+  /** P4: the item ids the person erased. Set: `GET /v1/erased` answers them and an observation of one is `rejected` `ERASED`. */
+  erased?: string[];
+  /** A plane that names another id in that refusal. */
+  erasedAs?: string;
+  partyRefuseChanged?: 'SENDER_UNVERIFIED' | 'SENDER_CHANGED' | 'PARTY_KEY_REFUSED';
+  /** Party keys P3b: the plan says `partyKeys` only (some item keyed, the switch off). */
+  partyKeysKeyedOnly?: boolean;
   /** Reject every hold: `true` as the plane does for an item id it does not know (`UNKNOWN_ITEM`), or with the code given. */
   rejectHolds?: boolean | string;
   /** Reject every ruling that carries draft parts, with this code (as the plane does for a held item: `DRAFT_ON_HELD_ITEM`). A ruling without them is taken. */
@@ -99,6 +107,25 @@ export interface FakeApiOptions {
    * each item `taken` (an item this ledger knows), `rejected` `UNKNOWN_ITEM` (one it does not), or the code `reject` gives.
    */
   cardClose?: { reject?: (itemId: string) => string | null };
+  /**
+   * Reply proof (12/16). Absent: the plan does not offer it and the route is 404. An object: the plan says
+   * `capabilities.cardProof`; `POST /v1/cards/proof` checks the body with core's schema and answers each item `recorded` (an
+   * item this ledger knows: kept in `proofs`, the last one wins), `rejected` `UNKNOWN_ITEM`, or the code `reject` gives.
+   */
+  cardProof?: { reject?: (itemId: string) => string | null };
+  /**
+   * X parity (12/16): the plan says `capabilities.altDraft` (a ledger that takes a ruling's alternate draft). Absent: it
+   * does not, and a rulings post that carries one is refused whole, as a ledger built before the field refuses it.
+   */
+  altDraft?: boolean;
+  /** Party keys P1 (12/20): the plan says `capabilities.partyAuthorId`. */
+  partyAuthorId?: boolean;
+  /** Party keys P2 (12/20): the plan says `capabilities.partyMemberId`. */
+  partyMemberId?: boolean;
+  /** Party keys P2 (12/20): the plan says `capabilities.partyKeys` (the person's switch on). */
+  partyKeys?: boolean;
+  /** X parity: refuse each ruling that carries an alternate with this code (as the plane's `ALT_DRAFT_NOT_X`). */
+  rejectAlt?: string;
   replays?: 501 | {
     reject?: string; post?: 404 | 501; answerRunId?: string; refuseBody?: { status: 400 | 413; code: unknown };
     preflight?: 'missing' | Record<string, unknown>;
@@ -110,9 +137,12 @@ export class FakeApi {
   readonly manifests = new Map<string, PackManifest>();
   /** `contentKeyed`: the word the digest of the item's latest observation carried (only ever `true`). */
   readonly items = new Map<string, { itemId: string; kind: string; contentHash: string; manifestHash: string; contentKeyed?: true }>();
+  /** Party keys P3b: the items refused for their party key (`partyRefuseChanged`), in order. */
+  readonly refusedItems: Array<{ externalRef: string; code: string }> = [];
   readonly holds = new Map<string, string>();
   /** Vocabulary version 8: the item ids this ledger closed the card of (`taken`), in order, each once. */
   readonly closed: string[] = [];
+  readonly proofs = new Map<string, { url: string; edited: boolean }>();
   /** Cutover gap C6: the re-drafts this ledger took, by `cardId:request`. */
   readonly redrafted = new Map<string, Record<string, unknown>>();
   readonly rulings: unknown[] = [];
@@ -274,11 +304,12 @@ export class FakeApi {
         vocabularyVersion: 1, rules: [], decisionTypes: [], precedents: [], plantedMarkers: [], killSwitch: 'killSwitch' in this.opts ? this.opts.killSwitch : { person: false, channels: { linkedin: false, email: false, x: false } }, cursors: {}, budget: null, labels: {},
         ...((): { capabilities?: Record<string, true> } => {
           // As the real ledger: `contentKeyed` whenever it takes the word (every ledger since K2), `witness` when it issues receipts.
-          const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}), ...(this.opts.redraft ? { redraft: true as const } : {}), ...(this.opts.cardClose ? { cardClose: true as const } : {}) };
+          const caps = { ...(this.opts.noContentKeyed !== true ? { contentKeyed: true as const } : {}), ...(this.opts.witness && this.opts.witness.noCapability !== true ? { witness: true as const } : {}), ...(this.opts.redraft ? { redraft: true as const } : {}), ...(this.opts.cardClose ? { cardClose: true as const } : {}), ...(this.opts.cardProof ? { cardProof: true as const } : {}), ...(this.opts.altDraft ? { altDraft: true as const } : {}), ...(this.opts.partyAuthorId ? { partyAuthorId: true as const } : {}), ...(this.opts.partyMemberId ? { partyMemberId: true as const } : {}), ...(this.opts.partyKeys ? { partyKeys: true as const, partyKeysNew: true as const } : {}), ...(this.opts.partyKeysKeyedOnly ? { partyKeys: true as const } : {}) };
           return Object.keys(caps).length ? { capabilities: caps } : {};
         })(),
       }];
     }
+    if (method === 'GET' && path === '/v1/erased' && this.opts.erased) return [200, { itemIds: this.opts.erased }];
     if (method === 'POST' && path === '/v1/packs') {
       const p = PackPost.safeParse(body);
       if (!p.success) return bad(p.error.issues.map((i) => i.path.join('.')).join(', '));
@@ -348,6 +379,11 @@ export class FakeApi {
           const prev = this.items.get(key);
           const itemId = prev?.itemId ?? randomUUID();
           const status = this.opts.itemStatus ?? (!prev ? 'new' : prev.contentHash === d.contentHash ? 'unchanged' : 'changed');
+          if (prev && this.opts.erased?.includes(prev.itemId)) return { externalRef: d.externalRef, itemId: this.opts.erasedAs ?? prev.itemId, status: 'rejected', code: 'ERASED' };
+          if (status === 'changed' && this.opts.partyRefuseChanged && (this.opts.partyRefuseChanged !== 'SENDER_UNVERIFIED' || d.party.profileUrl === undefined)) {
+            this.refusedItems.push({ externalRef: d.externalRef, code: this.opts.partyRefuseChanged });
+            return { externalRef: d.externalRef, itemId: prev!.itemId, status: 'rejected', code: this.opts.partyRefuseChanged };
+          }
           // The word is kept with a WRITTEN observation only (new, changed), as the real ledger writes it.
           this.items.set(key, { itemId, kind: d.kind, contentHash: d.contentHash, manifestHash: d.manifestHash, ...(status === 'unchanged' && prev ? (prev.contentKeyed ? { contentKeyed: true as const } : {}) : keyedWord(d)) });
           return { externalRef: d.externalRef, itemId, status };
@@ -373,12 +409,14 @@ export class FakeApi {
     if (method === 'POST' && path === '/v1/rulings') {
       const p = RulingsPost.safeParse(body);
       if (!p.success) return bad(p.error.issues.map((i) => i.path.join('.')).join(', '));
+      if (this.opts.altDraft !== true && p.data.rulings.some((r) => r.altDraft !== undefined || r.altDraftMarks !== undefined)) return bad('unrecognised key(s): altDraft');
       const refuse = this.opts.rulings400?.(p.data.rulings as Array<Record<string, unknown>>) ?? null;
       if (refuse) return [400, refuse];
       return [200, {
         rulings: p.data.rulings.map((r) => {
           const item = [...this.items.values()].find((i) => i.itemId === r.itemId);
           if (!item) return { itemId: r.itemId, status: 'rejected', code: 'UNKNOWN_ITEM' };
+          if (this.opts.rejectAlt && r.altDraft !== undefined) return { itemId: r.itemId, status: 'rejected', code: this.opts.rejectAlt };
           if (this.opts.rejectDrafts && (r.draft !== undefined || r.draftMarks !== undefined || r.contextNote !== undefined)) return { itemId: r.itemId, status: 'rejected', code: this.opts.rejectDrafts };
           if (item.contentHash !== r.contentHash) return { itemId: r.itemId, status: 'rejected', code: 'STALE_CONTENT' };
           const m = this.manifests.get(item.manifestHash)!;
@@ -420,6 +458,19 @@ export class FakeApi {
           this.outcomes.push(x);
           this.seq++;
           return { ...echo, status: 'recorded' };
+        }),
+      }];
+    }
+    if (method === 'POST' && path === CARD_PROOFS_ROUTE && this.opts.cardProof) {
+      const p = CardProofsPost.safeParse(body);
+      if (!p.success) return bad(p.error.issues.map((i) => i.path.join('.')).join(', '));
+      const known = new Set([...this.items.values()].map((i) => i.itemId));
+      return [200, {
+        proofs: p.data.proofs.map((c) => {
+          const code = this.opts.cardProof!.reject?.(c.itemId) ?? (known.has(c.itemId) ? null : 'UNKNOWN_ITEM');
+          if (code !== null) return { itemId: c.itemId, status: 'rejected', code };
+          this.proofs.set(c.itemId, { url: c.url, edited: c.edited });
+          return { itemId: c.itemId, status: 'recorded' };
         }),
       }];
     }

@@ -14,6 +14,11 @@
  * A fourth read (12/14, founder-approved, ~$0.50 a day) makes no item: the person's OWN replies and quotes
  * (`/2/users/:id/tweets`, replies included, no expansions), so the edge knows which posts he has already answered on X
  * by hand and spends no model call, and no draft, on them (`xAnsweredIds`).
+ *
+ * A sixth read (12/16, founder-approved for console parity) finds quotes of his recent originals that do NOT tag him (the
+ * mentions read finds only those that do; the console finds them with Grok): `/2/tweets/:id/quote_tweets`, one per
+ * original, with the same expansions as the mentions read. X offers no \`since_id\` or window on that endpoint (only page
+ * tokens, which the edge does not follow): each sweep reads the first page again; X bills a post once a day, and a quote already stored is unchanged.
  */
 
 export const X_API_HOST = 'api.x.com';
@@ -30,6 +35,8 @@ export const X_OWN_POSTS_PER_READ = 10;
 /** His own replies and quotes per page (X's largest page for a user timeline). Posts only: 100 × $0.005 = $0.50 a page at most. */
 export const X_OWN_REPLIES_PER_READ = 100;
 export const X_SEARCH_PER_READ = 40;
+/** Quotes per own original per sweep (one page; X's smallest page for this endpoint is 10). */
+export const X_QUOTES_PER_READ = 20;
 /** Pages one read may follow (`pagination_token`) before it stops and reports the rest as not read. */
 export const X_MAX_PAGES = 3;
 /** Conversation ids in one search query (each `conversation_id:<id>` is ~36 characters; X caps a query at 512). */
@@ -46,10 +53,19 @@ export const X_LOOKBACK_HOURS = 72;
 export const X_PRICES_USD = { postRead: 0.005, userRead: 0.01 } as const;
 
 const TWEET_FIELDS = 'author_id,conversation_id,created_at,in_reply_to_user_id,referenced_tweets,attachments,note_tweet';
-const EXPANSIONS = 'author_id,referenced_tweets.id,referenced_tweets.id.author_id';
+/**
+ * Images (12/16, founder-approved for console parity): the reads that make items or give parents (mentions, search, quotes,
+ * lookup) also ask for each post's media objects (`attachments.media_keys`, and `media.fields`), so the drafter can be shown
+ * a post's images. Only the posts' own media: X lists no expansion for a referenced post's media that the edge relies on
+ * (a parent's images come only when an answer happens to carry them). Media objects are not priced: X's pricing page lists
+ * no Media read, and the ledger (`answerResources`, `xAnswerCost`) counts posts and users only; left so on purpose.
+ * Own posts and own replies take no expansions at all, media included.
+ */
+const EXPANSIONS = 'author_id,referenced_tweets.id,referenced_tweets.id.author_id,attachments.media_keys';
+export const X_MEDIA_FIELDS = 'type,url,preview_image_url,alt_text';
 const USER_FIELDS = 'name,username';
 
-export type XReadKind = 'own-posts' | 'own-replies' | 'mentions' | 'search' | 'lookup';
+export type XReadKind = 'own-posts' | 'own-replies' | 'mentions' | 'search' | 'lookup' | 'quotes';
 /** Ids in one lookup (X's limit for `GET /2/tweets`). */
 export const X_LOOKUP_IDS = 100;
 
@@ -79,7 +95,7 @@ export interface XReadContext {
  */
 const worstPerResult = 3 * X_PRICES_USD.postRead + 3 * X_PRICES_USD.userRead;
 export const X_WORST_PER_RESULT_USD = worstPerResult;
-const MAX_RESULTS: Readonly<Record<XReadKind, number>> = { 'own-posts': X_OWN_POSTS_PER_READ, 'own-replies': X_OWN_REPLIES_PER_READ, mentions: X_MENTIONS_PER_READ, search: X_SEARCH_PER_READ, lookup: X_LOOKUP_IDS };
+const MAX_RESULTS: Readonly<Record<XReadKind, number>> = { 'own-posts': X_OWN_POSTS_PER_READ, 'own-replies': X_OWN_REPLIES_PER_READ, mentions: X_MENTIONS_PER_READ, search: X_SEARCH_PER_READ, lookup: X_LOOKUP_IDS, quotes: X_QUOTES_PER_READ };
 const ISO_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const PAGE_TOKEN = /^[A-Za-z0-9_-]{1,256}$/;
 
@@ -135,14 +151,18 @@ export function xFirstRequests(ctx: XReadContext): XRequest[] {
     {
       read: 'mentions',
       path: `/2/users/${ctx.selfId}/mentions`,
-      query: { max_results: String(X_MENTIONS_PER_READ), ...mentionsCursor, 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS },
+      query: { max_results: String(X_MENTIONS_PER_READ), ...mentionsCursor, 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS, 'media.fields': X_MEDIA_FIELDS },
       maxCostUsd: X_MENTIONS_PER_READ * worstPerResult,
     },
   ];
 }
 
 /** The `tweet.fields` of the own-replies read: what tells a reply or a quote, and by whom. No expansions: no user objects. */
-const OWN_REPLIES_FIELDS = 'author_id,conversation_id,created_at,referenced_tweets';
+/**
+ * `edit_history_tweet_ids` (12/16, reply proof): which of his replies he edited, and the id of a reply's newest version. A
+ * field of the post itself, billed as the post: no further read.
+ */
+const OWN_REPLIES_FIELDS = 'author_id,conversation_id,created_at,referenced_tweets,edit_history_tweet_ids';
 
 /**
  * Read 5 (12/14): the person's own posts with his replies and quotes (`exclude: retweets` only), for the ids of the posts he
@@ -174,11 +194,26 @@ export function xSearchRequests(ctx: XReadContext, conversationIds: readonly str
     out.push({
       read: 'search',
       path: '/2/tweets/search/recent',
-      query: { query, max_results: String(X_SEARCH_PER_READ), ...cursor, 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS },
+      query: { query, max_results: String(X_SEARCH_PER_READ), ...cursor, 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS, 'media.fields': X_MEDIA_FIELDS },
       maxCostUsd: X_SEARCH_PER_READ * worstPerResult,
     });
   }
   return out;
+}
+
+/**
+ * Read 6 (12/16): the quotes of each of the person's own recent originals (their ids, from the own-posts read: an original's
+ * conversation id is its own id), one request each, first page only. Untagged quotes are found here; tagged ones also come
+ * through the mentions read and are counted once.
+ */
+export function xQuotesRequests(ctx: XReadContext, ownOriginalIds: readonly string[]): XRequest[] {
+  checkContext(ctx);
+  return [...new Set(ownOriginalIds.filter((id) => X_ID.test(id)))].slice(0, X_OWN_POSTS_PER_READ * X_MAX_PAGES).map((id) => ({
+    read: 'quotes' as const,
+    path: `/2/tweets/${id}/quote_tweets`,
+    query: { max_results: String(X_QUOTES_PER_READ), exclude: 'retweets', 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS, 'media.fields': X_MEDIA_FIELDS },
+    maxCostUsd: X_QUOTES_PER_READ * worstPerResult,
+  }));
 }
 
 /**
@@ -192,7 +227,7 @@ export function xLookupRequest(ctx: XReadContext, ids: readonly string[]): XRequ
   if (ok.length === 0) return null;
   return {
     read: 'lookup', path: '/2/tweets',
-    query: { ids: ok.join(','), 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS },
+    query: { ids: ok.join(','), 'tweet.fields': TWEET_FIELDS, expansions: EXPANSIONS, 'user.fields': USER_FIELDS, 'media.fields': X_MEDIA_FIELDS },
     maxCostUsd: ok.length * worstPerResult,
   };
 }
@@ -203,11 +238,14 @@ const PATHS: ReadonlyArray<readonly [XReadKind, RegExp]> = [
   ['mentions', /^\/2\/users\/[1-9][0-9]{0,19}\/mentions$/],
   ['search', /^\/2\/tweets\/search\/recent$/],
   ['lookup', /^\/2\/tweets$/],
+  ['quotes', /^\/2\/tweets\/[1-9][0-9]{0,19}\/quote_tweets$/],
 ];
-const QUERY_KEYS: ReadonlySet<string> = new Set(['ids', 'max_results', 'exclude', 'start_time', 'since_id', 'query', 'tweet.fields', 'expansions', 'user.fields', 'pagination_token', 'until_id']);
+const QUERY_KEYS: ReadonlySet<string> = new Set(['ids', 'max_results', 'exclude', 'start_time', 'since_id', 'query', 'tweet.fields', 'expansions', 'user.fields', 'pagination_token', 'until_id', 'media.fields']);
 
 /** The next page of a read, from its answer's `meta.next_token`; null when there is none or it is not a token. */
 export function xNextPage(req: XRequest, answer: unknown): XRequest | null {
+  // The quotes read is one page by design (no since_id on it: a second page would be read again every sweep).
+  if (req.read === 'quotes') return null;
   const meta = answer && typeof answer === 'object' ? (answer as { meta?: unknown }).meta : undefined;
   const next = meta && typeof meta === 'object' ? (meta as { next_token?: unknown }).next_token : undefined;
   if (typeof next !== 'string' || !PAGE_TOKEN.test(next)) return null;
@@ -272,6 +310,12 @@ export function isAllowedXRequest(r: XRequest, selfId: string): boolean {
       && ['max_results', 'since_id', 'start_time', 'until_id', 'pagination_token', 'query', 'exclude'].every((k) => q[k] === undefined);
   }
   if (q['ids'] !== undefined) return false;
+  if (r.read === 'quotes') {
+    // One page of one post's quotes: X offers no cursor or window on this endpoint, and the edge follows no next page.
+    const n = Number(q['max_results']);
+    return Number.isInteger(n) && n >= 10 && n <= X_QUOTES_PER_READ && q['exclude'] === 'retweets'
+      && ['since_id', 'start_time', 'until_id', 'pagination_token', 'query'].every((k) => q[k] === undefined);
+  }
   const max = Number(q['max_results']);
   if (!Number.isInteger(max) || max < 5 || max > MAX_RESULTS[r.read]) return false;
   if (q['since_id'] !== undefined && !X_ID.test(q['since_id'])) return false;
@@ -290,7 +334,7 @@ export function isAllowedXRequest(r: XRequest, selfId: string): boolean {
   if (r.read === 'own-posts' && q['exclude'] !== 'retweets,replies') return false;
   if (r.read === 'own-replies' && q['exclude'] !== 'retweets') return false;
   if (r.read !== 'own-posts' && r.read !== 'own-replies' && q['exclude'] !== undefined) return false;
-  if ((r.read === 'own-posts' || r.read === 'own-replies') && (q['expansions'] !== undefined || q['user.fields'] !== undefined)) return false;
+  if ((r.read === 'own-posts' || r.read === 'own-replies') && (q['expansions'] !== undefined || q['user.fields'] !== undefined || q['media.fields'] !== undefined)) return false;
   return true;
 }
 

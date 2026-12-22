@@ -154,7 +154,9 @@ export type RedraftsPost = z.infer<typeof RedraftsPost>;
 export const RedraftsPostUnwitnessed = RedraftsPost.omit({ witness: true });
 
 /** Why the ledger refuses one re-draft (nothing written for it). */
-export const REDRAFT_REJECT_CODES = ['UNKNOWN_CARD', 'NOT_ASKED', 'CARD_CLOSED', 'RULING_CHANGED', 'DRAFT_ON_HELD_ITEM', 'DRAFT_UNDER_KILL_SWITCH'] as const;
+export const REDRAFT_REJECT_CODES = ['UNKNOWN_CARD', 'NOT_ASKED', 'CARD_CLOSED', 'RULING_CHANGED', 'DRAFT_ON_HELD_ITEM', 'DRAFT_UNDER_KILL_SWITCH',
+  // P0 of the party-keys plan (12/20): the card's content failed its log check on the plane.
+  'CONTENT_UNREADABLE'] as const;
 export type RedraftRejectCode = (typeof REDRAFT_REJECT_CODES)[number];
 
 /** The payload facts of a re-draft as `draft.redrafted` holds them, made from the answer as posted (the seat aside). Shared by the ledger, the edge's journal and the verifier. */

@@ -84,6 +84,8 @@ export const idem = {
   logRestored: (n: number) => `log-restored:${n}`,
   /** Vocabulary version 6 (GAP-193(e)): the n-th switch of one kill-switch scope, from 1 (odd on, even off). */
   killSwitch: (scope: string, n: number) => `killswitch:${scope}:${n}`,
+  /** Vocabulary version 9 (per-party keys P4): a party's key was destroyed. Once per key. */
+  keyShredded: (keyId: string) => `key-shredded:${keyId}`,
 } as const;
 
 /**

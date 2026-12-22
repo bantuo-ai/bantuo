@@ -1543,6 +1543,22 @@ export function applyEvent(before: FoldState, ev: ChainedEvent): FoldState {
       if (pl.n > 1 && !Object.hasOwn(table, String(pl.n - 1))) throw new FoldError(seq, `restore ${pl.n} recorded before restore ${pl.n - 1}`);
       return { ...state, restores: put(table, String(pl.n), { n: pl.n, seq, lastSeq: seq }) };
     }
+    case 'key.shredded': {
+      // Vocabulary version 9 (per-party keys P4): a party's key was destroyed. It changes no row: which items were sealed
+      // under the key is sealed itself, and the log never says it. What the fold holds the ledger to: the key of the event
+      // names the key destroyed; the person's erase carries the act and the assertion; and the ledger writes one of its own
+      // only in a log that was put back from a backup (`viewOf` loads a restore's row for this event), with neither hash.
+      const pl = valid.payload as PayloadOf<'key.shredded'>;
+      if (valid.idempotency_key !== idem.keyShredded(pl.keyId)) throw new FoldError(seq, 'key.shredded key does not name its key');
+      if (valid.actor_kind === 'person') {
+        if (pl.actHash === null) throw new FoldError(seq, 'an erase by the person carries the act it was approved with');
+      } else {
+        if (pl.actHash !== null) throw new FoldError(seq, 'an erase applied again by the ledger carries no act');
+        const restores = state.restores !== null && typeof state.restores === 'object' ? state.restores : {};
+        if (Object.keys(restores).length === 0) throw new FoldError(seq, 'the ledger applies an erase again only after a log.restored');
+      }
+      return state;
+    }
     case 'killswitch.on':
     case 'killswitch.off': {
       // Vocabulary version 6 (GAP-193(e)). One row per scope; its switches are counted from 1 with no gap, odd ones turn it
@@ -1682,6 +1698,14 @@ export const WITNESS_EVENTS: readonly string[] = ['ruling.recorded'];
  */
 export const KILL_SWITCH_EVENTS: readonly string[] = ['ruling.recorded', 'card.closed'];
 
+/**
+ * The events whose reducer asks whether the log was ever RESTORED (vocabulary version 9): the ledger may write a
+ * `key.shredded` of its own only then. Whoever loads rows for one adds the first restore's row (`FIRST_RESTORE_KEY`:
+ * restores are numbered from 1 with no gap). Core's `viewOf` does; a ledger does the same from its table.
+ */
+export const KEY_SHRED_EVENTS: readonly string[] = ['key.shredded'];
+export const FIRST_RESTORE_KEY = '1';
+
 /** The epoch with the highest number among the rows given, or null. */
 export function latestEpochOf(epochs: Readonly<Record<string, EpochRow>>): EpochRow | null {
   let best: EpochRow | null = null;
@@ -1724,6 +1748,8 @@ export function viewOf(state: FoldState, ev: Pick<ChainedEvent, 'type' | 'payloa
   }
   if (KILL_SWITCH_EVENTS.includes(ev.type)) keys.killSwitches = [...new Set([...keys.killSwitches, ...KILL_SWITCH_SCOPES])];
   if (ev.type === 'log.restored' && typeof ev.payload['n'] === 'number') keys.restores = [String(ev.payload['n']), String(ev.payload['n'] - 1)];
+  // Vocabulary version 9: whether the log was ever restored (its first restore's row answers).
+  if (KEY_SHRED_EVENTS.includes(ev.type)) keys.restores = [FIRST_RESTORE_KEY];
   if (ev.type === 'epoch.abandoned' && typeof ev.payload['epoch'] === 'number') {
     const ids = abandonedCheckIds(state.silentChecks, ev.payload['epoch']);
     keys.silentChecks = [...keys.silentChecks, ...ids];

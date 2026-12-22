@@ -65,7 +65,9 @@ describe('large exports fold in linear time (finding 4)', () => {
     const r = verifyText(JSON.stringify({ ...exportFile(), events, folds: format2Folds(events) }), neverGotReceipt());
     expect(r.ok).toBe(true);
     expect(performance.now() - t0).toBeLessThan(10_000);
-  });
+    // 12/19: the default 5 s test timeout (building the 20,000 events included) killed it under the gate's five
+    // packages at once, before the 10 s bound above on the verify itself could speak. That bound is the test.
+  }, 30_000);
 });
 
 describe('check 1 says what it cannot see (finding 5)', () => {

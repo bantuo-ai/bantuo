@@ -257,8 +257,8 @@ describe('the ruling event: hasContextNote and unsourcedMarks', () => {
   const withPayload = (over: Record<string, unknown>) => ({ ...rec(), payload: { ...rec().payload, ...over } });
 
   it('the vocabulary gained no name in T4 (version 2 is one later name), the payload lints clean, and the draft events stay reserved', () => {
-    expect(VOCABULARY_VERSION).toBe(8); // 12/14: version 8 added `card.closed` (the queue close for answered cards); 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
-    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'] });
+    expect(VOCABULARY_VERSION).toBe(9); // 12/22: version 9 gave a payload to `key.shredded` (per-party keys P4); 12/14: version 8 added `card.closed` (the queue close for answered cards); 12/12: version 7 gave payloads to the two re-draft events (cutover gap C6); 12/11: version 6 gave payloads to `killswitch.on` and `killswitch.off` (GAP-193(e))
+    expect(EVENT_TYPES_SINCE).toEqual({ 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'], 9: ['key.shredded'] });
     expect(lintVocabulary()).toEqual([]);
     for (const t of ['draft.replaced'] as const) {
       expect(EVENTS[t].payload, t).toBeNull();

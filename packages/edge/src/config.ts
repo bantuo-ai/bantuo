@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { guidanceProblem } from './campaign-text.ts';
 
 /**
  * The edge's configuration: a local JSON file, its path in `BANTUO_EDGE_CONFIG`. Everything
@@ -14,6 +15,10 @@ import { z } from 'zod';
 const argv = z.array(z.string().min(1)).min(1);
 const model = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
 const path = z.string().min(1);
+/** A link the person gives in `draft.campaign`: https, no white space, of a sane length. */
+const campaignLink = z.string().max(300).regex(/^https:\/\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+$/, 'an https link with no white space');
+/** One stage's guidance in `draft.campaign.stages`: plain text, no fence line (`campaign-text.ts`). */
+const guidance = z.string().superRefine((t, ctx) => { const why = guidanceProblem(t); if (why) ctx.addIssue({ code: 'custom', message: `campaign guidance ${why}` }); });
 
 /** A LinkedIn public id as the config takes it: letters (of any script), digits, `-` and `_`; 3 to 100 characters. */
 export const PROFILE_SLUG = /^[\p{L}\p{N}_-]{3,100}$/u;
@@ -254,6 +259,23 @@ export const EdgeConfig = z.strictObject({
      * Publish verifier 0.21.0 or later first.
      */
     redraft: z.strictObject({ enabled: z.boolean().default(false) }).default({ enabled: false }),
+    /**
+     * Campaign context (founder 2026-12-19; `campaign.ts`). Not set: none. Set: for a message (`dm`), code works out from the
+     * person's OWN messages where the conversation stands in their outreach campaign (`introduced`: a `markers` word in
+     * their messages and no invite yet; `invited`: their message carried a link starting with one of `inviteLinks`;
+     * `optedIn`: invited, and the other person then said one of `optInPhrases`), and the drafter is given that stage's
+     * guidance from `stages`, above the input fence. A stage with no guidance, or a conversation it cannot place, gets
+     * none. The stage stays on this machine. `ownLinks` (exact) and the invite link the person last sent in that
+     * conversation count as the person's own words in the fact check, so a draft giving one is not flagged. Everything
+     * here is the person's own text: it lives in their config file, never in the code.
+     */
+    campaign: z.strictObject({
+      markers: z.array(z.string().trim().min(2).max(60)).max(20).default([]),
+      inviteLinks: z.array(campaignLink).max(10).default([]),
+      ownLinks: z.array(campaignLink).max(10).default([]),
+      optInPhrases: z.array(z.string().trim().min(3).max(80)).max(40).default([]),
+      stages: z.strictObject({ introduced: guidance.optional(), invited: guidance.optional(), optedIn: guidance.optional() }),
+    }).optional(),
     rules: z.strictObject({
       offers: z.boolean().default(true),
       commitments: z.boolean().default(true),
@@ -354,6 +376,20 @@ export const EdgeConfig = z.strictObject({
     /** 12/14: the drafter runs of an X sweep, used instead of `draft.maxPerSweep` (X rules far more replies a sweep). */
     maxDraftsPerSweep: z.int().min(0).max(100).optional(),
   }).optional(),
+  /**
+   * Email (T5, built 12/20, founder: OFF until he turns it on). `sweep --channel email` reads the person's Gmail inbox through
+   * the claude.ai Gmail connector's three read tools only (`email-read.ts`). Absent, or `enabled` false: the email sweep reads
+   * nothing. `selfAddresses`: the person's own addresses (a thread whose newest message is theirs is owed nothing).
+   * `lookbackDays`: the search's window (`newer_than`). `maxThreads`: the most threads read a sweep (each is read whole by
+   * the reader model).
+   */
+  email: z.strictObject({
+    enabled: z.boolean().default(false),
+    selfAddresses: z.array(z.string().max(320).regex(/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/).transform((s) => s.toLowerCase())).max(20).default([]),
+    lookbackDays: z.int().min(1).max(14).default(3),
+    maxThreads: z.int().min(1).max(25).default(10),
+    maxModelCalls: z.int().min(1).max(1000).optional(),
+  }).refine((e) => !e.enabled || e.selfAddresses.length > 0, { message: 'email.selfAddresses: at least one of your own addresses is needed to read email', path: ['selfAddresses'] }).optional(),
   /** Names or handles never to engage with: an item from one carries the `do-not-engage` trigger hit. */
   doNotEngage: z.array(z.string().min(1)).default([]),
   /** Local item history, in days; 90 at most (design, "Data lifecycle"). */

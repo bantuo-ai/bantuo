@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Ruling } from '@bantuo/core';
 import { linkedin, linkedinPack, type ChannelPack, type PageRead } from '@bantuo/packs';
 import { summary as cliSummary } from '../src/cli.ts';
-import { dneDeadEntries, dneEntrySlug, onDoNotEngage, onDoNotEngageHold } from '../src/checks.ts';
+import { dneDeadEntries, dneEntrySlug, dneEntryXHandle, onDoNotEngage, onDoNotEngageHold } from '../src/checks.ts';
 import { parseConfig } from '../src/config.ts';
 import { DRAFT_INPUT_FENCE, type DrafterInput } from '../src/draft.ts';
 import { NO_RULES, rig, type Rig, type Scenario } from './harness.ts';
@@ -273,6 +273,25 @@ describe('B5: a `hold:` entry holds the person\'s items (end to end, the fake cl
     await r.run(MESSAGING_ONLY);
     expect(holdsPosted(r)).toEqual([]);
     expect(rulingOf(r, 'Madeup Dnefixture')).toHaveLength(1);
+  });
+});
+
+describe('B8 review 12/19: an entry written as an X address', () => {
+  it('reads as the handle, in the forms a copied X link takes; a page of X that is not a person reads as nothing', () => {
+    for (const e of ['https://x.com/madeup_Ana', 'x.com/madeup_ana', 'https://twitter.com/@madeup_ana/status/123', 'http://mobile.twitter.com/madeup_ana?s=20', 'www.x.com/madeup_ana/', '  https://x.com/madeup_ana#x  ']) {
+      expect(dneEntryXHandle(e), e).toBe('madeup_ana');
+    }
+    for (const e of ['https://x.com/i/status/123', 'https://x.com/home', 'https://x.com/', 'https://xx.com/madeup_ana', 'https://x.com.evil.example/madeup_ana', 'madeup_ana', 'https://x.com/madeup_ana_far_too_long_handle']) {
+      expect(dneEntryXHandle(e), e).toBeNull();
+    }
+  });
+  it('holds and tags the X party by handle; another handle is not matched; an X page that is no person is counted as matching nothing', () => {
+    const ana = { party: { name: 'Madeup Ana', handle: 'madeup_ana', profileUrl: 'https://x.com/madeup_ana' } };
+    expect(onDoNotEngageHold(ana, ['hold:https://x.com/madeup_Ana'])).toBe(true);
+    expect(onDoNotEngage(ana, ['twitter.com/madeup_ana/status/9'])).toBe(true);
+    expect(onDoNotEngageHold({ party: { handle: 'madeup_anabel' } }, ['hold:https://x.com/madeup_ana'])).toBe(false);
+    expect(dneDeadEntries(['hold:https://x.com/madeup_ana', 'x.com/madeup_ana'])).toBe(0);
+    expect(dneDeadEntries(['https://x.com/i/status/123', 'hold:https://x.com/'])).toBe(2);
   });
 });
 

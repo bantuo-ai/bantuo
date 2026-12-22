@@ -4,7 +4,8 @@ import {
   isReactionLine, profileId, searchableName, startsWithPreview, START_PAGES, THREAD_ATTACHMENT_TEXT, THREAD_DELETED_TEXT, THREAD_PANE_2026_12S_ID, THREAD_PANE_2026_12S_MARKERS, parseThreadHistory, threadPaneOpened, threadPaneShown, threadSearchPage, URLS, type PlantedPane,
 } from '../src/linkedin/index.ts';
 import { keyedRef } from '../src/index.ts';
-import { cutPrefix } from '../src/linkedin/structure.ts';
+import { cutPrefix, type TreeNode } from '../src/linkedin/structure.ts';
+import { typedLinksOf } from '../src/linkedin/layouts/thread-pane-2026-12s.ts';
 import type { PageRead, ParseResult } from '../src/types.ts';
 
 // T4 P2: the thread-search page and the thread pane layout, structure first. Every fixture is
@@ -265,7 +266,8 @@ describe('the thread pane layout, structure first (T4 P2.1)', () => {
       messages: [
         { speaker: 'self', day: 'TODAY', time: '1:23 AM', text: m1 },
         { speaker: 'other', day: 'TODAY', time: '2:02 AM', text: m2 },
-        { speaker: 'self', day: 'Sat', time: '4:56 AM', text: m3 },
+        // 12/19 (review of #13004, S3): the link typed in the message is its own; the preview card's link under it is not.
+        { speaker: 'self', day: 'Sat', time: '4:56 AM', text: m3, links: ['notes.example/ledger'] },
         { speaker: 'other', day: 'Sat', time: '5:05 AM', text: m4 },
       ],
     });
@@ -1195,12 +1197,38 @@ describe('tolerant inside a message group, strict on its boundaries (12/13, audi
   it('7. a system line after a `presentation` node between two messages is skipped and counted, in the structure and the page text', () => {
     const p: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'TODAY', time: '8:08 AM', text: 'Welcome aboard.' }, { ...LAST, systemBefore: 'Rowan joined' }] };
     const th = read1(p);
-    expect(th.messages.map((m) => [m.speaker, m.day, m.text])).toEqual([['self', 'TODAY', 'Welcome aboard.'], ['other', 'TODAY', LAST.text]]);
+    // 12/15: right after a message, such a line may be a day header in a form not known here: the messages after it
+    // get no day (unknown) rather than one that may be wrong.
+    expect(th.messages.map((m) => [m.speaker, m.day, m.text])).toEqual([['self', 'TODAY', 'Welcome aboard.'], ['other', undefined, LAST.text]]);
     expect(th.skippedLines).toBe(1);
     // The same line in the page text with no such node in the structure is still refused (a stray line between messages).
     const plain = plantedThreadSearch({ ...p, messages: [p.messages[0]!, LAST] });
     const stray = { ...plain, pageText: plain.pageText.replace(`Welcome aboard.\n\n${PLANTED_ACTIONS}`, `Welcome aboard.\n\n${PLANTED_ACTIONS}\n\nRowan joined`) };
     expect(refusal(stray, PANE.participant, LAST.text)).toBe('thread_ambiguous');
+  });
+
+  it('12/15: a day header in a form not known here does not carry the previous day\'s label onto the messages after it', () => {
+    const p: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'MONDAY', time: '8:08 AM', text: 'Welcome aboard.' }, { from: 'other', time: LAST.time, text: LAST.text, systemBefore: 'Letzte Woche' }] };
+    const th = read1(p);
+    expect(th.messages.map((m) => [m.speaker, m.day])).toEqual([['self', 'MONDAY'], ['other', undefined]]);
+    // A known day header after it labels the messages again.
+    const q: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'MONDAY', time: '8:08 AM', text: 'Welcome aboard.' }, { from: 'self', time: '9:00 AM', text: 'One more.', systemBefore: 'Letzte Woche' }, { ...LAST, day: 'TODAY' }] };
+    expect(read1(q).messages.map((m) => m.day)).toEqual(['MONDAY', undefined, 'TODAY']);
+    // A system line right after a day header (before any message of that day) keeps that day's label.
+    const r: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'MONDAY', time: '8:08 AM', text: 'Welcome aboard.' }, { ...LAST, day: 'TODAY', systemBefore: 'Rowan joined' }] };
+    const rd = plantedThreadSearch(r);
+    expect(rd.pageText.indexOf('TODAY')).toBeLessThan(rd.pageText.indexOf('Rowan joined'));
+    expect(read1(r).messages.map((m) => m.day)).toEqual(['MONDAY', 'TODAY']);
+  });
+
+  it('12/15: emoji or a number at a message\'s edge is the person\'s own when the group shows no reaction button', () => {
+    const p: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'TODAY', time: '8:08 AM', text: '🙏\nThanks for the sample.\n👍' }, LAST] };
+    expect(read1(p).messages[0]!.text).toBe('🙏\nThanks for the sample.\n👍');
+    const n: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'TODAY', time: '8:08 AM', text: 'My count so far:\n42' }, LAST] };
+    expect(read1(n).messages[0]!.text).toBe('My count so far:\n42');
+    // With a reaction button, the reaction line is still dropped (test 4 above); the person's own emoji before it stays only when not at the edge.
+    const r: PlantedPane = { ...PANE, messages: [{ from: 'self', day: 'TODAY', time: '8:08 AM', text: 'Thanks for the sample.', reaction: '👍 2' }, LAST] };
+    expect(read1(r).messages[0]!.text).toBe('Thanks for the sample.');
   });
 
   it('all of them in one conversation, with the speakers and order right', () => {
@@ -1253,5 +1281,29 @@ describe('a follow-up message in its own listitem (12/13, live: no speaker link,
   it('is refused when it would start the conversation, or follows a day header', () => {
     const first = plantedThreadSearch({ ...OWN, messages: [{ ...OWN.messages[1]!, day: 'YESTERDAY' }, ...OWN.messages.slice(2)] });
     expect(refusal(first, 'Rowan Madeup')).toBe('thread_ambiguous');
+  });
+});
+
+describe('12/19 (review of #13004, S3): the links a message\'s own typed text shows', () => {
+  type N = { role: string; name?: string; children?: N[] };
+  const tree = (n: N, indent = 0, parent?: TreeNode): TreeNode => {
+    const node: TreeNode = { role: n.role, ...(n.name !== undefined ? { name: n.name } : {}), indent, index: 0, ...(parent ? { parent } : {}), children: [] };
+    for (const c of n.children ?? []) node.children.push(tree(c, indent + 1, node));
+    return node;
+  };
+  it('a link the site names "Open <address>" in a text block is the message\'s; one in a card, a preview, a heading or with an image is not', () => {
+    expect(typedLinksOf(tree({ role: 'generic', name: 'Here: example.org/join', children: [{ role: 'link', name: 'Open https://example.org/join?c=1' }] }))).toEqual(['https://example.org/join?c=1']);
+    expect(typedLinksOf(tree({ role: 'generic', children: [{ role: 'paragraph', children: [{ role: 'link', name: 'example.org/a' }] }] }))).toEqual(['example.org/a']);
+    // Inside a nested preview card (a listitem), a heading, or a link with an image: not typed.
+    expect(typedLinksOf(tree({ role: 'listitem', children: [{ role: 'link', name: 'Open https://example.org/join?c=evil' }] }))).toEqual([]);
+    expect(typedLinksOf(tree({ role: 'generic', children: [{ role: 'listitem', children: [{ role: 'link', name: 'Open https://example.org/join?c=evil' }] }] }))).toEqual([]);
+    expect(typedLinksOf(tree({ role: 'generic', children: [{ role: 'heading', children: [{ role: 'link', name: 'example.org/join' }] }] }))).toEqual([]);
+    expect(typedLinksOf(tree({ role: 'link', name: 'Open https://example.org/join?c=card', children: [{ role: 'img' }] }))).toEqual([]);
+    // A link whose name is not an address (a shared post's title) is not one.
+    expect(typedLinksOf(tree({ role: 'generic', children: [{ role: 'link', name: 'View the shared post: a title' }] }))).toEqual([]);
+  });
+  it('a name read_page cut is kept as its prefix and an ellipsis', () => {
+    const long = `Open https://example.org/join?c=${'x'.repeat(90)}`.slice(0, 100);
+    expect(typedLinksOf(tree({ role: 'generic', children: [{ role: 'link', name: long }] }))).toEqual([`${long.slice(5)}…`]);
   });
 });

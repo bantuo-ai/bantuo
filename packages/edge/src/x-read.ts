@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { x, type ChannelPack, type RawItem, type RefMaker } from '@bantuo/packs';
@@ -22,7 +23,9 @@ export const X_SPEND_FILE = 'x-spend.json';
 export const X_CURSOR_FILE = 'x-cursor.json';
 /**
  * The posts the person has answered on X by hand (read 5), as the store keys X posts (`ref('x-post', id)`, an HMAC under
- * the store key: no status id in the file), each with the time of his newest answer. Local only: never sent anywhere.
+ * the store key: no status id of the posts he answered in the file), each with the time of his newest answer and (12/16,
+ * reply proof) that answer's own status id and edited flag. Local only, but for the proof: the link to his own reply and
+ * the flag go to the plane (`POST /v1/cards/proof`, the sweep).
  */
 export const X_ANSWERED_FILE = 'x-answered.json';
 /** How long an answered post is remembered: the read window and a day of slack (an item waits a few sweeps at most). */
@@ -60,7 +63,11 @@ export type XGetResult =
 
 /** Read a body, refusing it as soon as it passes `max` bytes (a stream with no content-length cannot fill memory). */
 async function boundedText(res: Response, max: number): Promise<string | null> {
-  if (!res.body) return '';
+  const b = await boundedBytes(res, max);
+  return b === null ? null : b.toString('utf8');
+}
+async function boundedBytes(res: Response, max: number): Promise<Buffer | null> {
+  if (!res.body) return Buffer.alloc(0);
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];
   let n = 0;
@@ -71,7 +78,7 @@ async function boundedText(res: Response, max: number): Promise<string | null> {
     if (n > max) { await reader.cancel().catch(() => {}); return null; }
     parts.push(value);
   }
-  return Buffer.concat(parts).toString('utf8');
+  return Buffer.concat(parts);
 }
 
 /** One GET on api.x.com. The request must pass the pack's allowlist for the person's own id; nothing else is ever sent. */
@@ -97,6 +104,70 @@ export async function xGet(req: x.XRequest, selfId: string, token: string, fetch
   try { text = await boundedText(res, X_ANSWER_MAX_BYTES); } catch { return { ok: false, status: res.status, code: 'network' }; }
   if (text === null) return { ok: false, status: res.status, code: 'too_large' };
   try { return { ok: true, status: 200, answer: JSON.parse(text) as unknown }; } catch { return { ok: false, status: 200, code: 'not_json' }; }
+}
+
+/**
+ * Images (12/16, founder-approved for console parity). The drafter of an X item is shown the post's images (and those of
+ * the post it answers), as the console's x-inbox skill looks at them before it drafts. They are fetched here, at draft
+ * time, from X's image host only, with NO token and no header that names the person: the images X serves there are
+ * public. The bytes stay in memory for the drafter's prompt and are never written anywhere.
+ */
+export const X_IMAGE_HOST = 'pbs.twimg.com';
+/** The largest image taken (bytes): refused past it while it streams. */
+// 3.7 MB raw: the model API's per-image limit is 5 MB of base64 (review of #12914); a larger image would sink the draft.
+export const X_IMAGE_MAX_BYTES = 3_700_000;
+export const X_IMAGE_TIMEOUT_MS = 10_000;
+/** Images given to the drafter for one item, its own first, then its parent's. */
+export const X_IMAGES_PER_ITEM = 4;
+/** Image fetches in one sweep, at most (failed ones count). */
+export const X_IMAGE_FETCHES_PER_SWEEP = 40;
+export type XImageMediaType = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+export type XImageResult =
+  | { readonly ok: true; readonly mediaType: XImageMediaType; readonly data: Buffer }
+  | { readonly ok: false; readonly code: 'refused' | 'network' | 'http' | 'too_large' | 'not_image' };
+
+/** The image's kind by its first bytes (never by what the server says it is): JPEG, PNG, WebP or GIF, else null. */
+export function imageKind(b: Uint8Array): XImageMediaType | null {
+  const at = (i: number, ...v: number[]) => v.every((x2, j) => b[i + j] === x2);
+  if (b.length >= 3 && at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (b.length >= 8 && at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  if (b.length >= 12 && at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp';
+  if (b.length >= 6 && (at(0, 0x47, 0x49, 0x46, 0x38, 0x37, 0x61) || at(0, 0x47, 0x49, 0x46, 0x38, 0x39, 0x61))) return 'image/gif';
+  return null;
+}
+
+/** The address fetched: a `/media/` photo asked for at X's small rendition (its format kept); the thumbnails as they are. */
+export function xImageFetchUrl(url: string): string | null {
+  if (!x.isXImageUrl(url)) return null;
+  const u = new URL(url);
+  if (u.pathname.startsWith('/media/')) u.searchParams.set('name', 'small');
+  return x.isXImageUrl(u.href) ? u.href : null;
+}
+
+/**
+ * One image GET on pbs.twimg.com. The address must pass the pack's check (`x.isXImageUrl`) before and after the small
+ * rendition is asked for; redirects are refused; no authorization header, no cookie, never the X token; a timeout; at most
+ * `X_IMAGE_MAX_BYTES`, counted as it streams; and the bytes must be a JPEG, PNG, WebP or GIF. A failure is a code only.
+ */
+export async function fetchXImage(url: string, fetchImpl: typeof fetch): Promise<XImageResult> {
+  const href = xImageFetchUrl(url);
+  if (href === null) return { ok: false, code: 'refused' };
+  const u = new URL(href);
+  if (u.protocol !== 'https:' || u.host !== X_IMAGE_HOST) return { ok: false, code: 'refused' };
+  let res: Response;
+  try {
+    res = await fetchImpl(u, { method: 'GET', headers: { accept: 'image/jpeg,image/png,image/webp,image/gif' }, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(X_IMAGE_TIMEOUT_MS) });
+  } catch {
+    return { ok: false, code: 'network' };
+  }
+  if (res.status !== 200) { await res.body?.cancel().catch(() => {}); return { ok: false, code: 'http' }; }
+  if (Number(res.headers.get('content-length') ?? '0') > X_IMAGE_MAX_BYTES) { await res.body?.cancel().catch(() => {}); return { ok: false, code: 'too_large' }; }
+  let data: Buffer | null;
+  try { data = await boundedBytes(res, X_IMAGE_MAX_BYTES); } catch { return { ok: false, code: 'network' }; }
+  if (data === null) return { ok: false, code: 'too_large' };
+  const mediaType = imageKind(data);
+  if (mediaType === null) return { ok: false, code: 'not_image' };
+  return { ok: true, mediaType, data };
 }
 
 function readJson(file: string): unknown {
@@ -199,9 +270,27 @@ function writeContinuations(dataDir: string, cuts: readonly XContinuation[]): vo
  * per VERSION of the item: a post read again as changed is ruled again and gets a new card, so its new version is sent
  * again (review of #12740, finding 3a). A failed post leaves it unset, so the next sweep sends it again.
  */
-export interface AnsweredEntry { readonly at: string; readonly told?: true; readonly closedFor?: string }
+export interface AnsweredEntry {
+  readonly at: string; readonly told?: true; readonly closedFor?: string;
+  /**
+   * Reply proof (12/16): his answer's own status id (its newest version when edited) and whether he edited it, from read 5.
+   * Absent in a file written before (such an entry gets them when read 5 reads his answer again).
+   */
+  readonly replyId?: string; readonly edited?: boolean;
+  /** The proof the plane took, as a hash of what was sent (`proofHash`): sent again only when it changes. */
+  readonly proofSent?: string;
+}
 const HASH_SHAPE = /^[0-9a-f]{64}$/;
-const flagsOf = (e: { told?: unknown; closedFor?: unknown } | undefined) => ({ ...(e?.told === true ? { told: true as const } : {}), ...(typeof e?.closedFor === 'string' && HASH_SHAPE.test(e.closedFor) ? { closedFor: e.closedFor } : {}) });
+type EntryLike = { told?: unknown; closedFor?: unknown; replyId?: unknown; edited?: unknown; proofSent?: unknown } | undefined;
+const flagsOf = (e: EntryLike) => ({
+  ...(e?.told === true ? { told: true as const } : {}), ...(typeof e?.closedFor === 'string' && HASH_SHAPE.test(e.closedFor) ? { closedFor: e.closedFor } : {}),
+  ...(typeof e?.replyId === 'string' && x.X_ID.test(e.replyId) ? { replyId: e.replyId, edited: e.edited === true } : {}),
+  ...(typeof e?.proofSent === 'string' && HASH_SHAPE.test(e.proofSent) ? { proofSent: e.proofSent } : {}),
+});
+/** What one proof sent says, as a hash: the plane's item id, the link and the flag. A change to any of them sends it again. */
+export function proofHash(itemId: string, url: string, edited: boolean): string {
+  return createHash('sha256').update(`${itemId}\n${url}\n${edited ? 1 : 0}`).digest('hex');
+}
 const REF_SHAPE = /^x-post:[0-9a-f]{16,128}$/;
 /**
  * The answered posts kept, pruned past `X_ANSWERED_KEEP_MS`. A file that cannot be read gives an empty set (fails open:
@@ -216,7 +305,7 @@ export function readAnswered(dataDir: string, now: Date): Map<string, AnsweredEn
     const at = (e as { at?: unknown }).at;
     const t = typeof at === 'string' ? Date.parse(at) : NaN;
     if (!Number.isFinite(t) || t < now.getTime() - X_ANSWERED_KEEP_MS) continue;
-    out.set(k, { at: new Date(t).toISOString(), ...flagsOf(e as { told?: unknown; closedFor?: unknown }) });
+    out.set(k, { at: new Date(t).toISOString(), ...flagsOf(e as EntryLike) });
   }
   return out;
 }
@@ -247,6 +336,17 @@ export interface XReadReport {
   /** Read 4: ids looked up, parents found, and why it did not run whole (its own line: the sweep's reads are unaffected). */
   readonly lookup?: { readonly ids: number; readonly parents: number; readonly failed?: string };
   /**
+   * Read 6 (12/16): quote reads made (one per own original), quote items they gave that the mentions and search answers
+   * did not (the read takes no \`since_id\`, so a quote stored by an earlier sweep counts again), and why they stopped early (their own line: the sweep's other reads are unaffected). Absent when none ran.
+   */
+  readonly quotes?: { readonly reads: number; readonly items: number; readonly failed?: string };
+  /**
+   * Images (12/16, filled in by the sweep): drafted items given at least one image (`items`), images fetched and failed
+   * (`fetched`, `failed`), and those not fetched because the sweep's `X_IMAGE_FETCHES_PER_SWEEP` was reached (`overCap`).
+   * Counts only: never an address. Absent when no drafted item had an image.
+   */
+  readonly images?: { readonly items: number; readonly fetched: number; readonly failed: number; readonly overCap?: number };
+  /**
    * Read 5, his own replies: posts he answered found by this read (`read`), answered posts remembered (`known`, this
    * read's included), and (filled in by the sweep) X items it changed: new ones marked done without a model call or a post
    * (`notPosted`), rulings that went without a drafter run (`noDraft`), cards already on the plane he has answered that
@@ -258,6 +358,8 @@ export interface XReadReport {
   readonly answered?: {
     readonly read: number; readonly known: number; readonly notPosted: number; readonly noDraft: number; readonly inQueue: number;
     readonly closed?: number; readonly kept?: Readonly<Record<string, number>>; readonly closeFailed?: number; readonly incomplete?: true;
+    /** Reply proof (12/16): proofs the plane took this sweep, and those that did not reach it (sent again next sweep). Absent when none was owed. */
+    readonly proofs?: { readonly sent: number; readonly failed: number };
   };
 }
 
@@ -268,12 +370,18 @@ export interface XReadOut {
   readonly commitCursors: () => void;
   /** Read 4: the parent post of each looked-up item, by the item's status id (drafting context; local only). */
   readonly parents: ReadonlyMap<string, NonNullable<RawItem['inReplyTo']>>;
+  /** 12/16: the images of each post read this sweep (its own, and its parent's), by status id; the lookup's included. Local only. */
+  readonly media: ReadonlyMap<string, x.XPostMedia>;
+  /** Read 4: the status ids a lookup that answered whole asked for (an id among them with no entry in \`parents\` answers no post X gave). */
+  readonly lookedUp: readonly string[];
   /** Read 5: the external refs (`ref('x-post', id)`) of the posts he has answered on X, remembered across sweeps. */
   readonly answered: ReadonlyMap<string, AnsweredEntry>;
   /** Record that these answered refs' cards were named in a notice, so a later sweep does not name them again. */
   readonly markTold: (refs: Iterable<string>) => void;
   /** Record that the plane took these answered refs' closes, each for the item version (content hash) sent (vocabulary version 8). */
   readonly markClosed: (closes: Iterable<readonly [ref: string, contentHash: string]>) => void;
+  /** Reply proof (12/16): record that the plane took these answered refs' proofs, each as its `proofHash`. */
+  readonly markProofSent: (proofs: Iterable<readonly [ref: string, hash: string]>) => void;
 }
 
 /**
@@ -292,13 +400,15 @@ export async function readX(o: {
   readonly fetch: typeof fetch; readonly mayGo: () => boolean;
   /** Status ids of stored items still waiting for a ruling or a draft, in the order the sweep works them (oldest first): read 4 gets their parent posts back. */
   readonly lookupIds?: readonly string[];
+  /** Each looked-up id's stored kind: a post that both replies and quotes answers the quoted post only as a `quote` (B8 review, 12/19). */
+  readonly lookupKinds?: ReadonlyMap<string, x.XKind>;
   /** At most this many ids are looked up (about what the sweep can rule and draft). */
   readonly lookupMax?: number;
 }): Promise<XReadOut> {
   const before = readCursors(o.dataDir);
   const ctx: x.XReadContext = { selfId: o.settings.userId, selfHandle: o.settings.handle, now: o.now, sinceIds: before };
   const responses: x.XResponse[] = [];
-  const complete = { 'own-posts': true, 'own-replies': true, mentions: true, search: true, lookup: true };
+  const complete = { 'own-posts': true, 'own-replies': true, mentions: true, search: true, lookup: true, quotes: true };
   /** The dearest page this sweep so far: what the next one is reserved at against the per-sweep share. */
   let pageMax = X_PAGE_TYPICAL_USD;
   let calls = 0;
@@ -367,14 +477,14 @@ export async function readX(o: {
   if (go && complete['own-posts']) {
     for (const req of x.xSearchRequests(ctx, x.xOwnConversationIds(responses))) { if (go) go = await readNew(req); else complete.search = false; }
   } else complete.search = false;
+  const ownRepliesPage = x.X_OWN_REPLIES_PER_READ * x.X_PRICES_USD.postRead;
+  const share = o.settings.monthlyCapUsd * X_SWEEP_SHARE;
   // Reads cut by an earlier sweep: the rest of each, in the order cut (the oldest gaps first). They are the sweep's own
   // business (like the lookup): one is started only while the sweep's share still holds a page of it and read 5's page,
   // and one that fails, or meets the share, stops the continuations only. Its stop is not the sweep's, and it stays as
   // it was. One still cut stays, lowered to its new oldest post; one whose gap left the window is given up.
   const pending = readContinuations(o.dataDir);
   let continuedRead = 0; let dropped = 0; let continuing = go;
-  const share = o.settings.monthlyCapUsd * X_SWEEP_SHARE;
-  const ownRepliesPage = x.X_OWN_REPLIES_PER_READ * x.X_PRICES_USD.postRead;
   for (const c of pending) {
     const req = x.xContinueRequest(ctx, c, c.untilId);
     if (!req) { dropped++; continue; }
@@ -397,24 +507,63 @@ export async function readX(o: {
   // At most X_CONTINUE_MAX are kept, carried first; any past it is given up (counted with the rest, a stop line).
   const overflow = Math.max(0, carried.length + fresh.length - X_CONTINUE_MAX);
   const kept = [...carried, ...fresh].slice(0, X_CONTINUE_MAX);
+  // Read 6 (12/16): the quotes of his originals, which may not tag him. Its own business, like a continuation, and after
+  // the continuations (review of #12907: they have a deadline, the window; read 6 reads the same page again next sweep).
+  // One page per original, started only while the month and the sweep's share still hold it and read 5's page; one that
+  // fails, or meets either, stops the quotes only, unless its stop is the sweep's (the stop file, X's limits).
+  let quotes: XReadReport['quotes'];
+  if (go && complete['own-posts']) {
+    let reads = 0; let failed: string | undefined;
+    for (const req of x.xQuotesRequests(ctx, x.xOwnConversationIds(responses))) {
+      if (booked + Math.min(req.maxCostUsd, pageMax) + ownRepliesPage > share) { failed = 'sweep_cap'; break; }
+      // The month's cap at the read's worst case, checked here so that a quotes page that does not fit stops the quotes
+      // only (inside \`read\` it would be the sweep's stop, and read 5 would not run; review of #12907).
+      const spent = spentThisMonth(o.dataDir, o.now);
+      if (spent !== null && spent + req.maxCostUsd + ownRepliesPage > o.settings.monthlyCapUsd) { failed = 'cap'; break; }
+      const stopBefore = stop; const statusBefore = status;
+      const ok = await read(req);
+      if (!ok) {
+        failed = stop ?? 'stopped';
+        // A refusal (401/403) here is not the sweep's: the endpoint may be outside the app's access while every other read
+        // works. If the token itself is bad, read 5 meets it next and stops the sweep there.
+        if (stop === 'stopped' || stop === 'cap' || stop === 'spend_unreadable' || stop === 'rate_limited' || stop === 'credits') go = false;
+        else { stop = stopBefore; status = statusBefore; }
+        break;
+      }
+      reads++;
+    }
+    if (reads || failed) quotes = { reads, items: 0, ...(failed ? { failed } : {}) };
+  }
   // Read 5, after the reads that make items (it must never starve them; what it misses this sweep, the next one reads from
   // its cursor) and before the lookup (an answered item needs no parent): the posts he has answered on X himself.
   if (go) go = await readNew(x.xOwnRepliesRequest(ctx)); else complete['own-replies'] = false;
   const parsed = x.parseXReads(responses.filter((r) => r.read !== 'lookup'), ctx, o.ref, { mentions: complete.mentions, search: complete.search, ownReplies: complete['own-replies'] });
+  if (quotes) {
+    // A quote item counts here when the quotes read gave it and no mentions or search read did (those count it).
+    const elsewhere = new Set<string>();
+    for (const r of responses) if (r.read === 'mentions' || r.read === 'search') for (const t of (Array.isArray((r.answer as { data?: unknown } | null)?.data) ? (r.answer as { data: Array<{ id?: unknown }> }).data : [])) if (typeof t?.id === 'string') elsewhere.add(t.id);
+    const fromQuotes = new Set<string>();
+    for (const r of responses) if (r.read === 'quotes') for (const t of (Array.isArray((r.answer as { data?: unknown } | null)?.data) ? (r.answer as { data: Array<{ id?: unknown }> }).data : [])) if (typeof t?.id === 'string' && !elsewhere.has(t.id)) fromQuotes.add(t.id);
+    quotes = { ...quotes, items: parsed.items.filter((i) => fromQuotes.has(/\/status\/(\d+)$/.exec(i.deepLink)?.[1] ?? '')).length };
+  }
   // Remembered by keyed ref only, and kept even from a read that did not come back whole (each id in it is still his answer).
   const answeredEntries = readAnswered(o.dataDir, o.now);
-  const readNowAnswered = x.xAnsweredIds(responses, ctx);
-  for (const [id, at] of readNowAnswered) {
+  const readNowAnswered = x.xAnsweredReplies(responses, ctx);
+  for (const [id, a] of readNowAnswered) {
     const k = o.ref('x-post', id);
     const was = answeredEntries.get(k);
-    const iso = at.toISOString();
-    if (!was || was.at < iso) answeredEntries.set(k, { at: iso, ...flagsOf(was) });
+    const iso = a.at.toISOString();
+    // His newest answer wins; the same answer read again keeps its time and takes its id and flag (an edit, or a file from before).
+    if (!was || was.at < iso || (was.at === iso && (was.replyId !== a.replyId || was.edited !== a.edited))) {
+      answeredEntries.set(k, { ...flagsOf(was), at: iso, replyId: a.replyId, edited: a.edited });
+    }
   }
   writeAnswered(o.dataDir, answeredEntries);
   const answered: ReadonlyMap<string, AnsweredEntry> = answeredEntries;
   // Read 4, last (the sweep's own reads come first): the parents of stored items not read again just now.
   const parents = new Map<string, NonNullable<RawItem['inReplyTo']>>();
   let lookup: XReadReport['lookup'];
+  const lookedUp: string[] = [];
   if (go && o.lookupIds?.length) {
     // Items read again just now already have their parent; then oldest first (the sweep's order), sized to what is left
     // of this sweep's share at the worst case per id (review of #12669: the lookup is the one read that can be large).
@@ -429,7 +578,7 @@ export async function readX(o: {
       lookup = { ids: ids.length, parents: 0, ...(ok ? {} : { failed: stop ?? 'stopped' }) };
       // A failed lookup is its own line: the sweep's own reads were whole, and their stop (none) stands.
       stop = stopBefore; status = statusBefore;
-      if (ok) for (const r of responses) if (r.read === 'lookup') for (const [id, p] of x.xParentsOf(r.answer, ctx)) parents.set(id, p);
+      if (ok) { lookedUp.push(...ids); for (const r of responses) if (r.read === 'lookup') for (const [id, p] of x.xParentsOf(r.answer, ctx, o.lookupKinds)) parents.set(id, p); }
       lookup = { ...lookup, parents: parents.size };
     } else if (o.lookupIds.some((id) => !readNow.has(id) && !answered.has(o.ref('x-post', id)))) lookup = { ids: 0, parents: 0, failed: 'sweep_cap' };
   }
@@ -445,15 +594,24 @@ export async function readX(o: {
     }
     if (changed) writeAnswered(o.dataDir, now);
   };
+  // 12/16: the images of the posts read (the reads that make items, and the lookup), apart from the items.
+  const media = new Map<string, x.XPostMedia>();
+  // The kind of each post read: the items just parsed, then the stored items looked up (a parent picked as parseXReads picks it).
+  const kinds = new Map<string, x.XKind>(o.lookupKinds ?? []);
+  for (const i of parsed.items) { const id = /\/status\/(\d+)$/.exec(i.deepLink)?.[1]; if (id) kinds.set(id, i.kind as x.XKind); }
+  for (const r of responses) if (r.read === 'mentions' || r.read === 'search' || r.read === 'quotes' || r.read === 'lookup') for (const [id, m] of x.xMediaOf(r.answer, ctx, kinds)) if (!media.has(id)) media.set(id, m);
   return {
     parents,
+    media,
+    lookedUp,
     answered,
     markTold: (refs) => mark([...refs].map((k) => [k, { told: true as const }] as const)),
     markClosed: (closes) => mark([...closes].filter(([, h]) => HASH_SHAPE.test(h)).map(([k, h]) => [k, { closedFor: h }] as const)),
+    markProofSent: (proofs) => mark([...proofs].filter(([, h]) => HASH_SHAPE.test(h)).map(([k, h]) => [k, { proofSent: h }] as const)),
     items: parsed.items,
     report: {
       calls, items: parsed.items.length, skips: parsed.skips, costUsd: Math.round(booked * 1e6) / 1e6,
-      spentThisMonthUsd: spentThisMonth(o.dataDir, o.now) ?? 0, capUsd: o.settings.monthlyCapUsd, truncated, ...(lookup ? { lookup } : {}),
+      spentThisMonthUsd: spentThisMonth(o.dataDir, o.now) ?? 0, capUsd: o.settings.monthlyCapUsd, truncated, ...(lookup ? { lookup } : {}), ...(quotes ? { quotes } : {}),
       ...(pending.length || overflow ? { continued: { read: continuedRead, left: carried.length, dropped: dropped + overflow } } : {}),
       answered: { read: readNowAnswered.size, known: answered.size, notPosted: 0, noDraft: 0, inQueue: 0, ...(complete['own-replies'] ? {} : { incomplete: true as const }) },
       ...(stop ? { stop } : {}), ...(status !== undefined ? { status } : {}),

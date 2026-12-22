@@ -73,7 +73,7 @@ export const CORPUS_MAX_CAP_NAMES = 200;
 export type CorpusSkip =
   | 'unread' | 'doNotEngage' | 'selfLast' | 'sameName' | 'notOffered' | 'beforeOffset' | 'overMax'
   | 'notReached' | 'readerFailed' | 'possibleWall' | 'doNotEngageInPane'
-  | 'nameRepeated' | 'nameNotSearchable' | 'nameNotFound' | 'nameSeveral';
+  | 'nameRepeated' | 'nameNotSearchable' | 'nameNotFound' | 'nameSeveral' | 'forgotten';
 
 export interface CaptureThreadsReport {
   status: 'ok' | 'refused' | 'stopped' | 'locked' | 'lock-lost';
@@ -117,6 +117,8 @@ export interface CaptureThreadsDeps {
   readonly attended: boolean;
   readonly now?: () => Date;
   readonly backupExclude?: BackupExcluder;
+  /** Per-party keys P4: whether a name was forgotten here (`bantuo-edge forget`). Asked under the lock; one that fails refuses the run. Null: no store. */
+  readonly forgotten?: () => Promise<{ has(name: string): boolean; close(): void } | null>;
 }
 
 /** Usage problems with the options, said before anything else runs; null when they are fine. */
@@ -233,12 +235,16 @@ export async function captureThreads(deps: CaptureThreadsDeps): Promise<CaptureT
   class Lost extends Error {}
   const assertLock = () => { if (!held.refresh(now())) throw new Lost(); };
   const work = mkdtempSync(join(tmpdir(), 'bantuo-corpus-'));
+  let forgot: { has(name: string): boolean; close(): void } | null = null;
   try {
     // ── Preflight: the sweep's, without the plane ──
     if (existsSync(cfg.checkpointStopFile)) return refuse('checkpoint stop file present: nothing is read until the person removes it');
     if (pack.readerBrowser && !cfg.chromeDeviceId) return refuse(`no chromeDeviceId in the config: the ${pack.manifest.channel} reader may use only the pinned browser, so nothing is read`);
     if (cfg.self.profileSlug === undefined) return refuse('self.profileSlug is not set: a thread\'s messages cannot be told apart as yours or someone else\'s, so no thread is opened');
     if (retiredDataFolder(cfg.dataDir)) return refuse('this data folder\'s install is retired (`witness retire`): it reads nothing more');
+    // Before any page: who was forgotten is not opened and not kept again.
+    try { forgot = (await deps.forgotten?.()) ?? null; } catch (e) { return refuse(`the store could not say who was forgotten (${(e as Error).message}): nothing is read`); }
+    const wasForgotten = (name: string | undefined) => name !== undefined && forgot?.has(name) === true;
     const auth = await runCommand(cfg.authStatusCommand, 60_000);
     if (auth.code !== 0) return refuse(`not signed in to Claude Code (auth status exit ${auth.code})`);
     const listPage = pack.startPages().find((p) => p.id === 'messaging');
@@ -319,6 +325,7 @@ export async function captureThreads(deps: CaptureThreadsDeps): Promise<CaptureT
     const eligible: { readonly offered: PageSpec; readonly via: Via; readonly offList?: boolean }[] = [];
     if (!byNames) {
       for (const it of dms) {
+        if (wasForgotten(it.party.name)) { skip('forgotten'); continue; }
         const own = selfOffer(it);
         const offered = own ?? offers.get(it.externalRef);
         if (!offered) { skip(notOfferedWhy(it)); continue; }
@@ -336,6 +343,7 @@ export async function captureThreads(deps: CaptureThreadsDeps): Promise<CaptureT
         if (seen.has(name)) { skip('nameRepeated'); continue; }
         seen.add(name);
         if (!linkedin.searchableName(name)) { skip('nameNotSearchable'); continue; }
+        if (wasForgotten(name)) { skip('forgotten'); continue; }
         const who = { party: { name } };
         if (onDoNotEngage(who, cfg.doNotEngage) || onDoNotEngageHold(who, cfg.doNotEngage)) { skip('doNotEngage'); continue; }
         // Opening an unread conversation would mark it read (a "Seen" receipt): never, as for a list row.
@@ -419,6 +427,7 @@ export async function captureThreads(deps: CaptureThreadsDeps): Promise<CaptureT
     if (e instanceof Lost) { report.status = 'lock-lost'; report.stops.push('SWEEP_LOCK_LOST: this run\'s lock on the data folder was removed or taken; it stopped at once'); return report; }
     throw e;
   } finally {
+    forgot?.close();
     rmSync(work, { recursive: true, force: true });
     held.release();
   }
@@ -435,6 +444,7 @@ const SKIP_WORDS: Record<CorpusSkip, string> = {
   possibleWall: 'opened, not the messaging page (not kept)', doNotEngageInPane: 'opened, the pane is a do-not-engage profile (not kept)',
   nameRepeated: 'a name the file repeats', nameNotSearchable: 'a name the search cannot take',
   nameNotFound: 'opened, the name found no conversation (not kept)', nameSeveral: 'opened, the name found several conversations (not kept)',
+  forgotten: 'a person you had forgotten, or the same name (bantuo-edge forget)',
 };
 
 /** What `capture-threads` prints: counts and the folder's path, never a name or a message. */
@@ -479,6 +489,8 @@ export interface ReplayRow {
   /** The reason as `shownThreadReason` passes it, else `(reason withheld)`. */
   readonly reason?: string;
   readonly byDesign?: boolean;
+  /** Party keys P2 (12/20): a read pane named exactly one member id for the participant (never the id itself). */
+  readonly memberId?: boolean;
   readonly messages?: number;
   readonly speakers?: number;
   /** How the conversation was chosen: a list row (`row`), a `You: ` row (`you`), or a name (`name`). */
@@ -593,7 +605,7 @@ export function replayCorpus(dir: string, now: Date, parse: ThreadPaneParser = l
     } catch { return { index, ok: false, code: 'parser_threw', via }; }
     if (r.ok) {
       const ms = r.thread.messages;
-      return { index, ok: true, messages: ms.length, speakers: new Set(ms.map((m) => m.speaker)).size, via, last: ms[ms.length - 1]?.speaker === 'self' ? 'you' : 'them' };
+      return { index, ok: true, messages: ms.length, speakers: new Set(ms.map((m) => m.speaker)).size, via, last: ms[ms.length - 1]?.speaker === 'self' ? 'you' : 'them', memberId: r.thread.participantMemberId !== undefined };
     }
     return refused(r);
   });
@@ -616,6 +628,9 @@ export function replayTable(rows: readonly ReplayRow[], keepUntil: string): stri
   const totals = new Map<string, number>();
   for (const r of rows) { const k = r.ok ? 'ok' : r.code!; totals.set(k, (totals.get(k) ?? 0) + 1); }
   const byDesignCodes = new Set(rows.filter((r) => r.byDesign).map((r) => r.code!));
+  // Party keys P2 (12/20): how many read panes gave the participant's member id (from the title link), counts only.
+  const read = rows.filter((r) => r.ok);
+  lines.push(`member id: ${read.filter((r) => r.memberId === true).length} of ${read.length} read conversation(s) name exactly one (from the pane's title link)`);
   lines.push(`totals: ${[...totals].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([k, n]) => `${k} ${n}${byDesignCodes.has(k) ? ' (by design)' : ''}`).join(', ') || 'none'}`);
   lines.push('  via: row = a list row they wrote last; you = a "You:" row, read as an outcome read; name = opened by name (--names). A "you" or "name" row is read with the binding taken from the page (replay has no store): the binding checks are not replayed');
   lines.push('  * refused by design: a first bind whose row preview is too short (N4). A thread_group refusal is NOT by design until checked: set self.memberIds if your own messages are the "other" speaker');

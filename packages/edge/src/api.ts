@@ -60,6 +60,64 @@ export function planTakesCardClose(plan: unknown): boolean {
 }
 
 /**
+ * Whether a sweep plan says its ledger takes reply proofs (`capabilities.cardProof === true`; 12/16). Only then does an X
+ * sweep post `POST /v1/cards/proof`: a ledger without it has no such route.
+ */
+export function planTakesCardProof(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { cardProof?: unknown }).cardProof === true;
+}
+
+/**
+ * Whether a sweep plan says its ledger takes a LinkedIn DM party's member id as `party.profileUrl`
+ * (`capabilities.partyMemberId === true`; party keys P2, 12/20). Only then does the edge put the member id read from the
+ * conversation's pane on a DM digest.
+ */
+export function planTakesPartyMemberId(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { partyMemberId?: unknown }).partyMemberId === true;
+}
+
+/**
+ * Whether a sweep plan says the person's party-keys switch is ON (`capabilities.partyKeys === true`; the plane says it from
+ * party keys P3b, 12/20 design). Only then does the edge read a new LinkedIn conversation's pane before its first post and
+ * hold that post (at most `MEMBER_WAIT_SWEEPS` sweeps) until the member id is known. Off: the sweep is exactly as before.
+ */
+/**
+ * Party keys P3b (review of #13074): whether the person's switch is ON, so a NEW item gets a key (`capabilities.partyKeysNew`).
+ * Only then does a new conversation's first post wait for its member id. `partyKeys` alone (some item is keyed, the switch
+ * may be off) means: send member ids, and wait on a CHANGED post of an item the ledger keyed.
+ */
+export function planPartyKeysNew(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { partyKeysNew?: unknown }).partyKeysNew === true;
+}
+
+export function planPartyKeysOn(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { partyKeys?: unknown }).partyKeys === true;
+}
+
+/**
+ * Whether a sweep plan says its ledger takes an X party's numeric author id (`capabilities.partyAuthorId === true`; party
+ * keys P1, 12/20). Only then does the edge put `party.authorId` on a digest: a ledger built before it refuses the post.
+ */
+export function planTakesPartyAuthorId(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { partyAuthorId?: unknown }).partyAuthorId === true;
+}
+
+/**
+ * Whether a sweep plan says its ledger takes a ruling's alternate draft (`capabilities.altDraft === true`; X parity, 12/16).
+ * Only then does an X sweep ask the drafter for one and send it: a ledger built before the field refuses a ruling that
+ * carries it (bodies are strict).
+ */
+export function planTakesAltDraft(plan: unknown): boolean {
+  const caps = typeof plan === 'object' && plan !== null ? (plan as { capabilities?: unknown }).capabilities : undefined;
+  return typeof caps === 'object' && caps !== null && (caps as { altDraft?: unknown }).altDraft === true;
+}
+
+/**
  * Whether a sweep plan says its ledger takes re-drafts (`capabilities.redraft === true`; cutover gap C6). Only then does the
  * edge read the open requests and answer them: a ledger without it has no such routes.
  */

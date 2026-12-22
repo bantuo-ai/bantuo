@@ -40,6 +40,8 @@ export interface StepPlan {
   readonly expect: StepExpectation;
   /** The step asks the edge's permission relay before every tool call (security review F7). */
   readonly permit?: boolean;
+  /** Extra environment for this step only. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -97,6 +99,28 @@ export function summarizerStep(model: string): StepPlan {
  */
 export function drafterStep(model: string): StepPlan {
   return extractorStep(model);
+}
+
+/**
+ * The drafter with images (X, 12/16): the drafter's command line exactly, plus `--input-format stream-json`, so its one
+ * prompt can carry image blocks (`streamJsonUserMessage`). Checked 12/16 with the real CLI: under `--safe-mode --tools ''
+ * --disallowedTools '*'` it starts with no tools and no MCP servers and reads the image; the startup check is unchanged.
+ * Used only when an image was fetched for the item; otherwise the drafter runs as `drafterStep`.
+ */
+export function drafterImageStep(model: string): StepPlan {
+  const plan = drafterStep(model);
+  return { ...plan, args: [...plan.args, '--input-format', 'stream-json'] };
+}
+
+/** An image block's source, as the CLI's stream-json input takes it. */
+export interface PromptImage { readonly mediaType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'; readonly data: Uint8Array }
+
+/** The prompt as ONE stream-json user message line: the text first, then each image (base64). For `drafterImageStep` only. */
+export function streamJsonUserMessage(text: string, images: readonly PromptImage[]): string {
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [
+    { type: 'text', text },
+    ...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mediaType, data: Buffer.from(i.data).toString('base64') } })),
+  ] } })}\n`;
 }
 
 /** The ruler: only the edge's read-only rules server. */

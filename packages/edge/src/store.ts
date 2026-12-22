@@ -3,9 +3,11 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalBytes, hashCanonical, HEX256, SENDER_BUCKET_LABEL, type Hex256, type Ruling } from '@bantuo/core';
 import type { RawItem, RawParty, ThreadMessage, ThreadRead } from '@bantuo/packs';
+import { x } from '@bantuo/packs';
 import { tightenDir } from './lock.ts';
 import { blindIndex, contentKey, keyedContentHash, open, seal, senderBucket, storeKeys, type StoreKeys } from './crypto.ts';
 import type { ExtractRecord } from './extract.ts';
+import { localZone, moveShown } from './thread-zone.ts';
 
 /**
  * The edge's local store (roadmap P3.5; design, "Data lifecycle and deletion"): one SQLite
@@ -86,6 +88,8 @@ export interface RulingRecord {
    * A code, never text. Local only.
    */
   readonly draftRefused?: string;
+  /** X parity (12/16): the drafter that wrote this ruling's draft was given the alternate block. Local only: never sent. */
+  readonly altAsked?: true;
 }
 
 export interface StoredItem {
@@ -107,6 +111,8 @@ export interface StoredItem {
   readonly lastSeen: string;
   readonly state: ItemState;
   readonly itemId: string | null;
+  /** Party keys P2 (12/20): the ledger took this item at least once (a changed row's `itemId` is null again until re-posted). */
+  readonly everPosted: boolean;
   readonly flags: Flags;
   readonly extract: ExtractRecord | null;
   readonly ruling: RulingRecord | null;
@@ -126,6 +132,8 @@ export const WITNESS_LOST_SWEEP = 'witness-lost';
 export const STORE_DIR_MODE = 0o700;
 export const STORE_FILE_MODE = 0o600;
 
+/** A text to compare by: case, width and spacing do not count. */
+const plainText = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 export const itemKey = (channel: string, externalRef: string) => `${channel}|${externalRef}`;
 /**
  * The UNKEYED hash of a kind and a body: SHA-256 of canonical `{kind, body}`. Anyone who can
@@ -226,6 +234,12 @@ export interface StoredThread {
   readonly participant: string;
   /** The participant's profile, as the pane's title gave it. Null only for a thread stored before it was kept. */
   readonly participantHref: string | null;
+  /**
+   * Party keys P2 (12/20): the participant's LinkedIn member id with its case kept, from the newest stored read whose pane
+   * named exactly one (`ThreadRead.participantMemberId`). Null when no read named one (a vanity title, several ids), or for
+   * a thread stored before it was kept.
+   */
+  readonly participantMemberId: string | null;
   readonly startMissing: boolean;
   /** When messages were last added. */
   readonly updatedAt: string;
@@ -250,6 +264,10 @@ export interface ThreadMerge {
   readonly total: number;
   /** Set when the read was refused whole: nothing was merged or replaced. */
   readonly refused?: 'thread_other_conversation';
+  /** Party keys P2, review of #13068: this read named another member id than the one held: the held one was dropped for good. */
+  readonly memberConflict?: true;
+  /** 12/19 (b): the read was in another zone than the thread's: how many held messages were moved to it, and how many could not be. */
+  readonly zoneMoved?: { readonly moved: number; readonly kept: number };
 }
 
 /**
@@ -271,6 +289,8 @@ export const THREAD_MAX_MESSAGES = 200;
  * otherwise keep the card back for as long as they keep writing).
  */
 export const DRAFT_WAIT_SWEEPS = 2;
+/** Party keys P2, review of #13068: sealed in `thread.member_enc` when two reads named different member ids: no id, for good. */
+export const MEMBER_CONFLICT = '!conflict';
 
 /** Where a thread stands in the list of threads to read. */
 export interface ThreadWait {
@@ -283,7 +303,7 @@ export interface ThreadWait {
 }
 
 /** Every table keyed by an item beside `item` itself: each row goes when its item goes (`purge`). */
-export const PER_ITEM_TABLES = ['thread', 'thread_message', 'thread_wait', 'thread_screen_hit', 'draft_wait', 'mark_source_use', 'outcome_watch', 'draft_snapshot', 'outcome_obs'] as const;
+export const PER_ITEM_TABLES = ['thread', 'thread_message', 'thread_wait', 'thread_screen_hit', 'draft_wait', 'member_wait', 'party_keyed', 'mark_source_use', 'outcome_watch', 'draft_snapshot', 'outcome_obs', 'x_parent', 'x_media'] as const;
 
 /** The outcome tables (T4 P5). Empty for ever while `outcomes.enabled` is off. */
 export const OUTCOME_TABLES = ['outcome_watch', 'draft_snapshot', 'outcome_obs'] as const;
@@ -408,6 +428,7 @@ export interface OutcomeObs {
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
+const STORE_DAY = 86400e3;
 const WEEKDAY: Readonly<Record<string, number>> = {
   sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, wednesday: 3,
   thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6,
@@ -446,6 +467,21 @@ export function dayKey(day: string | undefined, now: Date): string {
   return `raw:${s}`;
 }
 
+/** Every day key a message's label could have been given by a read on a day from `from` to `to` (this machine's calendar). */
+export function dayCandidates(day: string | undefined, from: number, to: number): string[] {
+  if (day === undefined) return [dayKey(undefined, new Date(to))];
+  const out = new Set<string>();
+  // By calendar day, not by 24 hours (review of #12992): a day clocks go forward on is 23 hours long, and steps of
+  // 24 hours from a start after 23:00 would skip it.
+  const a = new Date(from);
+  for (let i = 0; ; i++) {
+    const d = new Date(a.getFullYear(), a.getMonth(), a.getDate() + i, 12);
+    if (d.getTime() > to + STORE_DAY) break;
+    out.add(dayKey(day, d));
+  }
+  return [...out];
+}
+
 /**
  * Whether two times fall on one calendar day of this machine (second look of 12/4, E1). A
  * relative day label (`TODAY`, `YESTERDAY`, a weekday, a date with no year) names a day only
@@ -477,10 +513,12 @@ export function registerStoreBuild(db: DatabaseSync): void {
 /** The sealed tables and, for each, its sealed columns (and the keyed index columns written with them). */
 export const SEALED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   item: ['party_key', 'party_enc', 'body_enc', 'extract_enc', 'ruling_enc'],
-  thread: ['participant_enc', 'summary_enc', 'href_enc'],
+  thread: ['participant_enc', 'summary_enc', 'href_enc', 'member_enc'],
   thread_message: ['hash', 'content_enc'],
   draft_snapshot: ['draft_enc', 'profile_enc', 'anchor_message'],
   witness_pending: ['body_enc'],
+  x_parent: ['parent_enc'],
+  x_media: ['media_enc'],
 };
 /** The guard's triggers, on every sealed table this file has. Idempotent. Only ever on a store of key scheme 2. */
 export function installKeySchemeGuard(db: DatabaseSync): void {
@@ -497,14 +535,18 @@ export function installKeySchemeGuard(db: DatabaseSync): void {
  * What each blind index of the store is an HMAC OF (GAP-198(e): spelled once, so the key upgrade in `rekey.ts` rebuilds
  * exactly the input the store indexes). Only the key changes with the scheme; these inputs never do.
  */
-export const partyIndexInput = (party: RawParty): string => (party.handle ? `h:${norm(party.handle)}` : `n:${norm(party.name ?? '')}`);
+/**
+ * The party key's input: an email sender by the full address the pack read (review of #13039, #3: never the display name,
+ * which anyone sets); else the handle; else the name. LinkedIn and X parties carry no address, so their keys are unchanged.
+ */
+export const partyIndexInput = (party: RawParty): string => (party.address ? `a:${norm(party.address)}` : party.handle ? `h:${norm(party.handle)}` : `n:${norm(party.name ?? '')}`);
 export const threadMessageIndexInput = (m: Pick<ThreadMessage, 'speaker' | 'time' | 'text'>, day: string): string => `thread-message/v2\n${m.speaker}\n${day}\n${m.time}\n${m.text}`;
 export const seatMarkInput = (token: string): string => `seat-token\n${token}`;
 
 interface Row {
   key: string; channel: string; kind: string; external_ref: string; deep_link: string; thread_ref: string | null;
   manifest_hash: string; party_key: string; party_enc: Uint8Array; body_enc: Uint8Array; content_hash: string;
-  received_at: string; first_seen: string; last_seen: string; state: string; item_id: string | null; flags: string;
+  received_at: string; first_seen: string; last_seen: string; state: string; item_id: string | null; ever_posted?: number; flags: string;
   extract_enc: Uint8Array | null; ruling_enc: Uint8Array | null; hash_scheme: number;
 }
 
@@ -561,6 +603,10 @@ export class Store {
       create table if not exists thread_wait (item_key text primary key, since text not null, attempts integer not null default 0);
       create table if not exists thread_screen_hit (item_key text not null, hash text not null, primary key (item_key, hash));
       create table if not exists draft_wait (item_key text primary key, sweeps integer not null default 0);
+      create table if not exists member_wait (item_key text primary key, sweeps integer not null default 0);
+      create table if not exists party_keyed (item_key text primary key, sweeps integer not null default 0);
+      create table if not exists x_parent (item_key text primary key, parent_enc blob not null, at text not null);
+      create table if not exists x_media (item_key text primary key, media_enc blob not null, at text not null);
       create table if not exists mark_source_use (item_key text not null, at text not null, chars integer not null);
       create index if not exists mark_source_use_item on mark_source_use (item_key, at);
       create table if not exists outcome_watch (
@@ -586,6 +632,7 @@ export class Store {
         primary key (ruling_id, outcome, basis)
       );
       create index if not exists outcome_obs_state on outcome_obs (state);
+      create table if not exists forgotten (mark text primary key, at text not null);
     `);
     // GAP-198(e): the store's key scheme. A store made before has none and is scheme 1 until `upgradeStoreKeys` (`rekey.ts`)
     // moves it, once; a new store is 2 from its first row. Written here, so the file says which it is, before anything below
@@ -607,12 +654,24 @@ export class Store {
     if (!cols('outcome_obs').includes('tries')) this.db.exec('alter table outcome_obs add column tries integer not null default 0');
     if (!cols('outcome_obs').includes('early')) this.db.exec('alter table outcome_obs add column early integer not null default 0');
     if (!cols('thread').includes('href_enc')) this.db.exec('alter table thread add column href_enc blob');
+    // Party keys P2 (12/20): the participant's LinkedIn member id, case kept (`ThreadRead.participantMemberId`), sealed.
+    if (!cols('thread').includes('member_enc')) this.db.exec('alter table thread add column member_enc blob');
     if (!cols('thread').includes('read_for')) this.db.exec('alter table thread add column read_for text');
+    // 12/19 (founder decision b): the zone of the reads that stored a thread. Null on a thread stored before it was kept:
+    // its zone is not known, so it is not moved (`thread-zone set-unknown` says which zone those were read in).
+    if (!cols('thread').includes('zone')) this.db.exec('alter table thread add column zone text');
     if (!cols('thread_wait').includes('attempts')) this.db.exec('alter table thread_wait add column attempts integer not null default 0');
     if (!cols('thread_wait').includes('last_failed')) this.db.exec('alter table thread_wait add column last_failed text');
     if (!cols('thread_wait').includes('waiting')) this.db.exec('alter table thread_wait add column waiting integer not null default 1');
     if (!cols('item').includes('hash_scheme')) this.migrateToKeyedHashes(cols('item').includes('wit_nonce'));
     if (!cols('item').includes('hash_rev')) this.db.exec('alter table item add column hash_rev integer not null default 0');
+    // Party keys P2 (12/20): whether the ledger ever took this item (a changed row's `item_id` goes back to null, so it
+    // cannot say). Only a never-posted LinkedIn conversation waits for its member id. Set once for the rows already held:
+    // any that has an id, was ever changed or is past posting counts as posted (so it never waits); nothing else changes.
+    if (!cols('item').includes('ever_posted')) {
+      this.db.exec('alter table item add column ever_posted integer not null default 0');
+      this.db.exec("update item set ever_posted = 1 where item_id is not null or hash_rev > 0 or state in ('posted', 'ruled', 'held', 'done')");
+    }
     // Since when this store's new hashes are keyed: its settled logs from before then hold unkeyed ones (`content-hash status`).
     this.db.prepare(`insert or ignore into store_meta (k, v) values ('keyed_since', ?)`).run(`${now.toISOString().slice(0, 19)}Z`);
     this.db.exec(`insert or ignore into store_meta (k, v) values ('unkeyed_writes', '0')`);
@@ -710,9 +769,12 @@ export class Store {
    * open or close tries again. Returns whether it was done.
    */
   scrub(): boolean {
+    // A checkpoint another connection keeps from finishing does not throw: it answers `busy` 1 (review of 12/22).
+    const foldBack = () => { if (Number((this.db.prepare('pragma wal_checkpoint(truncate)').get() as { busy?: number } | undefined)?.busy ?? 0) !== 0) throw new Error('busy'); };
     try {
-      this.db.exec('pragma wal_checkpoint(truncate)');
+      foldBack();
       this.db.exec('vacuum');
+      foldBack();
       this.setMeta('scrub_owed', '0');
       // The rebuild is written through the write-ahead file: until that is folded back, the main file can still hold
       // the pages as they were. Folded back now, not when the sweep closes the store. (On the stores of the tests the
@@ -896,7 +958,7 @@ export class Store {
       party: this.openCol<RawParty>(r.key, 'party', r.party_enc)!,
       body: this.openCol<string>(r.key, 'body', r.body_enc)!,
       contentHash: r.content_hash as Hex256, hashScheme: Number(r.hash_scheme) === 2 ? 2 : 1, receivedAt: r.received_at, firstSeen: r.first_seen, lastSeen: r.last_seen,
-      state: r.state as ItemState, itemId: r.item_id, flags: JSON.parse(r.flags) as Flags,
+      state: r.state as ItemState, itemId: r.item_id, everPosted: r.ever_posted === 1 || r.item_id !== null, flags: JSON.parse(r.flags) as Flags,
       extract: this.openCol<ExtractRecord>(r.key, 'extract', r.extract_enc),
       ruling: this.openCol<RulingRecord>(r.key, 'ruling', r.ruling_enc),
     };
@@ -910,6 +972,27 @@ export class Store {
   /** Whether an item of this kind from this party was seen before (other than this one). */
   seenBefore(partyKey: string, kind: string, exceptKey: string): boolean {
     return !!this.db.prepare('select 1 from item where party_key = ? and kind = ? and key <> ? limit 1').get(partyKey, kind, exceptKey);
+  }
+
+  /**
+   * X (12/16, bot and plug signals): whether this party has another item of the channel, in ANOTHER conversation, whose
+   * text compares equal under `compare` (the pack's `xComparableText`). Bodies are opened here and never leave the store.
+   * At most the party's 50 newest other items are looked at.
+   */
+  /**
+   * X (12/16, "already replied once"): the keys and external refs of this party's other items on the channel, newest
+   * first, at most 50. Refs only: no body is opened here.
+   */
+  partyOtherItems(partyKey: string, channel: string, exceptKey: string): Array<{ key: string; externalRef: string }> {
+    return (this.db.prepare('select key, external_ref from item where party_key = ? and channel = ? and key <> ? order by first_seen desc, rowid desc limit 50')
+      .all(partyKey, channel, exceptKey) as Array<{ key: string; external_ref: string }>).map((r) => ({ key: r.key, externalRef: r.external_ref }));
+  }
+
+  samePartyRepeat(partyKey: string, channel: string, exceptKey: string, threadRef: string | null, text: string, compare: (body: string) => string): boolean {
+    if (text === '') return false;
+    const rows = this.db.prepare('select key, thread_ref, body_enc from item where party_key = ? and channel = ? and key <> ? order by first_seen desc, rowid desc limit 50')
+      .all(partyKey, channel, exceptKey) as Array<{ key: string; thread_ref: string | null; body_enc: Uint8Array | null }>;
+    return rows.some((r) => (threadRef === null || r.thread_ref !== threadRef) && compare(this.openCol<string>(r.key, 'body', r.body_enc) ?? '') === text);
   }
 
   /**
@@ -1012,7 +1095,7 @@ export class Store {
     this.db.prepare(`update item set extract_enc = ?, state = 'extracted' where key = ?`).run(this.sealCol(key, 'extract', rec), key);
   }
   setPosted(key: string, itemId: string) {
-    this.db.prepare(`update item set item_id = ?, state = 'posted' where key = ?`).run(itemId, key);
+    this.db.prepare(`update item set item_id = ?, state = 'posted', ever_posted = 1 where key = ?`).run(itemId, key);
   }
   setRuling(key: string, rec: RulingRecord) {
     this.db.prepare(`update item set ruling_enc = ?, state = 'ruled' where key = ?`).run(this.sealCol(key, 'ruling', rec), key);
@@ -1060,7 +1143,9 @@ export class Store {
   }
 
   /**
-   * Store a thread read, read once (P2.4): what is already held is never rewritten.
+   * Store a thread read, read once (P2.4): what is already held is never rewritten, with one exception (12/19, b):
+   * a read in another time zone than the thread's first moves the held messages' day and time to that zone
+   * (`moveThreadZone`): the same messages, on the clock the read shows them on.
    *
    * First the binding (M1): when a thread is held for this item, the read must be of the same
    * conversation, by thread id and by the participant's profile link. Otherwise it is refused
@@ -1078,21 +1163,36 @@ export class Store {
    * Last the cap (N2): at most `THREAD_MAX_MESSAGES` messages are kept. The oldest are deleted
    * and the thread is marked `startMissing`. The newest messages, the ones just read, stay.
    */
-  mergeThread(itemKey: string, read: Pick<ThreadRead, 'threadId' | 'participant' | 'participantHref' | 'messages' | 'startMissing'>, now: Date): ThreadMerge {
+  mergeThread(itemKey: string, read: Pick<ThreadRead, 'threadId' | 'participant' | 'participantHref' | 'participantMemberId' | 'messages' | 'startMissing'>, now: Date, zone: string = localZone()): ThreadMerge {
     const t = now.toISOString();
-    const heldRows = this.db.prepare('select ord, hash from thread_message where item_key = ? order by ord').all(itemKey) as Array<{ ord: number; hash: string }>;
-    const held = heldRows.map((r) => r.hash);
-    const row = this.db.prepare('select thread_id, href_enc from thread where item_key = ?').get(itemKey) as { thread_id: string; href_enc: Uint8Array | null } | undefined;
+    let memberConflict = false;
+    const row = this.db.prepare('select thread_id, href_enc, zone from thread where item_key = ?').get(itemKey) as { thread_id: string; href_enc: Uint8Array | null; zone: string | null } | undefined;
     if (row) {
       const heldHref = this.openCol<string>(itemKey, 'thread-href', row.href_enc);
-      if (row.thread_id !== read.threadId || (heldHref !== null && heldHref !== read.participantHref)) return { added: 0, total: held.length, refused: 'thread_other_conversation' };
+      if (row.thread_id !== read.threadId || (heldHref !== null && heldHref !== read.participantHref)) {
+        return { added: 0, total: Number((this.db.prepare('select count(*) as n from thread_message where item_key = ?').get(itemKey) as { n: number }).n), refused: 'thread_other_conversation' };
+      }
     }
+    // 12/19 (b): a read in another zone than the thread's: what is held is first moved to the read's zone (`thread-zone.ts`).
+    let moved: { moved: number; kept: number } | undefined;
+    if (row && row.zone !== null && row.zone !== zone) {
+      this.db.exec('begin');
+      try {
+        moved = this.moveThreadZone(itemKey, row.zone, zone, now);
+        this.db.prepare('update thread set zone = ? where item_key = ?').run(zone, itemKey);
+        this.db.exec('commit');
+      } catch (e) { this.db.exec('rollback'); throw e; }
+    }
+    const heldRows = this.db.prepare('select ord, hash from thread_message where item_key = ? order by ord').all(itemKey) as Array<{ ord: number; hash: string }>;
+    const held = heldRows.map((r) => r.hash);
     const hashes = read.messages.map((m) => this.threadMessageHash(m, now));
     let from = 0; // the read's messages from this index on are new
     let gap = false;
     let replace = false;
+    let joined = false;
     if (held.length) {
       const joins = joinCandidates(held, hashes);
+      joined = joins.length === 1;
       if (joins.length === 1) from = joins[0]! + 1;
       else if (!read.startMissing) replace = true;
       else gap = true;
@@ -1112,7 +1212,7 @@ export class Store {
         const m = read.messages[at]!;
         const ord = base + i;
         ins.run(itemKey, ord, m.speaker, hashes[at]!, gap && i === 0 ? 1 : 0,
-          seal(this.keys.aead, JSON.stringify({ time: m.time, text: m.text, ...(m.day !== undefined ? { day: m.day } : {}) }), `${itemKey}#thread-message#${ord}`));
+          seal(this.keys.aead, JSON.stringify({ time: m.time, text: m.text, ...(m.day !== undefined ? { day: m.day } : {}), ...(m.links?.length ? { links: m.links } : {}) }), `${itemKey}#thread-message#${ord}`));
       });
       // The cap: the oldest go.
       if (over > 0) {
@@ -1122,7 +1222,12 @@ export class Store {
       if (!row) {
         this.db.prepare('insert into thread (item_key, thread_id, participant_enc, href_enc, start_missing, updated_at, summary_stale) values (?, ?, ?, ?, ?, ?, ?)')
           .run(itemKey, read.threadId, this.sealCol(itemKey, 'thread-participant', read.participant), href, read.startMissing || over > 0 ? 1 : 0, t, fresh.length ? 1 : 0);
+        this.db.prepare('update thread set zone = ? where item_key = ?').run(zone, itemKey);
       } else {
+        // 12/19 (b), review of #12992: a thread with no zone (stored before it was kept) takes this read's zone only when
+        // what is held now is on this read's clock: the read joined it, or replaced it. A partial read that did not join
+        // leaves the old messages behind a gap mark on a clock not known, so the zone stays unknown (`thread-zone set-unknown`).
+        if (row.zone === null && (joined || replace || !held.length)) this.db.prepare('update thread set zone = ? where item_key = ?').run(zone, itemKey);
         // A thread stored before the profile link was kept gets it from the first read that passes the thread id check.
         if (row.href_enc === null) this.db.prepare('update thread set href_enc = ? where item_key = ?').run(href, itemKey);
         if (fresh.length) {
@@ -1131,9 +1236,65 @@ export class Store {
             .run(this.sealCol(itemKey, 'thread-participant', read.participant), over > 0 ? 1 : replace ? 0 : null, t, itemKey);
         }
       }
+      // Party keys P2 (12/20): the member id of this read's pane, when it named exactly one. A read that names none (a
+      // vanity title, several ids) leaves the one held: the thread id and profile check above already bound the read to
+      // the same participant.
+      // Review of #13068: the FIRST id is kept. A later read naming another drops it for good (`MEMBER_CONFLICT`, counted
+      // as `memberConflict`): never overwritten, never guessed which is right.
+      if (read.participantMemberId !== undefined) {
+        const was = this.openCol<string>(itemKey, 'thread-member', (this.db.prepare('select member_enc from thread where item_key = ?').get(itemKey) as { member_enc: Uint8Array | null } | undefined)?.member_enc ?? null);
+        if (was === null) this.db.prepare('update thread set member_enc = ? where item_key = ?').run(this.sealCol(itemKey, 'thread-member', read.participantMemberId), itemKey);
+        else if (was !== MEMBER_CONFLICT && was !== read.participantMemberId) { this.db.prepare('update thread set member_enc = ? where item_key = ?').run(this.sealCol(itemKey, 'thread-member', MEMBER_CONFLICT), itemKey); memberConflict = true; }
+      }
       this.db.exec('commit');
     } catch (e) { this.db.exec('rollback'); throw e; }
-    return { added: fresh.length, total: kept - over };
+    return { added: fresh.length, total: kept - over, ...(moved ? { zoneMoved: moved } : {}), ...(memberConflict ? { memberConflict: true as const } : {}) };
+  }
+
+  /**
+   * 12/19 (b): every held message of a thread moved from zone `from` to zone `to` (`moveShown`), inside the caller's
+   * transaction. The day each message's read gave it is found by its own hash (`dayCandidates`, as `store-key upgrade`
+   * does). Its sealed content gets the new day (an absolute date) and time, its hash is made from them, and the
+   * instruction screen's hits on it follow it. A message whose day or time cannot be told is kept as it is.
+   * The summary is not made again (deliberately, review of #12992): the messages are the same, only their clock is
+   * not; a time the summary quotes stays on the old clock until the next new message makes it stale.
+   */
+  private moveThreadZone(itemKey: string, from: string, to: string, now: Date): { moved: number; kept: number } {
+    const firstSeen = (this.db.prepare('select first_seen from item where key = ?').get(itemKey) as { first_seen: string } | undefined)?.first_seen;
+    const start = (firstSeen !== undefined ? Date.parse(firstSeen) : now.getTime() - 400 * STORE_DAY) - 2 * STORE_DAY;
+    const rows = this.db.prepare('select ord, speaker, hash, content_enc from thread_message where item_key = ? order by ord').all(itemKey) as Array<{ ord: number; speaker: string; hash: string; content_enc: Uint8Array }>;
+    const hits = this.threadScreenHits(itemKey);
+    const upd = this.db.prepare('update thread_message set hash = ?, content_enc = ? where item_key = ? and ord = ?');
+    let moved = 0;
+    let kept = 0;
+    /** Each moved message's old hash and time, to its new ones. */
+    const remap = new Map<string, { oldTime: string; hash: string; time: string }>();
+    for (const m of rows) {
+      const aad = `${itemKey}#thread-message#${m.ord}`;
+      const c = JSON.parse(open(this.keys.aead, m.content_enc, aad)) as { time: string; text: string; day?: string; links?: string[] };
+      const speaker = m.speaker as 'self' | 'other';
+      const dk = c.day === undefined ? null : dayCandidates(c.day, start, now.getTime())
+        .find((d) => blindIndex(this.keys.message, threadMessageIndexInput({ speaker, time: c.time, text: c.text }, d)) === m.hash) ?? null;
+      const to2 = dk === null ? null : moveShown(dk, c.time, from, to);
+      if (to2 === null) { kept++; continue; }
+      const next = { speaker, time: to2.time, text: c.text, day: to2.day };
+      const hash = this.threadMessageHash(next, now);
+      upd.run(hash, seal(this.keys.aead, JSON.stringify({ time: next.time, text: next.text, day: next.day, ...(c.links?.length ? { links: c.links } : {}) }), aad), itemKey, m.ord);
+      if (hits.has(m.hash)) this.db.prepare('insert or ignore into thread_screen_hit (item_key, hash) values (?, ?)').run(itemKey, hash);
+      remap.set(m.hash, { oldTime: c.time, hash, time: next.time });
+      moved++;
+    }
+    // Review of #12992: what else names a message by its hash follows it, as `store-key upgrade` does. The outcome
+    // watch's anchor (else a reply is never credited and every outcome read is `thread_anchor_drift`), and the ruling's
+    // `draftFor` (else a kept draft is taken for one answering an older message and posted without its draft).
+    for (const [old, to2] of remap) this.db.prepare('update draft_snapshot set anchor_message = ? where item_key = ? and anchor_message = ?').run(to2.hash, itemKey, old);
+    const ir = this.db.prepare('select ruling_enc from item where key = ?').get(itemKey) as { ruling_enc: Uint8Array | null } | undefined;
+    const rec = ir ? this.openCol<RulingRecord>(itemKey, 'ruling', ir.ruling_enc) : null;
+    const df = rec?.draftFor ? remap.get(rec.draftFor.hash) : undefined;
+    if (rec && df && rec.draftFor!.time === df.oldTime) {
+      this.db.prepare('update item set ruling_enc = ? where key = ?').run(this.sealCol(itemKey, 'ruling', { ...rec, draftFor: { hash: df.hash, time: df.time } }), itemKey);
+    }
+    return { moved, kept };
   }
 
   /** Whether a conversation is held for this item (then a read is checked against its thread id and profile). */
@@ -1143,7 +1304,7 @@ export class Store {
 
   getThread(itemKey: string): StoredThread | null {
     const r = this.db.prepare('select * from thread where item_key = ?').get(itemKey) as {
-      item_key: string; thread_id: string; participant_enc: Uint8Array; href_enc: Uint8Array | null; start_missing: number; updated_at: string;
+      item_key: string; thread_id: string; participant_enc: Uint8Array; href_enc: Uint8Array | null; member_enc: Uint8Array | null; start_missing: number; updated_at: string;
       summary_enc: Uint8Array | null; summary_at: string | null; summary_stale: number; screen_hit: string | null; read_for: string | null;
     } | undefined;
     if (!r) return null;
@@ -1153,11 +1314,13 @@ export class Store {
     return {
       itemKey, threadId: r.thread_id, participant: this.openCol<string>(itemKey, 'thread-participant', r.participant_enc)!,
       participantHref: this.openCol<string>(itemKey, 'thread-href', r.href_enc),
+      participantMemberId: ((m) => (m === MEMBER_CONFLICT ? null : m))(this.openCol<string>(itemKey, 'thread-member', r.member_enc ?? null)),
       startMissing: r.start_missing === 1, updatedAt: r.updated_at, summary: this.openCol<string>(itemKey, 'thread-summary', r.summary_enc),
       summaryAt: r.summary_at, summaryStale: r.summary_stale === 1, screenHit: r.screen_hit, readFor: r.read_for ?? null,
       messages: rows.map((m) => {
-        const c = JSON.parse(open(this.keys.aead, m.content_enc, `${itemKey}#thread-message#${m.ord}`)) as { time: string; text: string; day?: string };
-        return { ord: m.ord, speaker: m.speaker as 'self' | 'other', hash: m.hash, gapBefore: m.gap_before === 1, time: c.time, text: c.text, ...(c.day !== undefined ? { day: c.day } : {}) };
+        const c = JSON.parse(open(this.keys.aead, m.content_enc, `${itemKey}#thread-message#${m.ord}`)) as { time: string; text: string; day?: string; links?: unknown };
+        const links = Array.isArray(c.links) && c.links.every((l) => typeof l === 'string') ? (c.links as string[]) : undefined;
+        return { ord: m.ord, speaker: m.speaker as 'self' | 'other', hash: m.hash, gapBefore: m.gap_before === 1, time: c.time, text: c.text, ...(c.day !== undefined ? { day: c.day } : {}), ...(links?.length ? { links } : {}) };
       }),
     };
   }
@@ -1203,6 +1366,93 @@ export class Store {
   threadStoredFor(itemKey: string, contentHash: string) {
     this.db.prepare('update thread set read_for = ? where item_key = ?').run(contentHash, itemKey);
     this.db.prepare('delete from draft_wait where item_key = ?').run(itemKey);
+  }
+  /**
+   * X (12/15): the post an X item answers, as a read gave it, kept SEALED for the item's life (drafting context: a
+   * later sweep and a re-draft get it without an X lookup). `null`: the item's read showed it answers no post (a
+   * mention), so it is never looked up. Local only, like the item's own body; it goes with the item
+   * (`PER_ITEM_TABLES`). The hold list is checked where it is used, not here.
+   */
+  setXParent(itemKey: string, parent: NonNullable<RawItem['inReplyTo']> | null, now: Date) {
+    this.db.prepare('insert into x_parent (item_key, parent_enc, at) values (?, ?, ?) on conflict(item_key) do update set parent_enc = excluded.parent_enc, at = excluded.at')
+      .run(itemKey, this.sealCol(itemKey, 'x-parent', { parent }), now.toISOString());
+  }
+  /**
+   * The kept parent post; `null` when the item answers no post; undefined when not known (never kept, or a value that
+   * does not open: a store re-keyed after it was written; the lookup reads it again).
+   */
+  xParent(itemKey: string): NonNullable<RawItem['inReplyTo']> | null | undefined {
+    const r = this.db.prepare('select parent_enc from x_parent where item_key = ?').get(itemKey) as { parent_enc: Uint8Array } | undefined;
+    if (!r) return undefined;
+    try {
+      const v = this.openCol<{ parent: NonNullable<RawItem['inReplyTo']> | null }>(itemKey, 'x-parent', r.parent_enc);
+      if (!v || !('parent' in v)) return undefined;
+      if (v.parent === null) return null;
+      return typeof v.parent.text === 'string' && typeof v.parent.self === 'boolean' ? v.parent : undefined;
+    } catch { return undefined; }
+  }
+  /**
+   * X (12/16): the image addresses of an X item's post and of the post it answers, as a read gave them (`x.xMediaOf`), kept
+   * SEALED for the item's life like its parent post. Local only: the addresses go to no plane, log or run record; the
+   * images themselves are fetched only when the item is drafted, and never stored. Goes with the item (`PER_ITEM_TABLES`).
+   */
+  setXMedia(itemKey: string, media: x.XPostMedia, now: Date) {
+    this.db.prepare('insert into x_media (item_key, media_enc, at) values (?, ?, ?) on conflict(item_key) do update set media_enc = excluded.media_enc, at = excluded.at')
+      .run(itemKey, this.sealCol(itemKey, 'x-media', { media }), now.toISOString());
+  }
+  /** The kept images of an X item; undefined when none were kept (or the value does not open: a re-keyed store). Each address is checked again. */
+  xMedia(itemKey: string): x.XPostMedia | undefined {
+    const r = this.db.prepare('select media_enc from x_media where item_key = ?').get(itemKey) as { media_enc: Uint8Array } | undefined;
+    if (!r) return undefined;
+    try {
+      const v = this.openCol<{ media: x.XPostMedia }>(itemKey, 'x-media', r.media_enc);
+      const m = v?.media;
+      if (!m || !Array.isArray(m.own) || !Array.isArray(m.parent)) return undefined;
+      const ok = (l: readonly x.XImage[]) => l.filter((i) => x.isXImageUrl(i?.url) && (i.alt === undefined || typeof i.alt === 'string'));
+      return { own: ok(m.own), parent: ok(m.parent), ...(m.parentBy && typeof m.parentBy.self === 'boolean' ? { parentBy: m.parentBy } : {}) };
+    } catch { return undefined; }
+  }
+  /**
+   * Party keys P2, review of #13068 (M1): the member id to send for this item NOW: only when the thread's last stored read
+   * was for the row as it is now (`read_for` is the item's content hash, the gate drafting uses), so a row whose read this
+   * sweep was refused (another conversation under the same name, a renamed sender) never carries the id held before.
+   * Opens only the one column (no message is decrypted). Null when none, conflicted or not for this content.
+   */
+  threadMemberIdFor(itemKey: string, contentHash: string): string | null {
+    const r = this.db.prepare('select member_enc, read_for from thread where item_key = ?').get(itemKey) as { member_enc: Uint8Array | null; read_for: string | null } | undefined;
+    if (!r || r.read_for !== contentHash) return null;
+    const m = this.openCol<string>(itemKey, 'thread-member', r.member_enc);
+    return m === null || m === MEMBER_CONFLICT ? null : m;
+  }
+  /** Party keys P2 (12/20): how many sweeps this item's FIRST post was held back for its member id (`member_wait`). */
+  memberWaitSweeps(itemKey: string): number {
+    const r = this.db.prepare('select sweeps from member_wait where item_key = ?').get(itemKey) as { sweeps: number } | undefined;
+    return r ? Number(r.sweeps) : 0;
+  }
+  /** One more sweep in which this item's first post was held back for its member id. */
+  noteMemberWait(itemKey: string) {
+    this.db.prepare('insert into member_wait (item_key, sweeps) values (?, 1) on conflict (item_key) do update set sweeps = sweeps + 1').run(itemKey);
+  }
+  /**
+   * Party keys P3b (review of #13074): the ledger keyed this item to its party and refused a changed post of it as
+   * unverified (no member id came with it). From then on its changed posts wait for the member id like a first post,
+   * at most `MEMBER_WAIT_SWEEPS` sweeps per change (`sweeps`, set back to 0 when a post is taken).
+   */
+  markPartyKeyed(itemKey: string) {
+    this.db.prepare('insert into party_keyed (item_key, sweeps) values (?, 0) on conflict (item_key) do nothing').run(itemKey);
+  }
+  partyKeyed(itemKey: string): boolean {
+    return this.db.prepare('select 1 from party_keyed where item_key = ?').get(itemKey) !== undefined;
+  }
+  partyKeyedWaitSweeps(itemKey: string): number {
+    const r = this.db.prepare('select sweeps from party_keyed where item_key = ?').get(itemKey) as { sweeps: number } | undefined;
+    return r ? Number(r.sweeps) : 0;
+  }
+  notePartyKeyedWait(itemKey: string) {
+    this.db.prepare('update party_keyed set sweeps = sweeps + 1 where item_key = ?').run(itemKey);
+  }
+  resetPartyKeyedWait(itemKey: string) {
+    this.db.prepare('update party_keyed set sweeps = 0 where item_key = ?').run(itemKey);
   }
   /** How many sweeps this item's ruling was held back for a draft since its thread was last stored. */
   draftWaitSweeps(itemKey: string): number {
@@ -1412,6 +1662,107 @@ export class Store {
     return n;
   }
 
+  /**
+   * Per-party keys P4 (`forget.ts`). What this store holds under the plane's item ids: the item keys, their external refs,
+   * their threads' ids, and what names the party (to search kept pages for). A changed row lost its item id, so a ruling's
+   * watch is asked too. `notHeld`: ids nothing here is known under.
+   */
+  forgetTargets(ids: readonly string[]): { keys: string[]; refs: string[]; threads: string[]; people: string[]; names: string[]; dm: { names: string[]; threads: string[] }; notHeld: number } {
+    const calledBy = new Set<string>();
+    const dmNames = new Set<string>(), dmThreads = new Set<string>();
+    const keys = new Set<string>(), refs = new Set<string>(), threads = new Set<string>(), people = new Set<string>();
+    let notHeld = 0;
+    for (const id of ids) {
+      const found = this.db.prepare(`select key, kind, channel, external_ref, party_enc from item where item_id = ?
+        or key in (select item_key from outcome_watch where item_id = ?)`).all(id, id) as Array<{ key: string; kind: string; channel: string; external_ref: string; party_enc: Uint8Array }>;
+      if (found.length === 0) notHeld++;
+      for (const r of found) {
+        keys.add(r.key);
+        refs.add(r.external_ref);
+        const party = this.openCol<RawParty>(r.key, 'party', r.party_enc);
+        for (const v of [party?.address, party?.profileUrl]) if (v) people.add(v);
+        for (const v of [party?.name, party?.handle]) if (v) calledBy.add(v);
+        const dm = r.channel === 'linkedin' && r.kind === 'dm';
+        if (dm && party?.name) dmNames.add(party.name);
+        const own = dm ? /^dm(?:-self)?:(.+)$/.exec(r.external_ref)?.[1] : undefined;
+        if (own) dmThreads.add(own);
+        const t = this.db.prepare('select thread_id, participant_enc, href_enc, member_enc from thread where item_key = ?').get(r.key) as
+          { thread_id: string; participant_enc: Uint8Array; href_enc: Uint8Array | null; member_enc: Uint8Array | null } | undefined;
+        if (!t) continue;
+        if (t.thread_id) { threads.add(t.thread_id); if (dm) dmThreads.add(t.thread_id); }
+        for (const v of [this.openCol<string>(r.key, 'thread-href', t.href_enc), this.openCol<string>(r.key, 'thread-member', t.member_enc)]) if (v && v !== MEMBER_CONFLICT) people.add(v);
+        const called = this.openCol<string>(r.key, 'thread-participant', t.participant_enc);
+        if (called) calledBy.add(called);
+      }
+    }
+    return { keys: [...keys], refs: [...refs], threads: [...threads], people: [...people], names: [...calledBy], dm: { names: [...dmNames], threads: [...dmThreads] }, notHeld };
+  }
+  /** Item ids the plane refused as ERASED when they were sent, those still held here (`bantuo-edge forget --refused`). */
+  erasedSaid(): string[] {
+    return this.erasedSaidKept().filter((x) => this.db.prepare('select 1 from item where item_id = ?').get(x) !== undefined);
+  }
+  /** As kept: a row that changed has lost its id until it is posted again. */
+  private erasedSaidKept(): string[] {
+    let v: unknown;
+    try { v = JSON.parse(this.meta('erased_said') ?? '[]'); } catch { v = []; }
+    return (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string');
+  }
+  noteErasedSaid(itemId: string): void { this.setMeta('erased_said', JSON.stringify([...new Set([...this.erasedSaidKept(), itemId])])); }
+  /** The plane took this item after all: it is not erased there. */
+  dropErasedSaid(itemId: string): void { const s = this.erasedSaidKept(); if (s.includes(itemId)) this.setMeta('erased_said', JSON.stringify(s.filter((x) => x !== itemId))); }
+  /** Whether another item holds this ledger id: then an answer that gives it to `key` is not believed. */
+  idOfAnother(key: string, itemId: string): boolean { return this.db.prepare('select 1 from item where item_id = ? and key <> ?').get(itemId, key) !== undefined; }
+  /** X: marks for a forgotten author (by handle) and a forgotten post (by its text), so neither comes back as the post somebody else answers. */
+  private xAuthorKey(handle: string): string { return `x-author|${plainText(handle).replace(/^@/, '')}`; }
+  private xTextKey(text: string): string { return `x-text|${plainText(text)}`; }
+  /** Whether the post an X item answers is a forgotten person's. The person's own post never is. A handle decides when there is one. */
+  xPostForgotten(p: { readonly self: boolean; readonly text?: string; readonly handle?: string }): boolean {
+    if (p.self) return false;
+    return p.handle ? this.isForgotten(this.xAuthorKey(p.handle)) : p.text !== undefined && this.isForgotten(this.xTextKey(p.text));
+  }
+  /** Whether the kept body of an unanswered request names any of these. */
+  pendingNames(needles: readonly string[]): boolean {
+    if (!this.witnessed()) return false;
+    return this.pendingPosts().some((p) => { const t = JSON.stringify(this.getPending(p.post)?.body ?? null); return needles.some((n) => t.includes(n)); });
+  }
+  /**
+   * The tombstone's key: an HMAC under the content-hash key, which no key upgrade changes (`keys` change with the scheme,
+   * and a tombstone that stopped matching would let the item back in).
+   */
+  private forgottenMark(key: string): string { return blindIndex(this.hashKey, `forgotten-item/v1\n${key}`); }
+  isForgotten(key: string): boolean { return this.db.prepare('select 1 from forgotten where mark = ?').get(this.forgottenMark(key)) !== undefined; }
+  /** Remove these items and every row kept with them, and leave a tombstone each: one transaction. Then the file is rebuilt (`scrub`). */
+  forget(keys: readonly string[], now: Date, alsoMark: readonly string[] = []): void {
+    // X: their own post kept as the context of somebody else's reply to it. Read before anything goes.
+    const gone = keys.map((k) => this.get(k)).filter((i) => i !== null && i !== undefined && i.channel === 'x').map((i) => i!);
+    const xMarks = gone.flatMap((i) => [...(i.party.handle ? [this.xAuthorKey(i.party.handle)] : []), this.xTextKey(i.body)]);
+    const quotes = (this.db.prepare('select item_key from x_parent').all() as Array<{ item_key: string }>).map((r) => r.item_key).filter((k) => {
+      const p = keys.includes(k) ? null : this.xParent(k);
+      return !!p && !p.self && xMarks.includes(p.handle ? this.xAuthorKey(p.handle) : this.xTextKey(p.text));
+    });
+    this.db.exec('begin immediate');
+    try {
+      // `null`, not removed: a parent nobody knows is looked up on X again.
+      for (const k of quotes) {
+        this.setXParent(k, null, now);
+        const m = this.xMedia(k);
+        if (m) this.setXMedia(k, { own: m.own, parent: [] }, now);
+      }
+      const marks = [...new Set([...keys, ...xMarks, ...alsoMark])];
+      for (const key of marks) this.db.prepare('insert or ignore into forgotten (mark, at) values (?, ?)').run(this.forgottenMark(key), now.toISOString().slice(0, 10));
+      if (this.selfSeenKeys().some((k) => marks.includes(k))) this.setMeta('self_seen', JSON.stringify(this.selfSeenKeys().filter((k) => !marks.includes(k))));
+      for (const key of keys) {
+        this.db.prepare('delete from item where key = ?').run(key);
+        for (const t of PER_ITEM_TABLES) this.db.prepare(`delete from ${t} where item_key = ?`).run(key);
+      }
+      if (this.hasPins()) this.db.exec('delete from sender_pin where party_key not in (select party_key from item)');
+      if (this.meta('erased_said') !== null) this.setMeta('erased_said', JSON.stringify(this.erasedSaid()));
+      this.setMeta('scrub_owed', '1');
+      this.db.exec('commit');
+    } catch (e) { this.db.exec('rollback'); throw e; }
+    this.scrub();
+  }
+
   /** Rows kept per item beside the item itself, by table: for tests (does anything outlive its item?). */
   perItemRowCounts(): Record<string, number> {
     return Object.fromEntries(PER_ITEM_TABLES.map((t) => [t, Number((this.db.prepare(`select count(*) as n from ${t}`).get() as { n: number }).n)]));
@@ -1545,7 +1896,7 @@ export class Store {
   }
   /** A re-sent item the ledger has taken again: straight back to `ruled` with the ruling it holds (never through the ruler). */
   setRuledAgain(key: string, itemId: string) {
-    this.db.prepare(`update item set item_id = ?, state = 'ruled' where key = ? and ruling_enc is not null`).run(itemId, key);
+    this.db.prepare(`update item set item_id = ?, state = 'ruled', ever_posted = 1 where key = ? and ruling_enc is not null`).run(itemId, key);
   }
   /** The ledger lost a ruling whose item it still holds: the stored ruling is posted again. */
   witnessRerule(itemId: string): boolean {

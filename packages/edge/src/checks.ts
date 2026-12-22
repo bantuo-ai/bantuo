@@ -25,6 +25,23 @@ export function dneEntrySlug(entry: string): string | null {
   return profileSlugOf(href);
 }
 
+/** An X (or Twitter) address: `https://x.com/<handle>`, `x.com/<handle>`, `twitter.com/@<handle>/status/…`, any scheme or `www.`/`mobile.`. */
+const X_ADDRESS = /^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com(?:[/?#]|$)/i;
+const X_ADDRESS_HANDLE = /^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\/@?([A-Za-z0-9_]{1,15})(?:[/?#]|$)/i;
+/** First path segments on x.com that are pages, not people. */
+const X_NOT_HANDLES = new Set(['i', 'home', 'search', 'explore', 'notifications', 'messages', 'settings', 'intent', 'share', 'hashtag', 'compose', 'login', 'logout', 'signup', 'tos', 'privacy', 'bookmarks', 'lists', 'communities', 'jobs', 'premium', 'account', 'download']);
+
+/**
+ * The handle of a list entry written as an X profile address (lower case, no `@`), null for anything else (B8 review,
+ * 12/19: such an entry used to match nobody, so a `hold:` written as the link a person copies from X held no one).
+ */
+export function dneEntryXHandle(entry: string): string | null {
+  const m = X_ADDRESS_HANDLE.exec(entry.trim());
+  if (!m) return null;
+  const h = m[1]!.toLowerCase();
+  return X_NOT_HANDLES.has(h) ? null : h;
+}
+
 /**
  * A `hold:` entry (founder decision 2026-12-10): the person's items are HELD, not only tagged.
  * Kept inside `doNotEngage` rather than a key of its own because the config refuses unknown keys:
@@ -54,6 +71,8 @@ function dneKeys(list: readonly string[]): DneKeys {
   const slugs = new Set<string>(); const names = new Set<string>(); const plain = new Set<string>();
   for (const raw of list) {
     const entry = unprefixed(raw);
+    const xh = dneEntryXHandle(entry);
+    if (xh !== null) { plain.add(xh); slugs.add(xh); continue; }
     const slug = dneEntrySlug(entry);
     if (slug !== null) { slugs.add(slug); continue; }
     const p = norm(entry);
@@ -70,7 +89,7 @@ function dneKeys(list: readonly string[]): DneKeys {
 export interface DneMore { readonly names?: ReadonlyArray<string | null | undefined>; readonly profiles?: ReadonlyArray<string | null | undefined> }
 
 function matches(k: DneKeys, item: Pick<RawItem, 'party'>, more: DneMore): boolean {
-  const names = [item.party.name, item.party.handle, ...(more.names ?? [])].filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+  const names = [item.party.name, item.party.handle, item.party.address, ...(more.names ?? [])].filter((v): v is string => typeof v === 'string' && v.trim() !== '');
   if (names.some((v) => k.plain.has(norm(v)) || k.names.has(nameKey(v)) || k.slugs.has(norm(v)))) return true;
   const profiles = [item.party.profileUrl, ...(more.profiles ?? [])];
   return profiles.some((h) => { const s = profileSlugOf(h); return s !== null && k.slugs.has(s); });
@@ -78,7 +97,8 @@ function matches(k: DneKeys, item: Pick<RawItem, 'party'>, more: DneMore): boole
 
 /**
  * Whether a party is on the do-not-engage list (any entry, `hold:` entries too). An entry may be
- * a display name, a handle (`@id` or `id`) or a profile address (any form `dneEntrySlug` reads).
+ * a display name, a handle (`@id` or `id`) or a profile address (any form `dneEntrySlug` reads, or an X address
+ * `dneEntryXHandle` reads).
  * Names are compared whole, as written (case and spacing aside) and as the skip list keys them
  * (a trailing parenthetical such as a pronoun off; Cyrillic and Greek look-alikes folded).
  * Profile ids are compared with the item's `profileUrl` and, for a dm, the stored
@@ -102,6 +122,8 @@ export function onDoNotEngageHold(item: Pick<RawItem, 'party'>, list: readonly s
 export function dneDeadEntries(list: readonly string[]): number {
   return list.filter((raw) => {
     const e = unprefixed(raw).trim();
+    if (dneEntryXHandle(e) !== null) return false;
+    if (X_ADDRESS.test(e)) return true;
     const slug = dneEntrySlug(e);
     if (slug !== null) return /^acoa[a-z0-9_-]{20,}$/.test(slug);
     return /linkedin\.|(?:^|\/)in\//i.test(e) || e === '';

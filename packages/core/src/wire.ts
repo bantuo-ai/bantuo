@@ -1,3 +1,4 @@
+import { X_USER_ID } from './party-ref.ts';
 import { z } from 'zod';
 import { CHANNELS, DECISION_TYPE, SEGMENT, UUID, decisionTypeId, type DecisionTypeId } from './ids.ts';
 import { HEX256, hashCanonical, type Hex256 } from './hash.ts';
@@ -126,6 +127,13 @@ export const PartyKeys = z.strictObject({
   handle: z.string().max(128).optional(),
   address: z.string().max(320).optional(),
   profileUrl: z.url().max(512).optional(),
+  /**
+   * X only (party-keys plan P1, 12/20): the numeric author id X gives the post: the one stable identity of an X party
+   * (`partyIdentityInput`), unlike the handle, which is renamed and reused. Content, like every party key; never shown on
+   * a card. A ledger built before the field refuses a digest that carries it (strict), so an edge sends it only when the
+   * sweep plan says `capabilities.partyAuthorId`.
+   */
+  authorId: z.string().regex(X_USER_ID).optional(),
 });
 
 /** A version as `x.y.z` (numbers only: no pre-release or build suffix). */
@@ -484,9 +492,11 @@ export function itemDigestTextLength(d: { readonly excerpt?: string | undefined;
   return n;
 }
 
-const itemTextWithinTotal = (d: Parameters<typeof itemDigestTextLength>[0], ctx: z.RefinementCtx) => {
+const itemTextWithinTotal = (d: Parameters<typeof itemDigestTextLength>[0] & { channel?: string; party?: { authorId?: string | undefined } }, ctx: z.RefinementCtx) => {
   const n = itemDigestTextLength(d);
   if (n > CAPS.itemText) ctx.addIssue({ code: 'custom', message: `the digest carries ${n} characters of text; at most ${CAPS.itemText} per item (excerpt, spans and fields together)`, path: ['spans'] });
+  // Party keys P1 (12/20): an author id is X's; on any other channel it is refused.
+  if (d.party?.authorId !== undefined && d.channel !== 'x') ctx.addIssue({ code: 'custom', message: 'party.authorId is an X author id: only on an X item', path: ['party', 'authorId'] });
 };
 
 /** The only item fields that leave the edge. Spans, fields and party keys are content. */
@@ -793,6 +803,16 @@ export type DraftMark = z.infer<typeof DraftMark>;
  *     text (a character of `DISPLAY_TEXT_FORBIDDEN`, or too many combining marks on a base);
  *   - `MARK_SOURCES_TOO_LONG`: the marks' quoted sources are over CAPS.markSourceChars
  *     characters together.
+ * The alternate draft (X parity, 12/16: the console offers a second version of an X reply) is
+ * checked by the same rules as the draft, on its own text and its own marks, with the same
+ * codes (the issue's path says `altDraft` or `altDraftMarks`), and three of its own:
+ *   - `ALT_WITHOUT_DRAFT`: `altDraft` or `altDraftMarks` on a ruling with no `draft` (an
+ *     alternate is a second choice beside a draft, never the only one);
+ *   - `ALT_WITHOUT_MARKS`: `altDraft` without `altDraftMarks`, or marks without the alternate:
+ *     an alternate goes only with its claims checked;
+ *   - `ALT_SAME_AS_DRAFT`: the alternate is the draft again (`sameDraftText`).
+ * `MARK_SOURCES_TOO_LONG` counts the draft's and the alternate's quoted sources together: one
+ * CAPS.markSourceChars per ruling, whatever it carries.
  * The plane adds one of its own, per ruling: `DRAFT_ON_HELD_ITEM`.
  */
 export const DRAFT_CHECK_CODES = [
@@ -800,6 +820,7 @@ export const DRAFT_CHECK_CODES = [
   'MARKS_NOT_SORTED', 'MARK_OVERLAP', 'CONTEXT_NOTE_TOO_LONG', 'CONTEXT_NOTE_FORBIDDEN_CHARACTER',
   'CONTEXT_NOTE_WHITE_SPACE', 'CONTEXT_NOTE_COMBINING_MARKS', 'DRAFT_FORBIDDEN_CHARACTER', 'MARK_SOURCE_FORBIDDEN_CHARACTER',
   'DRAFT_COMBINING_MARKS', 'MARK_SOURCES_TOO_LONG',
+  'ALT_WITHOUT_DRAFT', 'ALT_WITHOUT_MARKS', 'ALT_SAME_AS_DRAFT',
 ] as const;
 export type DraftCheckCode = (typeof DRAFT_CHECK_CODES)[number];
 
@@ -856,6 +877,15 @@ export function checkMarkSources(marks: readonly Pick<DraftMark, 'source'>[]): {
   return null;
 }
 
+/**
+ * Whether two drafts say the same thing word for word: equal once white space is collapsed,
+ * the ends trimmed and letters lower-cased. An alternate that is the draft again is no choice.
+ */
+export function sameDraftText(a: string, b: string): boolean {
+  const norm = (s: string) => s.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase();
+  return norm(a) === norm(b);
+}
+
 /** The claims marked as having no source, as the draft's own text, in order. */
 export function unsourcedClaims(draft: string, marks: readonly DraftMark[]): string[] {
   return marks.filter((m) => m.source.kind === 'none').map((m) => draft.slice(m.start, m.end));
@@ -882,11 +912,39 @@ export const Ruling = z.strictObject({
    * draft's claims were not checked. Present and empty: checked, and no claim was found.
    */
   draftMarks: z.array(DraftMark).max(CAPS.draftMarks).optional(),
+  /**
+   * X parity (12/16): a second version of the reply the person may send instead, written by the
+   * same drafter call and checked like the draft, on its own (`ALT_*` codes above). Content, like
+   * the draft: it lives in the ruling's encrypted content and in no payload field. Absent on every
+   * ruling that has none, so such a ruling is exactly what it was.
+   */
+  altDraft: z.string().max(CAPS.draft).optional(),
+  /** The alternate's marks, as `draftMarks` are the draft's. Required with `altDraft`. */
+  altDraftMarks: z.array(DraftMark).max(CAPS.draftMarks).optional(),
 }).superRefine((r, ctx) => {
   // Each issue's message is its DraftCheckCode: a constant, never content.
   const issue = (code: DraftCheckCode, path: PropertyKey[]) => ctx.addIssue({ code: 'custom', message: code, path });
   if (r.answer === 'null') {
-    for (const k of ['draft', 'contextNote', 'draftMarks'] as const) if (r[k] !== undefined) issue('DRAFT_WITHOUT_RULING', [k]);
+    for (const k of ['draft', 'contextNote', 'draftMarks', 'altDraft', 'altDraftMarks'] as const) if (r[k] !== undefined) issue('DRAFT_WITHOUT_RULING', [k]);
+  }
+  if (r.altDraft !== undefined || r.altDraftMarks !== undefined) {
+    if (r.draft === undefined) issue('ALT_WITHOUT_DRAFT', [r.altDraft !== undefined ? 'altDraft' : 'altDraftMarks']);
+    if ((r.altDraft === undefined) !== (r.altDraftMarks === undefined)) issue('ALT_WITHOUT_MARKS', [r.altDraft !== undefined ? 'altDraft' : 'altDraftMarks']);
+  }
+  if (r.altDraft !== undefined) {
+    const bad = checkDraft(r.altDraft);
+    if (bad) issue(bad.code, ['altDraft']);
+    if (r.draft !== undefined && sameDraftText(r.draft, r.altDraft)) issue('ALT_SAME_AS_DRAFT', ['altDraft']);
+    if (r.altDraftMarks !== undefined) {
+      // One cap on the other person's quoted words per ruling (review of #12932): the draft's and the alternate's marks
+      // TOGETHER, so an alternate never doubles what a ruling may quote. A failure inside the draft's own marks is the
+      // draft's issue (reported above); one at or past the alternate's first mark is the alternate's.
+      const own = r.draftMarks?.length ?? 0;
+      const src = checkMarkSources([...(r.draftMarks ?? []), ...r.altDraftMarks]);
+      if (src && src.index >= own) issue(src.code, ['altDraftMarks', src.index - own, 'source', 'text']);
+      const marks = checkDraftMarks(r.altDraft, r.altDraftMarks);
+      if (marks) issue(marks.code, ['altDraftMarks', marks.index]);
+    }
   }
   if (r.contextNote !== undefined) {
     const bad = checkContextNote(r.contextNote);
@@ -1014,6 +1072,25 @@ export type CardClose = z.infer<typeof CardClose>;
 export const CardClosesPost = z.strictObject({ closes: z.array(CardClose).min(1).max(CARD_CLOSES_PER_POST) })
   .refine((b) => new Set(b.closes.map((c) => c.itemId)).size === b.closes.length, { message: 'an item is named once', path: ['closes'] });
 export type CardClosesPost = z.infer<typeof CardClosesPost>;
+/**
+ * Reply proof (12/16, founder: "match the console's"): the edge says, for an X item he answered on X himself, where his
+ * reply is and whether he edited it. A CARD NOTE on the plane, not a ledger event: no vocabulary version, nothing the
+ * verifier reads, and nothing in the log. Not a witnessed route. Built from read 5 (his own replies), no new X read.
+ */
+export const CARD_PROOFS_ROUTE = '/v1/cards/proof';
+/** At most this many items in one `POST /v1/cards/proof`. */
+export const CARD_PROOFS_PER_POST = 100;
+/**
+ * The link to HIS OWN reply, and nothing else: `https://x.com/<handle>/status/<status id>`, the handle 1 to 15 of
+ * `[A-Za-z0-9_]`, the id a snowflake (1 to 20 digits, no leading zero). No query, no fragment, no other host or path.
+ */
+export const X_REPLY_URL = /^https:\/\/x\.com\/[A-Za-z0-9_]{1,15}\/status\/[1-9][0-9]{0,19}$/;
+/** One proof: the plane's own item id, the link to his reply, and whether he edited it. Strict: nothing else rides in. */
+export const CardProof = z.strictObject({ itemId: uuid, url: z.string().max(64).regex(X_REPLY_URL), edited: z.boolean() });
+export type CardProof = z.infer<typeof CardProof>;
+export const CardProofsPost = z.strictObject({ proofs: z.array(CardProof).min(1).max(CARD_PROOFS_PER_POST) })
+  .refine((b) => new Set(b.proofs.map((c) => c.itemId)).size === b.proofs.length, { message: 'an item is named once', path: ['proofs'] });
+export type CardProofsPost = z.infer<typeof CardProofsPost>;
 /** Why a card was updated in place. */
 export const CARD_UPDATE_REASONS = ['ruling', 'held', 'released', 'changed'] as const;
 

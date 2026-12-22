@@ -1047,7 +1047,7 @@ describe('L4 and the guards that had no test', () => {
 
   it('`purge` takes an item\'s held-back count and its quoted-characters count with it (every per-item table)', () => {
     const s = new Store(':memory:', Buffer.alloc(32, 7));
-    expect([...PER_ITEM_TABLES]).toEqual(['thread', 'thread_message', 'thread_wait', 'thread_screen_hit', 'draft_wait', 'mark_source_use', 'outcome_watch', 'draft_snapshot', 'outcome_obs']);
+    expect([...PER_ITEM_TABLES]).toEqual(['thread', 'thread_message', 'thread_wait', 'thread_screen_hit', 'draft_wait', 'member_wait', 'party_keyed', 'mark_source_use', 'outcome_watch', 'draft_snapshot', 'outcome_obs', 'x_parent', 'x_media']);
     s.noteDraftWait('linkedin|gone');
     s.noteMarkSourceChars('linkedin|gone', 300, new Date(T0), new Date(0));
     s.markThreadWaiting('linkedin|gone', new Date(T0));

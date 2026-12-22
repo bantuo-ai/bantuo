@@ -153,6 +153,13 @@ export interface ThreadMessage {
   readonly deleted?: true;
   /** The message's whole text: an exact slice of the page text. */
   readonly text: string;
+  /**
+   * 12/19 (review of #13004, S3): the links the message's OWN text blocks show, as the structure names them (a link node
+   * whose name is a web address, reached from the message group only through plain text containers: never one inside a
+   * link card, a shared post, a nested preview or a heading). A name `read_page` cut is kept as its prefix plus `…`.
+   * Absent when there is none, and on messages stored before it was read.
+   */
+  readonly links?: readonly string[];
 }
 
 /** One conversation as read from its opened pane (T4 P2). Never an item: it belongs to a list row's item. */
@@ -169,6 +176,13 @@ export interface ThreadRead {
    * and refuses a later read for the same item that shows another profile or another thread id.
    */
   readonly participantHref: string;
+  /**
+   * Party keys P2 (12/20): the other party's LinkedIn MEMBER id (`ACoAA…`, 39 characters) with its case KEPT, from the pane
+   * title's link (and the participant's own message groups' links, which must agree). Absent when the title is a vanity
+   * link or the links name several member ids: never guessed. The edge keeps it sealed with the thread and, when the ledger
+   * takes it, sends it as the item's `party.profileUrl` (the input of its one stable identity).
+   */
+  readonly participantMemberId?: string;
   /** In the order the pane showed them (oldest first). */
   readonly messages: readonly ThreadMessage[];
   /**
@@ -252,11 +266,18 @@ export interface RawParty {
   /** A hard key, when the page gives one (rarely, from page text alone). */
   readonly handle?: string;
   /**
+   * The sender's email address (lower case), for the email pack: a hard key, read by the pack's code from the message's
+   * `sender` field (never by a model). The edge sends it as the digest's `party.address` (the card's "from" line).
+   */
+  readonly address?: string;
+  /**
    * The party's profile page, when the page gives one. The edge sends it only when it is
    * https on one of the manifest's `deepLinkHosts`; otherwise it is dropped. No LinkedIn
    * layout supplies one today.
    */
   readonly profileUrl?: string;
+  /** X only (12/20): the post's numeric author id, the party's one stable identity (`partyIdentityInput`); never the handle. */
+  readonly authorId?: string;
 }
 
 /** An item as a parser found it, before the edge normalizes and stores it. */

@@ -55,7 +55,8 @@ const day0 = {
     { from: 'self', day: 'DEC 7', time: '10:10 AM', text: 'RK-DNE-SELF Thanks for the note last week.' },
     { from: 'other', day: 'TODAY', time: '1:01 AM', text: 'RK-DNE-1 Could you send me the deck before Friday?' },
   ]),
-  ctrl: pane('Madeup Rekeyctrl', 'madeup-rekeyctrl-198', 8, [
+  // Party keys P2 (12/20): titled by a made-up member id, so the upgrade re-seals the thread's `member_enc` too.
+  ctrl: pane('Madeup Rekeyctrl', 'ACoAAMadeUpMemberIdForRekeyCtrl01234567', 8, [
     { from: 'self', day: 'TODAY', time: '1:30 AM', text: 'RK-CTRL-SELF Happy to compare notes on review queues.' },
     { from: 'other', day: 'TODAY', time: '2:02 AM', text: 'RK-CTRL-1 Could we move the walkthrough to next week?' },
   ]),
@@ -103,7 +104,7 @@ async function logical(x: Rig) {
       return {
         key: k, itemId: it.itemId, state: it.state, contentHash: it.contentHash, externalRef: it.externalRef, party: it.party, body: it.body,
         ruling, extract: it.extract, partyKeyIsItsParty: s.partyKey(it.party) === it.partyKey, bucket: s.senderBucketOf(it.partyKey),
-        thread: th && { threadId: th.threadId, participant: th.participant, href: th.participantHref, summary: th.summary, readFor: th.readFor, messages: th.messages.map((m) => ({ ord: m.ord, text: m.text, time: m.time, day: m.day, gapBefore: m.gapBefore })) },
+        thread: th && { threadId: th.threadId, participant: th.participant, href: th.participantHref, member: th.participantMemberId, summary: th.summary, readFor: th.readFor, messages: th.messages.map((m) => ({ ord: m.ord, text: m.text, time: m.time, day: m.day, gapBefore: m.gapBefore })) },
       };
     });
   } finally { s.close(); }
@@ -415,7 +416,7 @@ describe('GAP-198(e) follow-up L2: the guard covers every sealed column there is
       // Every sealed table has both triggers.
       const triggers = (db.prepare(`select name from sqlite_master where type = 'trigger' and name like 'key_scheme_2_%'`).all() as Array<{ name: string }>).map((t) => t.name);
       for (const t of Object.keys(sealed)) expect(triggers).toEqual(expect.arrayContaining([`key_scheme_2_${t}_insert`, `key_scheme_2_${t}_update`]));
-      expect(Object.keys(sealed).sort()).toEqual(['draft_snapshot', 'item', 'thread', 'thread_message', 'witness_pending']);
+      expect(Object.keys(sealed).sort()).toEqual(['draft_snapshot', 'item', 'thread', 'thread_message', 'witness_pending', 'x_media', 'x_parent']);
     } finally { db.close(); }
   });
 });

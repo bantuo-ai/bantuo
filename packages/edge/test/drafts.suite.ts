@@ -157,6 +157,17 @@ sdescribe('which items get a draft (P3.2, P3.4)', () => {
     expect(cliSummary(rep)).toContain('summarizer 1, drafter 1)');
     expect(rep.drafterPromptHash).toBe(DRAFTER_PROMPT_HASH);
   });
+  it('X parity (12/16): a ledger that takes an alternate changes nothing for LinkedIn: no alternate asked, none sent', async () => {
+    r = await rig({ scenario: { pages: pagesOf([ADA]) }, config: on(4), api: { altDraft: true } });
+    const rep = await r.run(MESSAGING_ONLY);
+    expect(rep.callsByStep).toEqual({ reader: 2, extractor: 1, ruler: 1, summarizer: 1, drafter: 1 });
+    const [d] = drafters(r);
+    expect(d!.prompt!.startsWith(DRAFTER_PROMPT)).toBe(true);
+    expect(d!.prompt).not.toContain('ALTERNATE.');
+    expect(rep.drafts).toBe(1);
+    expect(rep.altDrafts).toBeUndefined();
+    expect(r.api.requests.filter((q) => q.path === '/v1/rulings').some((q) => q.raw.includes('altDraft'))).toBe(false);
+  });
 
   it('no draft for a would-be skip, like or archive, for a `null` ruling, or for an invite or a follower', async () => {
     // The whole planted set, every dm and comment ruled `skip`: no drafter at all.
@@ -164,7 +175,7 @@ sdescribe('which items get a draft (P3.2, P3.4)', () => {
     const rep = await r.run();
     expect(rep.rulings).toBeGreaterThan(3);
     expect(drafters(r)).toEqual([]);
-    expect(rep.draftsSkipped).toEqual({ held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0, copied: 0 });
+    expect(rep.draftsSkipped).toEqual({ held: 0, doNotEngage: 0, inputScreened: 0, list: 0, budget: 0, noThread: 0, givenUp: 0, screened: 0, overCap: 0, overMarks: 0, failed: 0, notes: 0, rules: 0, copied: 0, xBotOrPlug: 0, xRepliedOnce: 0 });
     for (const x of rulingsPosted(r)) { expect(x.draft).toBeUndefined(); expect(x.contextNote).toBeUndefined(); expect(x.draftMarks).toBeUndefined(); }
     await r.close();
     // A ruler whose answer is not valid: the ruling is `null` (its would-be action is still `reply`), and nothing is drafted.

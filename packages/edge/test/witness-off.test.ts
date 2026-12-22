@@ -136,10 +136,14 @@ describe('witness.enabled off: the edge it was', () => {
    */
   const pinned = (sweeps: Fingerprint[], undo: { requests: (s: string) => string }) => ({
     requests: sweeps.map((s) => sha(undo.requests(s.requests))), files: sweeps.map((s) => sha(s.files.join('\n'))), schema: sha(oldSchema(sweeps[2]!.schema)),
-    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, '').replace(SELF_ROWS, '').replace(THREAD_REASONS, ''))), printed: sweeps.map((s) => sha(s.printed.replace(SELF_ROWS_LINE, ''))),
+    record: sweeps.map((s) => sha(s.record.replace(GAP195_RUNS, '').replace(X_REPLIED_ONCE, '').replace(X_BOT_OR_PLUG, '').replace(GAP201_COPIED, '').replace(GAP201_NOTES_COPIED, '').replace(DNE_COUNTER, '').replace(B4_SKIPS, '').replace(B4_RULE_HITS, '').replace(SELF_ROWS, '').replace(THREAD_REASONS, ''))), printed: sweeps.map((s) => sha(s.printed.replace(SELF_ROWS_LINE, ''))),
   });
   /** GAP-195 (12/11): the run-record purge counter the run record gained. 0 here (no old run record). */
   const GAP195_RUNS = /\n {2}"runsPurged": 0,(?=\n)/;
+  /** 12/16 (X bots and plugs): the draft-skip counter for an X item code reads as a sure bot or plug. 0 here (no X item). Undone first: it follows `copied`. */
+  const X_BOT_OR_PLUG = /,\n {4}"xBotOrPlug": 0(?=\n {2}\})/;
+  /** 12/16 (X, already replied once): the draft-skip counter for a bot or plug author's next row. 0 here (no X item). Undone before `xBotOrPlug`: it follows it. */
+  const X_REPLIED_ONCE = /,\n {4}"xRepliedOnce": 0(?=\n {2}\})/;
   /** GAP-201 (12/11): the draft-skip counter for a draft that copied the other person's words. 0 with drafting off. */
   const GAP201_COPIED = /,\n {4}"copied": 0(?=\n {2}\})/;
   /** GAP-201 review (12/11): the counter of notes dropped for copying, right after `contextNotesCut`. 0 with drafting off. */
@@ -170,6 +174,31 @@ describe('witness.enabled off: the edge it was', () => {
   /** 1: the two new columns, as SQLite holds the item table's SQL; the new table (with the index SQLite makes for its key) and the trigger are rows of their own. */
   const SCHEME_COLUMN = ', hash_scheme integer not null default 1, hash_rev integer not null default 0';
   const NEW_OBJECTS = ['store_meta', 'sqlite_autoindex_store_meta_1', 'item_unkeyed_writer'];
+  /**
+   * 14 (12/20, party keys P2): the thread table's `member_enc` column (the participant's LinkedIn member id, sealed), the
+   * item table's `ever_posted` column, and the `member_wait` table. Not a witness change: every store made since has them,
+   * witnessing on or off. Taken out before any schema is compared; that they are there is asserted by itself.
+   */
+  // P3b (12/20, review of #13074): `party_keyed` (an item the ledger keyed to its party: its changed posts wait for the member id).
+  const P2_OBJECTS = ['member_wait', 'sqlite_autoindex_member_wait_1', 'party_keyed', 'sqlite_autoindex_party_keyed_1'];
+  const THREAD_MEMBER_COLUMN = ', member_enc blob';
+  const EVER_POSTED_COLUMN = ', ever_posted integer not null default 0';
+  /**
+   * 12 (12/15): the X parent-post table (`x_parent`: the post an X item answers, sealed, kept with the item), with the
+   * index SQLite makes for its key. Not a witness change and not the keyed hash's: every store made since has it,
+   * witnessing on or off. Taken out before any schema is compared; that it is there is asserted by itself. With it (12/16)
+   * the X image table (`x_media`: an X item's image addresses, sealed, kept with the item), the same way. And (12/22) the
+   * tombstones of `bantuo-edge forget` (`forgotten`), empty until the person runs it.
+   */
+  const X_OBJECTS = ['x_parent', 'sqlite_autoindex_x_parent_1', 'x_media', 'sqlite_autoindex_x_media_1', 'forgotten', 'sqlite_autoindex_forgotten_1', ...P2_OBJECTS];
+  const isX = (line: string) => X_OBJECTS.includes((JSON.parse(line) as { name: string }).name);
+  /**
+   * 13 (12/19, founder decision b): the thread table's `zone` column (the time zone of the reads that stored a thread).
+   * Not a witness change: every store made since has it, witnessing on or off. Taken out before any schema is compared;
+   * that it is there is asserted by itself.
+   */
+  const THREAD_ZONE_COLUMN = ', zone text';
+  const withoutX = (schema: string) => schema.split('\n').filter((line) => !isX(line)).join('\n').replace(THREAD_ZONE_COLUMN, '').replace(THREAD_MEMBER_COLUMN, '').replace(EVER_POSTED_COLUMN, '');
   const isNew = (line: string) => NEW_OBJECTS.includes((JSON.parse(line) as { name: string }).name);
   /**
    * 11 (GAP-198(e) fix round 1, 12/11): a NEW store is on key scheme 2, and so carries the guard that stops an older
@@ -177,9 +206,9 @@ describe('witness.enabled off: the edge it was', () => {
    * out of the schema before it is compared; that they are there is asserted by itself (`guardTriggers`).
    */
   const isGuard = (line: string) => (JSON.parse(line) as { name: string }).name.startsWith('key_scheme_2_');
-  const withoutGuard = (schema: string) => schema.split('\n').filter((line) => !isGuard(line)).join('\n');
+  const withoutGuard = (schema: string) => withoutX(schema).split('\n').filter((line) => !isGuard(line)).join('\n');
   const guardTriggers = (schema: string) => schema.split('\n').filter(isGuard).map((line) => (JSON.parse(line) as { name: string }).name).sort();
-  const GUARDS = ['draft_snapshot', 'item', 'thread', 'thread_message'].flatMap((t) => [`key_scheme_2_${t}_insert`, `key_scheme_2_${t}_update`]).sort();
+  const GUARDS = ['draft_snapshot', 'item', 'thread', 'thread_message', 'x_media', 'x_parent'].flatMap((t) => [`key_scheme_2_${t}_insert`, `key_scheme_2_${t}_update`]).sort();
   const oldSchema = (schema: string) => withoutGuard(schema).split('\n').filter((line) => !isNew(line)).join('\n').replace(SCHEME_COLUMN, '');
   /**
    * 10 (GAP-198(e), 12/11). THE SENDER BUCKET of a NEW store is made under the store key's `bucket` subkey, where the edge
@@ -256,10 +285,16 @@ describe('witness.enabled off: the edge it was', () => {
     expect(sweeps.map((s) => (s.requests.match(KEYED_WORD) ?? []).length)).toEqual([20, 0, 0]);
     expect(sweeps.map((s) => s.requests).join('\n').split('contentKeyed')).toHaveLength(21);
     expect(sweeps[2]!.schema.split(SCHEME_COLUMN)).toHaveLength(2);
+    expect(sweeps[2]!.schema.split(THREAD_ZONE_COLUMN)).toHaveLength(2);
+    expect(sweeps[2]!.schema.split(THREAD_MEMBER_COLUMN)).toHaveLength(2);
+    expect(sweeps[2]!.schema.split(EVER_POSTED_COLUMN)).toHaveLength(2);
+    expect(sweeps[2]!.schema.includes('"name":"member_wait"')).toBe(true);
+    expect(sweeps[2]!.schema.includes('"name":"party_keyed"')).toBe(true);
     // The trigger's own text names the two columns too; outside the new objects each is named once, in the item table.
     const rest = withoutGuard(sweeps[2]!.schema).split('\n').filter((line) => !isNew(line)).join('\n');
     expect([rest.split('hash_scheme').length, rest.split('hash_rev').length]).toEqual([2, 2]);
     expect(sweeps[2]!.schema.split('\n').filter(isNew).map((line) => (JSON.parse(line) as { type: string; name: string })).map((o) => `${o.type} ${o.name}`).sort()).toEqual(['index sqlite_autoindex_store_meta_1', 'table store_meta', 'trigger item_unkeyed_writer']);
+    expect(sweeps[2]!.schema.split('\n').filter(isX).map((line) => (JSON.parse(line) as { name: string }).name).sort()).toEqual([...X_OBJECTS].sort());
     // As they stand (but for the buckets, 10: a new store's are under the bucket subkey), sweep 1's requests and the schema are these (and only these two differ from the values above).
     expect({ requests: sweeps.map((s) => sha(undoBuckets(s.requests))), schema: sha(withoutGuard(sweeps[2]!.schema)) }).toEqual({ requests: [KEYED.requestsWithTheWord, MAIN.requests[1], MAIN.requests[2]], schema: KEYED.schema });
     expect(guardTriggers(sweeps[2]!.schema)).toEqual(GUARDS);

@@ -12,7 +12,7 @@
   "scripts": {
     "check": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -f dist/.built && tsc -p tsconfig.build.json && touch dist/.built",
     "vectors": "node --experimental-strip-types scripts/gen-vectors.ts"
   },
   "dependencies": {

@@ -9,7 +9,7 @@ import { sourcedBySelf } from '../src/draft-rules.ts';
 import { MemorySecrets, SECRET } from '../src/secrets.ts';
 import { sweep } from '../src/sweep.ts';
 import {
-  answerResources, bookSpend, readContinuations, readCursors, X_CONTINUE_FILE, X_CONTINUE_MAX, X_ANSWERED_FILE, X_SWEEP_SHARE, readX, spentThisMonth, X_CURSOR_FILE, X_POST_MAX, X_SPEND_FILE, xGet, xPack, xWeightedLength,
+  answerResources, bookSpend, proofHash, readAnswered, readContinuations, readCursors, X_CONTINUE_FILE, X_CONTINUE_MAX, X_ANSWERED_FILE, X_SWEEP_SHARE, readX, spentThisMonth, X_CURSOR_FILE, X_POST_MAX, X_SPEND_FILE, xGet, xPack, xWeightedLength,
 } from '../src/x-read.ts';
 import { plantedItems, rig, type Rig } from './harness.ts';
 import { codeChecks } from '../src/checks.ts';
@@ -17,7 +17,7 @@ import { storeKey } from '../src/secrets.ts';
 import { registerStoreBuild, Store } from '../src/store.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { parseConfig } from '../src/config.ts';
-import { CARD_CLOSES_ROUTE, manifestHash } from '@bantuo/core';
+import { CARD_CLOSES_ROUTE, CARD_PROOFS_ROUTE, manifestHash } from '@bantuo/core';
 import { linkedin } from '@bantuo/packs';
 
 // The X reader (12/14): plain code over the X API, through a fake fetch. Every handle, id and text is the pack's
@@ -36,10 +36,13 @@ type Route = (url: URL) => Response | Promise<Response>;
 function answerFor(read: x.XReadKind): unknown {
   // A lookup answers with the posts asked for and their parents: the mentions answer has both.
   if (read === 'own-replies') return x.PLANTED_X_OWN_REPLIES.answer;
+  // No quotes by default (the tests of read 6 route their own answer).
+  if (read === 'quotes') return { meta: { result_count: 0 } };
   return x.PLANTED_X_RESPONSES.find((r) => r.read === (read === 'lookup' ? 'mentions' : read))!.answer;
 }
 function readOf(url: URL): x.XReadKind {
   // His own timeline is read twice: originals only (own posts), and with his replies (own replies).
+  if (url.pathname.endsWith('/quote_tweets')) return 'quotes';
   return url.pathname === '/2/tweets' ? 'lookup' : url.pathname.endsWith('/tweets') ? (url.searchParams.get('exclude') === 'retweets' ? 'own-replies' : 'own-posts') : url.pathname.endsWith('/mentions') ? 'mentions' : 'search';
 }
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } });
@@ -99,15 +102,72 @@ describe('xGet: the only way out to X', () => {
 describe('readX', () => {
   it('reads own posts, mentions, then the search; returns the planted items; books the spend', async () => {
     const dir = tmp();
-    const f = fakeFetch();
+    const f = fakeFetch((u) => json(readOf(u) === 'quotes' ? x.PLANTED_X_QUOTES.answer : answerFor(readOf(u))));
     const out = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
-    expect(f.calls.map((c) => readOf(c.url))).toEqual(['own-posts', 'mentions', 'search', 'own-replies']);
-    expect(out.items.map((i) => i.kind).sort()).toEqual(['mention', 'quote', 'reply', 'reply', 'reply']);
-    expect(out.report).toMatchObject({ calls: 4, items: 5, truncated: 0, capUsd: 10 });
+    // Read 6: the quotes of each of his two originals (the untagged quote is found only there; the tagged one is one item).
+    expect(f.calls.map((c) => readOf(c.url))).toEqual(['own-posts', 'mentions', 'search', 'quotes', 'quotes', 'own-replies']);
+    expect(out.items.map((i) => i.kind).sort()).toEqual(['mention', 'quote', 'quote', 'reply', 'reply', 'reply']);
+    expect(out.report).toMatchObject({ calls: 6, items: 6, truncated: 0, capUsd: 10, quotes: { reads: 2, items: 1 } });
     expect(out.report.stop).toBeUndefined();
     expect(out.report.costUsd).toBeGreaterThan(0);
     expect(spentThisMonth(dir, NOW)).toBeCloseTo(out.report.costUsd, 6);
     expect(JSON.stringify(out.report)).not.toContain(TOKEN);
+  });
+  it('B8 review 12/19: read 4 picks the parent of a post that both replies and quotes by its stored kind', async () => {
+    const P = '1900000000000000001', MINE = '1900000000000000002', Q = '1900000000000000003';
+    const both = {
+      data: [{ id: Q, author_id: '42', text: 'madeup reply and quote', created_at: NOW.toISOString(), in_reply_to_user_id: '42', conversation_id: P,
+        referenced_tweets: [{ type: 'replied_to', id: P }, { type: 'quoted', id: MINE }] }],
+      includes: {
+        tweets: [{ id: P, author_id: '42', text: 'madeup third-party post' }, { id: MINE, author_id: SELF.selfId, text: 'madeup own post' }],
+        users: [{ id: '42', username: 'madeup_att', name: 'Madeup Att' }, { id: SELF.selfId, username: SELF.selfHandle, name: 'Me' }],
+      },
+    };
+    const go = async (kinds?: ReadonlyMap<string, x.XKind>) => {
+      const f = fakeFetch((u) => json(readOf(u) === 'lookup' ? both : { meta: { result_count: 0 } }));
+      return (await readX({ settings: SETTINGS, token: TOKEN, dataDir: tmp(), now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true, lookupIds: [Q], ...(kinds ? { lookupKinds: kinds } : {}) })).parents.get(Q);
+    };
+    expect(await go(new Map([[Q, 'quote']]))).toMatchObject({ text: 'madeup own post', self: true });
+    expect(await go(new Map([[Q, 'reply']]))).toMatchObject({ text: 'madeup third-party post', self: false });
+    expect(await go()).toBeUndefined();
+  });
+  it('read 6: a quotes read X refuses is its own line; the other reads, their cursors and read 5 go on', async () => {
+    const dir = tmp();
+    const f = fakeFetch((u) => (readOf(u) === 'quotes' ? json({ title: 'Forbidden' }, 403) : json(answerFor(readOf(u)))));
+    const out = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(f.calls.map((c) => readOf(c.url))).toEqual(['own-posts', 'mentions', 'search', 'quotes', 'own-replies']);
+    expect(out.report.stop).toBeUndefined();
+    expect(out.report.quotes).toEqual({ reads: 0, items: 0, failed: 'auth' });
+    expect(out.items).toHaveLength(5);
+    out.commitCursors();
+    expect(readCursors(dir)).toEqual({ mentions: x.PLANTED_X_IDS.myOwnReply, search: x.PLANTED_X_IDS.replyToMe, ownReplies: x.PLANTED_X_IDS.myReplyElsewhere });
+  });
+  it('read 6: X rate-limiting a quotes read ends the sweep\'s reading, as on any read', async () => {
+    const dir = tmp();
+    const f = fakeFetch((u) => (readOf(u) === 'quotes' ? json({}, 429) : json(answerFor(readOf(u)))));
+    const out = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(out.report.stop).toBe('rate_limited');
+    expect(f.calls.map((c) => readOf(c.url))).toEqual(['own-posts', 'mentions', 'search', 'quotes']);
+  });
+  it('read 6 runs after the continuations of cut reads (they have a deadline), before read 5', async () => {
+    const dir = tmp();
+    const later = x.plantedId(new Date(NOW.getTime() - 1_800_000), 77);
+    writeFileSync(join(dir, X_CONTINUE_FILE), JSON.stringify({ cuts: [{ read: 'mentions', path: x.xFirstRequests(SELF)[1]!.path, query: { ...x.xFirstRequests(SELF)[1]!.query }, untilId: later }] }));
+    const f = fakeFetch();
+    const out = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(f.calls.map((c) => readOf(c.url) + (c.url.searchParams.has('until_id') ? '+cont' : ''))).toEqual(['own-posts', 'mentions', 'search', 'mentions+cont', 'quotes', 'quotes', 'own-replies']);
+    expect(out.report.continued).toEqual({ read: 1, left: 0, dropped: 0 });
+  });
+  it('read 6: a quotes page the month\'s cap cannot hold stops the quotes only; read 5 still runs (review of #12907)', async () => {
+    const dir = tmp();
+    bookSpend(dir, NOW, 8.0);
+    // Something else spends during the search (another sweep's ledger, X's bill): the quotes page no longer fits.
+    const f = fakeFetch((u) => { if (readOf(u) === 'search') bookSpend(dir, NOW, 0.7); return json(answerFor(readOf(u))); });
+    const out = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: f.fetch, mayGo: () => true });
+    expect(f.calls.map((c) => readOf(c.url))).toEqual(['own-posts', 'mentions', 'search', 'own-replies']);
+    expect(out.report.stop).toBeUndefined();
+    expect(out.report.quotes).toEqual({ reads: 0, items: 0, failed: 'cap' });
+    expect(out.report.answered?.incomplete).toBeUndefined();
   });
   it('moves the cursors only when told, and the next read uses them', async () => {
     const dir = tmp();
@@ -404,7 +464,7 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     const rep = await run(r, f.fetch);
     expect(rep.stops).toEqual([]);
     expect(rep.status).toBe('ok');
-    expect(rep.x).toMatchObject({ calls: 4, items: 5, answered: { read: 2, known: 2, notPosted: 0, noDraft: 0, inQueue: 0 } });
+    expect(rep.x).toMatchObject({ calls: 6, items: 5, quotes: { reads: 2, items: 0 }, answered: { read: 2, known: 2, notPosted: 0, noDraft: 0, inQueue: 0 } });
     expect(rep.items.new).toBe(5);
     expect(r.log().filter((e) => e.kind === 'reader')).toHaveLength(0);
     expect(rep.pagesRead).toEqual([]);
@@ -418,12 +478,43 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     expect(rep.drafts).toBeGreaterThan(0);
     // The parent post reached the drafter (local), for the reply that answers it.
     expect(r.log().some((e) => e.kind === 'drafter' && e.prompt?.includes(OWN_POST_TEXT))).toBe(true);
-    expect(cliSummary(rep)).toMatch(/X: 4 call\(s\), 5 item\(s\)/);
+    expect(cliSummary(rep)).toMatch(/X: 6 call\(s\), 5 item\(s\)/);
     // The run record has no token either.
     const runs = readdirSync(join(r.config.dataDir, 'runs')).map((n) => readFileSync(join(r!.config.dataDir, 'runs', n), 'utf8')).join('');
     expect(runs).not.toContain(TOKEN);
     // The cursors moved (the items are stored); a second sweep asks X only for newer posts.
     expect(readCursors(r.config.dataDir).mentions).toBe(x.PLANTED_X_IDS.myOwnReply);
+  });
+  it('12/15: an item drafted a sweep later gets its parent from the store, sealed there, with no lookup; a hold added later still keeps it out', async () => {
+    r = await rig({ config: { x: SETTINGS, draft: { enabled: true } }, api: { failFirst: { '/v1/items': 3 } } });
+    r.secrets.set(SECRET.xToken, TOKEN);
+    const first = await run(r, fakeFetch().fetch);
+    expect(first.drafts).toBe(0);
+    // Kept sealed: the parent's words are not in the store file in the clear.
+    expect(readFileSync(join(r.config.dataDir, 'store.sqlite')).includes(Buffer.from(OWN_POST_TEXT))).toBe(false);
+    const f2 = fakeFetch((u) => (readOf(u) === 'lookup' ? json(answerFor('lookup')) : json({ meta: { result_count: 0 } })));
+    const second = await run(r, f2.fetch);
+    // Only the item whose read showed no parent is looked up (a mention: read 4 may still find a quoted post for it).
+    expect(second.x?.lookup?.ids).toBe(1);
+    expect(f2.calls.filter((c) => readOf(c.url) === 'lookup')).toHaveLength(1);
+    expect(second.drafts).toBeGreaterThan(0);
+    // After a whole lookup every stored item has a known parent, or a known "none": none is looked up again.
+    const store = new Store(join(r.config.dataDir, 'store.sqlite'), await storeKey(r.secrets), NOW);
+    const keys = (['new', 'extracted', 'ruled', 'posted', 'done', 'held'] as const).flatMap((st) => store.keysInState(st, 'x'));
+    expect(keys.length).toBe(5);
+    expect(keys.every((k) => store.xParent(k) !== undefined)).toBe(true);
+    store.close();
+    expect(r.log().filter((e) => e.kind === 'drafter').some((e) => e.prompt?.includes(OWN_POST_TEXT))).toBe(true);
+    expect(r.api.requests.map((q) => q.raw).join('\n')).not.toContain(OWN_POST_TEXT);
+  });
+  it('12/15: a kept parent by someone put on the hold list after it was stored never reaches the drafter', async () => {
+    r = await rig({ config: { x: SETTINGS, draft: { enabled: true } }, api: { failFirst: { '/v1/items': 3 } } });
+    r.secrets.set(SECRET.xToken, TOKEN);
+    expect((await run(r, fakeFetch().fetch)).drafts).toBe(0);
+    r.config = { ...r.config, doNotEngage: ['hold:madeup_ana'] };
+    const second = await run(r, fakeFetch((u) => (readOf(u) === 'lookup' ? json(answerFor('lookup')) : json({ meta: { result_count: 0 } }))).fetch);
+    expect(second.drafts).toBeGreaterThan(0);
+    expect(r.log().some((e) => e.kind === 'drafter' && e.prompt?.includes('when the agent runs offline'))).toBe(false);
   });
   it('an item read in one sweep and drafted in the next still gets its parent post (read 4, by id)', async () => {
     // Sweep 1: the items are extracted, but their post fails: nothing is ruled or drafted.
@@ -432,6 +523,10 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     const first = await run(r, fakeFetch().fetch);
     expect(first.extracted).toBe(5);
     expect(first.drafts).toBe(0);
+    // A store from before 12/15 kept no parent: read 4 looks it up.
+    const db = new DatabaseSync(join(r.config.dataDir, 'store.sqlite'));
+    db.exec('delete from x_parent');
+    db.close();
     // Sweep 2: X has nothing new (empty reads); the lookup of the waiting items gives their parents back.
     const f2 = fakeFetch((u) => (readOf(u) === 'lookup' ? json(answerFor('lookup')) : json({ meta: { result_count: 0 } })));
     const second = await run(r, f2.fetch);
@@ -476,6 +571,16 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     expect(r.log().some((e) => e.kind === 'drafter' && e.prompt?.includes('when the agent runs offline'))).toBe(false);
     // His own post is still context for the replies to it.
     expect(r.log().some((e) => e.kind === 'drafter' && e.prompt?.includes(OWN_POST_TEXT))).toBe(true);
+  });
+  it('B8 review 12/19: a hold entry written as an X address holds that person too (it used to match nobody)', async () => {
+    for (const entry of ['hold:https://x.com/madeup_Ana', 'hold:twitter.com/@madeup_ana/status/1']) {
+      r = await rig({ config: { x: SETTINGS, draft: { enabled: true }, doNotEngage: [entry] } });
+      r.secrets.set(SECRET.xToken, TOKEN);
+      const rep = await run(r, fakeFetch().fetch);
+      expect(rep.drafts, entry).toBeGreaterThan(0);
+      expect(r.log().some((e) => e.kind === 'drafter' && e.prompt?.includes('when the agent runs offline')), entry).toBe(false);
+      expect(cliSummary(rep), entry).not.toContain('can match nothing');
+    }
   });
   it('an X sweep never touches another channel\'s items left in the store, and does not crash on them', async () => {
     r = await rig({ config: { x: SETTINGS } });
@@ -790,6 +895,129 @@ describe('sweep --channel x, end to end (fake plane, fake claude, fake X)', () =
     expect(r!.api.requests.some((q) => q.path === CARD_CLOSES_ROUTE)).toBe(false);
     expect(second.x?.answered).toMatchObject({ inQueue: waiting.length });
     expect(second.notices).toContain(`${waiting.length} X card(s) already in the queue are replies you have answered on X yourself: mark them done (the plane cannot close them from here yet)`);
+  });
+  // Reply proof (12/16): a card note on the plane: a link to his own reply and an edited flag, from read 5.
+  const proofBodies = () => r!.api.requests.filter((q) => q.path === CARD_PROOFS_ROUTE).map((q) => JSON.parse(q.raw) as { proofs: Array<Record<string, unknown>> });
+  /** His replies as `answering` makes them: the reply to the i-th id, `edit` naming the ones he edited (their newest version). */
+  const answeringEdited = (answered: readonly string[], edit: ReadonlySet<number>) => fakeFetch((u) => {
+    if (readOf(u) === 'lookup') return json(answerFor('lookup'));
+    if (readOf(u) !== 'own-replies') return json({ meta: { result_count: 0 } });
+    const data = answered.map((id, i) => {
+      const first = x.plantedOwnReply(id, new Date(NOW.getTime() - (10 + i) * 60_000), 500 + i);
+      if (!edit.has(i)) return first;
+      const newest = x.plantedId(new Date(NOW.getTime() - (5 + i) * 60_000), 800 + i);
+      return { ...first, id: newest, edit_history_tweet_ids: [first['id'], newest] };
+    });
+    return json({ data, meta: { result_count: data.length } });
+  });
+  const replyIdOf = (i: number) => x.plantedId(new Date(NOW.getTime() - (10 + i) * 60_000), 500 + i);
+
+  it('GUARD: reply proof: each answered card gets the link to HIS reply and the flag, once; nothing else rides in', async () => {
+    const { waiting, ids } = await waitingCards({ cardClose: {}, cardProof: {} });
+    expect(proofBodies()).toEqual([]);
+    const second = await run(r!, quiet(ids).fetch);
+    const s = await openStore(r!);
+    const itemIds = waiting.map((it) => s.get(it.key)!.itemId!);
+    s.close();
+    const bodies = proofBodies();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]!.proofs.sort((a, b) => String(a['itemId']).localeCompare(String(b['itemId'])))).toEqual(
+      ids.map((_, i) => ({ itemId: itemIds[i], url: `https://x.com/${SELF.selfHandle}/status/${replyIdOf(i)}`, edited: false }))
+        .sort((a, b) => String(a.itemId).localeCompare(String(b.itemId))));
+    // After the close: the plane's own rulings and closes went first.
+    const paths = r!.api.requests.map((q) => q.path);
+    expect(paths.indexOf(CARD_CLOSES_ROUTE)).toBeLessThan(paths.indexOf(CARD_PROOFS_ROUTE));
+    // No text, no X id but his reply's, no other handle, no keyed ref.
+    const raw = r!.api.requests.filter((q) => q.path === CARD_PROOFS_ROUTE).map((q) => q.raw).join('\n');
+    for (const id of ids) expect(raw).not.toContain(id);
+    for (const it of waiting) { expect(raw).not.toContain(it.externalRef); expect(raw).not.toContain(it.body.slice(0, 20)); if (it.party.handle) expect(raw).not.toContain(it.party.handle); }
+    expect(raw).not.toContain('his answer');
+    expect(raw).not.toContain(SELF.selfId);
+    const statusIds = [...raw.matchAll(/\d{15,}/g)].map((m) => m[0]);
+    expect(new Set(statusIds)).toEqual(new Set(ids.map((_, i) => replyIdOf(i))));
+    const handles = [...raw.matchAll(/x\.com\/([A-Za-z0-9_]+)\//g)].map((m) => m[1]);
+    expect(new Set(handles)).toEqual(new Set([SELF.selfHandle]));
+    expect(second.x?.answered?.proofs).toEqual({ sent: waiting.length, failed: 0 });
+    expect(cliSummary(second)).toContain(`${waiting.length} link(s) to your reply sent to the plane`);
+    // Recorded: the next sweep sends nothing.
+    const third = await run(r!, quiet(ids).fetch);
+    expect(proofBodies()).toHaveLength(1);
+    expect(third.x?.answered?.proofs).toBeUndefined();
+    const file = JSON.parse(readFileSync(join(r!.config.dataDir, X_ANSWERED_FILE), 'utf8')) as { refs: Record<string, { proofSent?: string }> };
+    expect(Object.values(file.refs).filter((e) => e.proofSent !== undefined)).toHaveLength(waiting.length);
+  });
+
+  it('GUARD: reply proof: sent again only when his reply or its edited flag changes', async () => {
+    const { waiting, ids } = await waitingCards({ cardClose: {}, cardProof: {} });
+    await run(r!, answeringEdited(ids, new Set()).fetch);
+    expect(proofBodies()).toHaveLength(1);
+    await run(r!, answeringEdited(ids, new Set()).fetch);
+    expect(proofBodies()).toHaveLength(1);
+    // He edits his first reply: that card alone, with the newest version's link and the flag.
+    const edited = await run(r!, answeringEdited(ids, new Set([0])).fetch);
+    expect(proofBodies()).toHaveLength(2);
+    const s = await openStore(r!);
+    const first = s.get(waiting[0]!.key)!.itemId!;
+    s.close();
+    const newest = x.plantedId(new Date(NOW.getTime() - 5 * 60_000), 800);
+    expect(proofBodies()[1]).toEqual({ proofs: [{ itemId: first, url: `https://x.com/${SELF.selfHandle}/status/${newest}`, edited: true }] });
+    expect(r!.api.proofs.get(first)).toEqual({ url: `https://x.com/${SELF.selfHandle}/status/${newest}`, edited: true });
+    expect(edited.x?.answered?.proofs).toEqual({ sent: 1, failed: 0 });
+    await run(r!, answeringEdited(ids, new Set([0])).fetch);
+    expect(proofBodies()).toHaveLength(2);
+  });
+
+  it('reply proof: a post that fails is a notice; recorded nowhere; sent again by the next sweep. One the plane does not know is not sent again', async () => {
+    const { waiting, ids } = await waitingCards({ cardClose: {}, cardProof: {} });
+    r!.api.opts = { ...r!.api.opts, failFirst: { [CARD_PROOFS_ROUTE]: 99 } };
+    const second = await run(r!, quiet(ids).fetch);
+    expect(second.status).not.toBe('refused');
+    expect(second.x?.answered?.proofs).toEqual({ sent: 0, failed: waiting.length });
+    expect(second.notices).toContain(`the link to your reply on X for ${waiting.length} card(s) did not reach the plane (UNAVAILABLE): sent again by the next sweep`);
+    // The close went through all the same.
+    expect(second.x?.answered).toMatchObject({ closed: waiting.length });
+    expect(r!.api.proofs.size).toBe(0);
+    const s = await openStore(r!);
+    const gone = s.get(waiting[0]!.key)!.itemId!;
+    s.close();
+    r!.api.opts = { ...r!.api.opts, failFirst: {}, cardProof: { reject: (id) => (id === gone ? 'UNKNOWN_ITEM' : null) } };
+    const third = await run(r!, quiet(ids).fetch);
+    expect(third.x?.answered?.proofs).toEqual({ sent: waiting.length - 1, failed: 0 });
+    const n = proofBodies().length;
+    await run(r!, quiet(ids).fetch);
+    expect(proofBodies()).toHaveLength(n);
+  });
+
+  it('reply proof: a ledger without it is sent nothing', async () => {
+    const { ids } = await waitingCards({ cardClose: {} });
+    const second = await run(r!, quiet(ids).fetch);
+    expect(r!.api.requests.some((q) => q.path === CARD_PROOFS_ROUTE)).toBe(false);
+    expect(second.x?.answered?.proofs).toBeUndefined();
+    expect(second.x?.answered?.closed).toBeGreaterThan(0);
+  });
+
+  it('reply proof: an x-answered.json written before it still loads; read 5 then adds his reply\'s id and flag', async () => {
+    const dir = tmp();
+    const k1 = REF('x-post', x.PLANTED_X_IDS.othersRoot);
+    const k2 = REF('x-post', x.PLANTED_X_IDS.someoneElsesReply);
+    const old = { refs: {
+      [k1]: { at: x.snowflakeTime(x.PLANTED_X_IDS.myReplyElsewhere)!.toISOString(), told: true, closedFor: 'a'.repeat(64) },
+      [k2]: { at: new Date(NOW.getTime() - 3_600_000).toISOString() },
+    } };
+    writeFileSync(join(dir, X_ANSWERED_FILE), JSON.stringify(old));
+    const before = readAnswered(dir, NOW);
+    expect(before.get(k1)).toEqual({ at: old.refs[k1]!.at, told: true, closedFor: 'a'.repeat(64) });
+    expect(before.get(k2)).toEqual({ at: old.refs[k2]!.at });
+    // A bad id or hash in the file is dropped, the entry kept.
+    writeFileSync(join(dir, X_ANSWERED_FILE), JSON.stringify({ refs: { [k2]: { at: old.refs[k2]!.at, replyId: 'x1', edited: true, proofSent: 'nope' } } }));
+    expect(readAnswered(dir, NOW).get(k2)).toEqual({ at: old.refs[k2]!.at });
+    writeFileSync(join(dir, X_ANSWERED_FILE), JSON.stringify(old));
+    const out = await readX({ settings: SETTINGS, token: TOKEN, dataDir: dir, now: NOW, ref: REF, fetch: fakeFetch((u) => (readOf(u) === 'own-replies' ? json(answerFor('own-replies')) : json({ meta: { result_count: 0 } }))).fetch, mayGo: () => true });
+    // The same answer read again: its time stays, its flags stay, and it gains his reply's id.
+    expect(out.answered.get(k1)).toEqual({ at: old.refs[k1]!.at, told: true, closedFor: 'a'.repeat(64), replyId: x.PLANTED_X_IDS.myReplyElsewhere, edited: false });
+    expect(readAnswered(dir, NOW).get(k1)).toMatchObject({ replyId: x.PLANTED_X_IDS.myReplyElsewhere, edited: false });
+    out.markProofSent([[k1, proofHash('00000000-0000-4000-8000-000000000001', 'https://x.com/madeup_self/status/1', false)]]);
+    expect(readAnswered(dir, NOW).get(k1)?.proofSent).toMatch(/^[0-9a-f]{64}$/);
   });
   it('his answer read in one sweep, the reply itself first read in a later one: still recognized', async () => {
     r = await rig({ config: { x: SETTINGS, draft: { enabled: true } } });

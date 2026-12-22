@@ -38,6 +38,8 @@ export const PLANTED_X_IDS = {
   /** A reply by someone else in his own timeline answer (it should never be one; if it is, it is not his answer). */
   notMine: plantedId(h(12), 23),
   myOldReply: plantedId(h(90), 24),
+  /** A quote of his post that does not tag him (only the quotes read finds it). */
+  untaggedQuote: plantedId(h(6), 25),
 } as const;
 
 const SELF = PLANTED_X_SELF.selfId;
@@ -48,6 +50,10 @@ const users = [
   { id: '2000000003', name: 'Cy Demo', username: 'cy_demo' },
   { id: '2000000004', name: 'Dee Test', username: 'dee_test' },
 ];
+/** The planted reply's image (made up): what the drafter is shown, by way of the edge's image fetch. */
+export const PLANTED_X_IMAGE_URL = 'https://pbs.twimg.com/media/MadeupPlantedImg01.jpg';
+export const PLANTED_X_IMAGE_ALT = 'Planted: a bar chart of receipts checked per day.';
+const PLANTED_X_MEDIA = { media_key: '3_1', type: 'photo', url: PLANTED_X_IMAGE_URL, alt_text: PLANTED_X_IMAGE_ALT };
 const ownPostText = 'Planted: every agent action should leave a receipt you can check later.';
 
 export const PLANTED_X_RESPONSES: readonly XResponse[] = [
@@ -75,6 +81,8 @@ export const PLANTED_X_RESPONSES: readonly XResponse[] = [
       includes: {
         users,
         tweets: [{ id: PLANTED_OWN_POST, text: ownPostText, author_id: SELF, conversation_id: PLANTED_OWN_POST }],
+        // The image of the reply with media (12/16): a made-up pbs.twimg.com path.
+        media: [PLANTED_X_MEDIA],
       },
       meta: { result_count: 9 },
     },
@@ -98,6 +106,22 @@ export const PLANTED_X_RESPONSES: readonly XResponse[] = [
     },
   },
 ];
+
+/**
+ * The quotes read (read 6) for his post: a quote that does not tag him, and the tagged quote the mentions read also has
+ * (one item, not two).
+ */
+export const PLANTED_X_QUOTES: XResponse = {
+  read: 'quotes',
+  answer: {
+    data: [
+      { id: PLANTED_X_IDS.untaggedQuote, text: 'Receipts for agents: the right idea.', author_id: '2000000004', conversation_id: PLANTED_X_IDS.untaggedQuote, referenced_tweets: [{ type: 'quoted', id: PLANTED_OWN_POST }] },
+      { id: PLANTED_X_IDS.quote, text: 'This, but for email too. @planted_self', author_id: '2000000003', conversation_id: PLANTED_X_IDS.quote, referenced_tweets: [{ type: 'quoted', id: PLANTED_OWN_POST }] },
+    ],
+    includes: { users, tweets: [{ id: PLANTED_OWN_POST, text: ownPostText, author_id: SELF, conversation_id: PLANTED_OWN_POST }] },
+    meta: { result_count: 2 },
+  },
+};
 
 /**
  * The own-replies read (read 5): his original, his reply to someone else's post, his quote of another, a post by someone

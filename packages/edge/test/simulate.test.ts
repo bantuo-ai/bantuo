@@ -226,3 +226,41 @@ describe('simulate: the offline pipeline over a planted corpus', () => {
     expect(g.log()).toHaveLength(0);
   });
 });
+
+describe('simulate: campaign context (12/19)', () => {
+  const INVITE = 'https://example.org/join';
+  const campaign = { markers: ['Placeholdr'], inviteLinks: [INVITE], ownLinks: [], optInPhrases: ['count me in'], stages: { invited: 'SIM-INVITED-8K Answer first.', optedIn: 'SIM-OPTED-8K Give the link again.' } };
+  /** Cara: you (invite), other, you (actual, link again), other, you (actual, no link), other (open). */
+  const CARA = pane('Cara Madeup', 3, [
+    { from: 'self', day: 'NOV 30', time: '4:44 PM', text: `Here is the list: ${INVITE}?c=ca1`, url: `${INVITE}?c=ca1` },
+    { from: 'other', day: 'NOV 30', time: '6:06 PM', text: 'count me in' },
+    { from: 'self', day: 'DEC 1', time: '9:15 AM', text: `Great, the link again: ${INVITE}?c=ca1`, url: `${INVITE}?c=ca1` },
+    { from: 'other', day: 'DEC 1', time: '9:30 AM', text: 'Done, signed.' },
+    { from: 'self', day: 'DEC 1', time: '9:45 AM', text: 'Thanks!' },
+    { from: 'other', day: 'DEC 2', time: '1:01 PM', text: 'When does it start?' },
+  ]);
+
+  it('--campaign-only runs only answered cut points the campaign places; counts by stage and link agreement', async () => {
+    r = await rig({ config: { draft: { enabled: true, rules: NO_RULES, campaign } }, scenario: { drafter: { draft: `Welcome. Your link: ${INVITE}?c=ca1`, claims: [], wants: 'w', stands: 's' } } });
+    writeFileSync(join(r.dir, 'scenario.json'), JSON.stringify(r.scenario));
+    const corpus = join(corpusRoot(r.config.dataDir), 'threads-20261213T100000Z-madeup');
+    writeCorpus(corpus, [ADA, CARA]);
+    const rep = await simulate({ config: r.config, corpusDir: corpus, now: () => NOW, campaignOnly: true });
+    // Ada has no campaign; Cara's open turn has no actual reply; at cut point 3 he had already sent the link again after her
+    // opt-in, so the stage is done (review of #13004, S1): only cut point 1 runs.
+    expect(rep.rows.map((x) => [x.conversation, x.k])).toEqual([[2, 1]]);
+    expect(rep.rows.every((x) => x.stage === 'optedIn')).toBe(true);
+    expect(rep.campaign!.stages).toEqual({ optedIn: 1 });
+    const c = rep.campaign!.drafts['optedIn']!;
+    expect(c).toMatchObject({ drafts: 1, draftInvite: 1, actualInvite: 1, bothInvite: 1, sameInvite: 1 });
+    const prompts = r.log().filter((e) => e.kind === 'drafter').map((e) => e.prompt!);
+    expect(prompts.every((p) => p.includes('SIM-OPTED-8K'))).toBe(true);
+  });
+
+  it('--campaign-only without draft.campaign is refused, and runs nothing', async () => {
+    const { rig: g, corpus } = await setup();
+    const rep = await simulate({ config: g.config, corpusDir: corpus, now: () => NOW, campaignOnly: true });
+    expect(rep.status).toBe('refused');
+    expect(rep.modelCalls).toBe(0);
+  });
+});

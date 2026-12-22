@@ -369,6 +369,8 @@ export function sourcedBySelf(hit: RuleHit, draftText: string, corpus: FactCorpu
   rest += sentence.slice(from);
   return corpus.messages.some((m) => {
     if (m.parent === true) return false;
+    // A link-only entry (campaign context) is no message: nothing in it allows an offer, a commitment or a date.
+    if (m.linkOnly === true) return false;
     if (m.by !== 'self') return false;
     const own = readsAs(m.text);
     return findWholeToken(own, hit.text) >= 0

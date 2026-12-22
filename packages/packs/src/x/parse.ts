@@ -20,12 +20,13 @@ interface XTweet {
   readonly referenced_tweets?: unknown;
   readonly attachments?: unknown;
   readonly note_tweet?: unknown;
+  readonly edit_history_tweet_ids?: unknown;
 }
 interface XUser { readonly id?: unknown; readonly name?: unknown; readonly username?: unknown }
 /** One answer of the X API v2, as much of it as the pack reads. */
 export interface XAnswer {
   readonly data?: unknown;
-  readonly includes?: { readonly users?: unknown; readonly tweets?: unknown };
+  readonly includes?: { readonly users?: unknown; readonly tweets?: unknown; readonly media?: unknown };
   readonly meta?: unknown;
 }
 
@@ -104,11 +105,30 @@ export function xOwnConversationIds(responses: readonly XResponse[]): string[] {
 }
 
 /**
+ * The post a post answers (B8 review, 12/19). With both a reply and a quote, `parseXReads` picks by the item's kind: the
+ * quoted post for a `quote`, the replied-to post otherwise. The caller passes the kind when it knows it (the items just
+ * parsed, or the stored items a lookup is for); without it the reply is taken only when it is to him (then the item is a
+ * reply, always), else none, so a third party's words or images are never shown as his quoted post's, nor the reverse.
+ * With one reference it is that one, as before (a mention that only quotes a third party's post has no parent in
+ * `parseXReads` but gets the quoted post here: accepted in the review of #12830, it is held by the hold list as any).
+ */
+function parentRefOf(t: XTweet, ctx: XReadContext, kind?: XKind): { type: string; id: string } | undefined {
+  const refs = refsOf(t);
+  const repliedTo = refs.find((x) => x.type === 'replied_to');
+  const quoted = refs.find((x) => x.type === 'quoted');
+  if (repliedTo && quoted) {
+    if (kind !== undefined) return kind === 'quote' ? quoted : repliedTo;
+    return str(t.in_reply_to_user_id) === ctx.selfId ? repliedTo : undefined;
+  }
+  return repliedTo ?? quoted;
+}
+
+/**
  * The parent posts a lookup answer gives (read 4): for each post in it, the post it replies to or quotes, keyed by the
  * post's own status id. The same checks as `parseXReads` on what is kept: a legal id, the parent's text, who wrote it.
  * Nothing here makes an item: the items are already stored.
  */
-export function xParentsOf(answer: unknown, ctx: XReadContext): Map<string, NonNullable<RawItem['inReplyTo']>> {
+export function xParentsOf(answer: unknown, ctx: XReadContext, kinds?: ReadonlyMap<string, XKind>): Map<string, NonNullable<RawItem['inReplyTo']>> {
   const out = new Map<string, NonNullable<RawItem['inReplyTo']>>();
   const a = (answer ?? {}) as XAnswer;
   const users = new Map<string, XUser>();
@@ -118,13 +138,89 @@ export function xParentsOf(answer: unknown, ctx: XReadContext): Map<string, NonN
   for (const t of arr(a.data) as XTweet[]) {
     const id = str(t?.id);
     if (!id || !X_ID.test(id)) continue;
-    const refs = refsOf(t);
-    const ref = refs.find((x) => x.type === 'replied_to') ?? refs.find((x) => x.type === 'quoted');
+    const ref = parentRefOf(t, ctx, kinds?.get(id));
     const parent = ref ? included.get(ref.id) : undefined;
     const text = parent ? bodyOf(parent) : undefined;
     if (text === undefined) continue;
     const handle = str(users.get(str(parent?.author_id) ?? '')?.username);
     out.set(id, { text, self: str(parent?.author_id) === ctx.selfId, ...(handle !== undefined && X_HANDLE.test(handle) ? { handle } : {}) });
+  }
+  return out;
+}
+
+/** One image of a post, for the drafter only (12/16): a `https://pbs.twimg.com/` address and its alt text. Never in a RawItem. */
+export interface XImage { readonly url: string; readonly alt?: string }
+/** The images of one post and of the post it answers or quotes (its parent), with who wrote the parent (for the hold list). */
+export interface XPostMedia {
+  readonly own: readonly XImage[];
+  readonly parent: readonly XImage[];
+  /** The parent's author: his own post (`self`), and its handle when the answer gave it. Present when `parent` is not empty. */
+  readonly parentBy?: { readonly self: boolean; readonly handle?: string };
+}
+/** Images kept per post (X allows four on a post). */
+export const X_IMAGES_PER_POST = 4;
+/** Alt text kept (code points). */
+export const X_ALT_MAX = 1_000;
+/**
+ * The only image addresses taken: X's media host, over https, no userinfo or port, a path under one of X's image folders
+ * (`/media/`, and the three video and GIF thumbnail folders) of plain path characters, no `..`, and a query only of X's own
+ * plain `name=value` pairs. Checked again by the edge before it fetches.
+ */
+const X_IMAGE_URL = /^https:\/\/pbs\.twimg\.com\/(?:media|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\/[A-Za-z0-9_\-/]{1,200}(?:\.(?:jpg|jpeg|png|webp|gif))?(?:\?[A-Za-z0-9_]{1,20}=[A-Za-z0-9_]{1,40}(?:&[A-Za-z0-9_]{1,20}=[A-Za-z0-9_]{1,40}){0,3})?$/;
+export function isXImageUrl(u: unknown): u is string {
+  if (typeof u !== 'string' || u.length > 400 || !X_IMAGE_URL.test(u) || u.includes('..') || u.includes('//', 8)) return false;
+  try {
+    const p = new URL(u);
+    return p.protocol === 'https:' && p.host === 'pbs.twimg.com' && p.port === '' && p.username === '' && p.password === '' && p.href === u;
+  } catch { return false; }
+}
+
+function imagesOf(t: XTweet | undefined, media: ReadonlyMap<string, unknown>): XImage[] {
+  const out: XImage[] = [];
+  if (!t || !t.attachments || typeof t.attachments !== 'object') return out;
+  for (const k of arr((t.attachments as { media_keys?: unknown }).media_keys)) {
+    if (out.length >= X_IMAGES_PER_POST) break;
+    const m = typeof k === 'string' ? media.get(k) : undefined;
+    if (!m || typeof m !== 'object') continue;
+    const type = str((m as { type?: unknown }).type);
+    // A photo by its own address; a video or a GIF by its still (the preview).
+    const url = type === 'photo' ? str((m as { url?: unknown }).url) : type === 'video' || type === 'animated_gif' ? str((m as { preview_image_url?: unknown }).preview_image_url) : undefined;
+    if (!isXImageUrl(url) || out.some((i) => i.url === url)) continue;
+    const alt = str((m as { alt_text?: unknown }).alt_text)?.trim();
+    out.push({ url, ...(alt ? { alt: cut(alt, X_ALT_MAX) } : {}) });
+  }
+  return out;
+}
+
+/**
+ * The images of each post in one answer (12/16), by the post's status id: its own (at most 4), and those of the post it
+ * replies to or quotes when that post is in the answer's `includes.tweets` and its media came with the answer. Only
+ * pbs.twimg.com addresses pass (`isXImageUrl`). A post with none is left out. Returned apart from the items, like
+ * parents: an image address never goes into a RawItem (the item crosses to the plane).
+ */
+export function xMediaOf(answer: unknown, ctx: XReadContext, kinds?: ReadonlyMap<string, XKind>): Map<string, XPostMedia> {
+  const out = new Map<string, XPostMedia>();
+  const a = (answer ?? {}) as XAnswer;
+  const media = new Map<string, unknown>();
+  const users = new Map<string, XUser>();
+  const included = new Map<string, XTweet>();
+  for (const m of arr(a.includes?.media)) { const k = m && typeof m === 'object' ? str((m as { media_key?: unknown }).media_key) : undefined; if (k) media.set(k, m); }
+  if (media.size === 0) return out;
+  for (const u of arr(a.includes?.users) as XUser[]) { const id = str(u?.id); if (id) users.set(id, u); }
+  for (const t of arr(a.includes?.tweets) as XTweet[]) { const id = str(t?.id); if (id) included.set(id, t); }
+  for (const t of arr(a.data) as XTweet[]) {
+    const id = str(t?.id);
+    if (!id || !X_ID.test(id)) continue;
+    const ref = parentRefOf(t, ctx, kinds?.get(id));
+    const parent = ref ? included.get(ref.id) : undefined;
+    const own = imagesOf(t, media);
+    const fromParent = imagesOf(parent, media);
+    if (own.length === 0 && fromParent.length === 0) continue;
+    const handle = str(users.get(str(parent?.author_id) ?? '')?.username);
+    out.set(id, {
+      own, parent: fromParent,
+      ...(fromParent.length ? { parentBy: { self: str(parent?.author_id) === ctx.selfId, ...(handle !== undefined && X_HANDLE.test(handle) ? { handle } : {}) } } : {}),
+    });
   }
   return out;
 }
@@ -147,7 +243,27 @@ export interface XReadsComplete { readonly mentions: boolean; readonly search: b
  * With `at`, each id's time is that of his newest answer to it. Nothing here becomes an item.
  */
 export function xAnsweredIds(responses: readonly XResponse[], ctx: XReadContext): Map<string, Date> {
-  const out = new Map<string, Date>();
+  return new Map([...xAnsweredReplies(responses, ctx)].map(([id, a]) => [id, a.at]));
+}
+
+/** His answer to one post (12/16, reply proof): when, which of his posts it is, and whether he edited it. */
+export interface XAnsweredReply {
+  /** The time of his newest answer to the post: from `replyId`, its newest version's status id. */
+  readonly at: Date;
+  /** The status id of that answer: when he edited it, its newest version (the largest id of its edit history). */
+  readonly replyId: string;
+  /** He edited that answer: its edit history holds more than one id. An answer read without the field: false. */
+  readonly edited: boolean;
+}
+
+/**
+ * `xAnsweredIds` with his answer itself (12/16, the console's reply proof, from the same read): for each post he answered,
+ * his answer's own id and whether he edited it (`edit_history_tweet_ids`). The same checks: his own posts only (by
+ * `author_id`), inside the read window, a reply or a quote. An id in the edit history counts only in the shape of a status
+ * id and dated no later than the clock's slack (a future-dated id is not believed).
+ */
+export function xAnsweredReplies(responses: readonly XResponse[], ctx: XReadContext): Map<string, XAnsweredReply> {
+  const out = new Map<string, XAnsweredReply>();
   const startMs = ctx.now.getTime() - X_LOOKBACK_HOURS * 3_600_000;
   const endMs = ctx.now.getTime() + 10 * 60_000;
   for (const r of responses) {
@@ -157,10 +273,17 @@ export function xAnsweredIds(responses: readonly XResponse[], ctx: XReadContext)
       if (!id || !X_ID.test(id) || str(t?.author_id) !== ctx.selfId) continue;
       const at = snowflakeTime(id);
       if (!at || at.getTime() < startMs || at.getTime() > endMs) continue;
+      const history = arr(t.edit_history_tweet_ids).filter((h): h is string => typeof h === 'string' && X_ID.test(h));
+      const edited = arr(t.edit_history_tweet_ids).length > 1;
+      let replyId = id;
+      for (const h of history) { const ht = snowflakeTime(h); if (ht && ht.getTime() <= endMs) replyId = maxId(replyId, h); }
+      // Which answer is his newest is decided by the reply's own newest version (review of #12917, N4): X may return an
+      // older version, and an edited answer is newer than the version that came back.
+      const replyAt = snowflakeTime(replyId) ?? at;
       for (const ref of refsOf(t)) {
         if (ref.type !== 'replied_to' && ref.type !== 'quoted') continue;
         const was = out.get(ref.id);
-        if (!was || was < at) out.set(ref.id, at);
+        if (!was || was.at < replyAt) out.set(ref.id, { at: replyAt, replyId, edited });
       }
     }
   }
@@ -250,7 +373,7 @@ export function parseXReads(responses: readonly XResponse[], ctx: XReadContext, 
         kind,
         externalRef: ref('x-post', id),
         body,
-        party: { ...(name ? { name } : {}), handle, profileUrl: `https://x.com/${handle}` },
+        party: { ...(name ? { name } : {}), handle, profileUrl: `https://x.com/${handle}`, authorId },
         deepLink: xDeepLink(handle, id),
         threadRef: ref('x-conv', conv && X_ID.test(conv) ? conv : id),
         receivedAt: at.toISOString(),

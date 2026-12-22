@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { checkedLink, deepLinkHostsOf, manifestDecisionTypes, manifestHash, PackManifest } from '@bantuo/core';
 import { keyedRef } from '../src/index.ts';
 import {
-  xLookupRequest, xParentsOf, X_LOOKUP_IDS,
+  xLookupRequest, xParentsOf, X_LOOKUP_IDS, xQuotesRequests, X_QUOTES_PER_READ, PLANTED_X_QUOTES,
   cursorInWindow, isAllowedXRequest, X_MENTIONS_PER_READ, xAnswerCost, xNextPage, xOwnConversationIds, parseXReads, PLANTED_OWN_POST, PLANTED_OWN_POST_2, PLANTED_X_IDS, PLANTED_X_NOW, PLANTED_X_RESPONSES, PLANTED_X_SELF,
-  PLANTED_X_OWN_REPLIES, plantedOwnReply, xAnsweredIds, xOwnRepliesRequest, X_OWN_REPLIES_PER_READ,
+  PLANTED_X_OWN_REPLIES, plantedOwnReply, xAnsweredIds, xAnsweredReplies, xOwnRepliesRequest, X_OWN_REPLIES_PER_READ,
   plantedId, snowflakeTime, X_BODY_MAX, X_CONVERSATIONS_PER_QUERY, X_MANIFEST, xDeepLink, xFirstRequests, xSearchRequests, type XRequest,
 } from '../src/x/index.ts';
 
@@ -116,7 +116,7 @@ describe('X own replies (read 5)', () => {
     expect(req.path).toBe('/2/users/1000000001/tweets');
     expect(req.query).toEqual({
       max_results: String(X_OWN_REPLIES_PER_READ), exclude: 'retweets', start_time: '2026-12-11T18:00:00Z',
-      'tweet.fields': 'author_id,conversation_id,created_at,referenced_tweets',
+      'tweet.fields': 'author_id,conversation_id,created_at,referenced_tweets,edit_history_tweet_ids',
     });
     expect(req.maxCostUsd).toBeCloseTo(0.5, 9);
     expect(isAllowedXRequest(req, SELF_ID)).toBe(true);
@@ -177,6 +177,51 @@ describe('X own replies (read 5)', () => {
     expect(m.get(PLANTED_X_IDS.replyToMe)!.getTime()).toBe(snowflakeTime(plantedId(at, 2))!.getTime());
     expect(xAnsweredIds([{ read: 'own-replies', answer: 'junk' }], PLANTED_X_SELF).size).toBe(0);
   });
+  it('12/16, reply proof: his answer\'s own id and whether he edited it, from edit_history_tweet_ids', () => {
+    const at = new Date(PLANTED_X_NOW.getTime() - 3_600_000);
+    const first = plantedId(new Date(at.getTime() - 120_000), 11);
+    const newest = plantedId(at, 12);
+    const plain = plantedOwnReply(PLANTED_X_IDS.replyToMe, at, 10);
+    const answer = { read: 'own-replies' as const, answer: { data: [
+      // An answer read before the field was asked for: not edited, its own id.
+      plain,
+      // Edited: X returns the newest version, its history oldest first.
+      { ...plantedOwnReply(PLANTED_X_IDS.quote, at, 12, 'quoted'), id: newest, edit_history_tweet_ids: [first, newest] },
+      // Never edited: a history of one.
+      { ...plantedOwnReply(PLANTED_X_IDS.mention, at, 13), edit_history_tweet_ids: [plantedId(at, 13)] },
+    ] } };
+    const m = xAnsweredReplies([answer], PLANTED_X_SELF);
+    expect(m.get(PLANTED_X_IDS.replyToMe)).toEqual({ at: snowflakeTime(plain['id'] as string), replyId: plain['id'], edited: false });
+    expect(m.get(PLANTED_X_IDS.quote)).toEqual({ at: snowflakeTime(newest), replyId: newest, edited: true });
+    expect(m.get(PLANTED_X_IDS.mention)).toEqual({ at: snowflakeTime(plantedId(at, 13)), replyId: plantedId(at, 13), edited: false });
+    // An older version returned with the newer one in its history: the reply is the newest id.
+    const older = { read: 'own-replies' as const, answer: { data: [{ ...plantedOwnReply(PLANTED_X_IDS.quote, at, 11), id: first, edit_history_tweet_ids: [first, newest] }] } };
+    expect(xAnsweredReplies([older], PLANTED_X_SELF).get(PLANTED_X_IDS.quote)).toMatchObject({ replyId: newest, edited: true });
+    // A history id that is not a status id, or is dated past the clock's slack, is never the reply's id.
+    const future = plantedId(new Date(PLANTED_X_NOW.getTime() + 3_600_000), 1);
+    const odd = { read: 'own-replies' as const, answer: { data: [{ ...plain, edit_history_tweet_ids: [plain['id'], 'x1', future] }] } };
+    expect(xAnsweredReplies([odd], PLANTED_X_SELF).get(PLANTED_X_IDS.replyToMe)).toMatchObject({ replyId: plain['id'], edited: true });
+    // The same checks as before: someone else's post, or his post outside the window, gives nothing.
+    const notHis = { read: 'own-replies' as const, answer: { data: [{ ...plain, author_id: '2000000002', edit_history_tweet_ids: [first, newest] }] } };
+    expect(xAnsweredReplies([notHis], PLANTED_X_SELF).size).toBe(0);
+    expect(xAnsweredReplies([PLANTED_X_OWN_REPLIES], PLANTED_X_SELF).get(PLANTED_X_IDS.othersRoot)).toEqual({ at: snowflakeTime(PLANTED_X_IDS.myReplyElsewhere), replyId: PLANTED_X_IDS.myReplyElsewhere, edited: false });
+    // Review of #12917, N4: the newest answer is decided by the reply's newest version, not by the version X returned. Two
+    // answers to one post: B (made later) came back as itself; A (made earlier) came back as its ORIGINAL version, but was
+    // edited after B. A's edit is his newest answer.
+    const aFirst = plantedId(new Date(at.getTime() - 600_000), 21);
+    const bOnly = plantedId(new Date(at.getTime() - 300_000), 22);
+    const aEdit = plantedId(at, 23);
+    const two = { read: 'own-replies' as const, answer: { data: [
+      { ...plantedOwnReply(PLANTED_X_IDS.replyToMe, at, 22), id: bOnly, edit_history_tweet_ids: [bOnly] },
+      { ...plantedOwnReply(PLANTED_X_IDS.replyToMe, at, 21), id: aFirst, edit_history_tweet_ids: [aFirst, aEdit] },
+    ] } };
+    expect(xAnsweredReplies([two], PLANTED_X_SELF).get(PLANTED_X_IDS.replyToMe)).toEqual({ at: snowflakeTime(aEdit), replyId: aEdit, edited: true });
+    // In the other order too.
+    const swapped = { read: 'own-replies' as const, answer: { data: [...two.answer.data].reverse() } };
+    expect(xAnsweredReplies([swapped], PLANTED_X_SELF).get(PLANTED_X_IDS.replyToMe)).toMatchObject({ replyId: aEdit });
+    // xAnsweredIds is unchanged: the same posts, the same times.
+    expect([...xAnsweredIds([answer], PLANTED_X_SELF)]).toEqual([...m].map(([k, v]) => [k, v.at]));
+  });
   it('parseXReads makes no item of it; its cursor moves only when it came back whole', () => {
     const all = [...PLANTED_X_RESPONSES, PLANTED_X_OWN_REPLIES];
     const r = parseXReads(all, PLANTED_X_SELF, REF);
@@ -217,6 +262,39 @@ describe('X lookup (read 4)', () => {
   });
 });
 
+describe('X quotes of his posts (read 6)', () => {
+  it('one request per own original, first page only; the allowlist holds it to that', () => {
+    const rs = xQuotesRequests(PLANTED_X_SELF, [PLANTED_OWN_POST, PLANTED_OWN_POST, 'junk', PLANTED_OWN_POST_2]);
+    expect(rs.map((r) => r.path)).toEqual([`/2/tweets/${PLANTED_OWN_POST}/quote_tweets`, `/2/tweets/${PLANTED_OWN_POST_2}/quote_tweets`]);
+    expect(rs.every((r) => r.read === 'quotes' && r.query['max_results'] === String(X_QUOTES_PER_READ))).toBe(true);
+    expect(rs.every((r) => isAllowedXRequest(r, PLANTED_X_SELF.selfId))).toBe(true);
+    // No next page: the read has no cursor, so a second page would be read again every sweep.
+    expect(xNextPage(rs[0]!, { meta: { next_token: 'abc123' } })).toBeNull();
+    const r = rs[0]!;
+    for (const bad of [
+      { ...r, query: { ...r.query, pagination_token: 'abc123' } }, { ...r, query: { ...r.query, since_id: PLANTED_X_IDS.quote } },
+      { ...r, query: { ...r.query, start_time: '2026-12-14T00:00:00Z' } }, { ...r, query: { ...r.query, max_results: '100' } },
+      { ...r, query: { ...r.query, max_results: '5' } }, { ...r, query: { ...r.query, exclude: 'retweets,replies' } },
+      { ...r, query: { ...r.query, query: 'x' } }, { ...r, path: '/2/tweets/abc/quote_tweets' }, { ...r, path: '/2/tweets/1/retweeted_by' },
+      { ...r, read: 'search' as const },
+    ]) expect(isAllowedXRequest(bad, PLANTED_X_SELF.selfId)).toBe(false);
+  });
+  it('an untagged quote of his post is an item; a tagged one read twice is one item', () => {
+    const items = parseXReads([...PLANTED_X_RESPONSES, PLANTED_X_QUOTES], PLANTED_X_SELF, REF).items;
+    const quotes = items.filter((i) => i.kind === 'quote');
+    expect(quotes.map((i) => i.deepLink).sort()).toEqual([xDeepLink('cy_demo', PLANTED_X_IDS.quote), xDeepLink('dee_test', PLANTED_X_IDS.untaggedQuote)].sort());
+    const untagged = quotes.find((i) => i.deepLink.endsWith(PLANTED_X_IDS.untaggedQuote))!;
+    expect(untagged.inReplyTo).toMatchObject({ self: true, text: expect.stringContaining('receipt') });
+    expect(items.length).toBe(parse().items.length + 1);
+  });
+  it('a quote of someone else\'s post from the quotes read is not an item', () => {
+    const other = { read: 'quotes' as const, answer: { ...(PLANTED_X_QUOTES.answer as object), includes: { users: (PLANTED_X_QUOTES.answer as { includes: { users: unknown } }).includes.users, tweets: [{ id: PLANTED_OWN_POST, text: 'not his', author_id: '2000000001' }] } } };
+    const out = parseXReads([other], PLANTED_X_SELF, REF);
+    expect(out.items).toHaveLength(0);
+    expect(out.skips.not_to_me).toBe(2);
+  });
+});
+
 describe('X answers to items', () => {
   it('keeps the replies, the mention and the tagged quote, once each', () => {
     const r = parse();
@@ -230,7 +308,8 @@ describe('X answers to items', () => {
       ['reply', link('dee_test', PLANTED_X_IDS.withMedia)],
     ].sort());
     const reply = byRef.get(link('madeup_ana', PLANTED_X_IDS.replyToMe))!;
-    expect(reply.party).toEqual({ name: 'Ana Example', handle: 'madeup_ana', profileUrl: 'https://x.com/madeup_ana' });
+    // Party keys P1 (12/20): the post's numeric author id rides with the party (its one stable identity).
+    expect(reply.party).toEqual({ name: 'Ana Example', handle: 'madeup_ana', profileUrl: 'https://x.com/madeup_ana', authorId: '2000000001' });
     expect(reply.personWritten).toBe(true);
     expect(reply.fields).toEqual({ media: 'no', 'to-me': 'yes' });
     expect(reply.inReplyTo).toEqual({ text: expect.stringContaining('receipt'), self: true, handle: 'planted_self' });

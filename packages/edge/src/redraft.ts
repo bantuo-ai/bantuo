@@ -1,6 +1,6 @@
 import { cleanChangeLine, DRAFT_FORBIDDEN, isRedraftNote } from '@bantuo/core';
 import { z } from 'zod';
-import { DRAFT_INPUT_FENCE, DRAFTER_PROMPT, type DrafterInput, type DrafterOut } from './draft.ts';
+import { DRAFT_INPUT_FENCE, DRAFTER_IMAGES_BLOCK, DRAFTER_PROMPT, type DrafterInput, type DrafterOut } from './draft.ts';
 import { NOTES_END } from './draft-rules.ts';
 import { jsonAnswer } from './extract.ts';
 import { INVISIBLE, screenPlain, screenText } from './screen.ts';
@@ -46,7 +46,7 @@ THE PERSON'S NOTE:
 ${note}
 ${REDRAFT_NOTE_END}
 `;
-  return `${DRAFTER_PROMPT.slice(0, -DRAFT_INPUT_FENCE.length)}${standing}${block}${DRAFT_INPUT_FENCE}${JSON.stringify(input)}\n`;
+  return `${DRAFTER_PROMPT.slice(0, -DRAFT_INPUT_FENCE.length)}${standing}${block}${input.images?.length ? DRAFTER_IMAGES_BLOCK : ''}${DRAFT_INPUT_FENCE}${JSON.stringify(input)}\n`;
 }
 
 const RedrafterOut = z.strictObject({

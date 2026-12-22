@@ -1,6 +1,6 @@
 import type { MarkedRead, OutcomeRow, PageRead, PageSpec, ParseResult, RefMaker, ThreadMessage, ThreadRead, ThreadRefusalCode, ThreadTarget } from '../../types.ts';
-import { deepLink, ownPreview, profileHref, profileId, threadAnchorHash, threadBinding } from '../pages.ts';
-import { descendants, either, exact, isText, seq, showsNode, structureTree, structureUnusable, type Matcher, type TreeNode } from '../structure.ts';
+import { deepLink, memberIdOf, ownPreview, profileHref, profileId, threadAnchorHash, threadBinding } from '../pages.ts';
+import { cutPrefix, descendants, either, exact, isText, seq, showsNode, structureTree, structureUnusable, type Matcher, type TreeNode } from '../structure.ts';
 import type { Line } from '../text.ts';
 import { footerAt, frameOf, normSpace } from '../text.ts';
 
@@ -224,6 +224,53 @@ interface Group {
   dayAfter?: true;
   /** A deleted message (`M.deleted`): one message, its `closing` is the marker line itself. */
   readonly deleted?: true;
+  /**
+   * The group shows a reaction button (12/15): only then are reaction-shaped lines at a message's edges taken as the
+   * copy artifact the reaction leaves in the page text. Without one, an emoji or a number at an edge is the message's.
+   */
+  reacted?: true;
+  /** Per message of the group, in order: the links its own text blocks show (`typedLinksOf`). */
+  typedLinks?: string[][];
+}
+
+/** A node a message's own typed text may sit in: a plain container, never a card, a preview, a heading or a figure. */
+const PLAIN_CONTAINER = new Set(['generic', 'paragraph', 'text', 'StaticText']);
+/** A link's name that is a web address as the site shows it: a scheme or not, a host with a dot, no white space. */
+const WEB_ADDRESS = /^(?:https?:\/\/)?[^\s/?#@]+\.[^\s/?#@]+(?:[/?#]\S*)?$/i;
+/**
+ * 12/19 (review of #13004, S3): the links one content child of a message group shows in the message's OWN text: link nodes
+ * named with a web address (the site shows them without a scheme), every node between the group and the link a plain container, and nothing under the link but
+ * text (a link card has an image or a heading). A cut name is kept as its prefix plus `…`.
+ */
+export function typedLinksOf(child: TreeNode): string[] {
+  const out: string[] = [];
+  const walk = (n: TreeNode) => {
+    if (n.role === 'link') {
+      // The site names a link typed in a message "Open <address>" (12/19: every one of 102 in the saved conversations).
+      const name = n.name !== undefined ? normSpace(n.name).replace(/^Open\s+/, '') : '';
+      if (WEB_ADDRESS.test(name) && descendants(n).every((d) => PLAIN_CONTAINER.has(d.role))) {
+        // Cut or not is judged on the name as `read_page` gave it (with its "Open " word).
+        const cut = cutPrefix(normSpace(n.name!));
+        out.push(cut !== null ? `${cut.replace(/^Open\s+/, '')}…` : name);
+      }
+      return;
+    }
+    if (!PLAIN_CONTAINER.has(n.role)) return;
+    for (const c of n.children) walk(c);
+  };
+  walk(child);
+  return out;
+}
+
+/** Per message, in order: the links its own text shows (the content children between one actions button and the next). */
+function typedLinksPerMessage(children: readonly TreeNode[], count: number): string[][] {
+  const out: string[][] = Array.from({ length: count }, () => []);
+  let n = 0;
+  for (const k of children) {
+    if (k.role === 'button' && actionsLabel(k) !== undefined) { n++; continue; }
+    if (n < out.length) out[n]!.push(...typedLinksOf(k));
+  }
+  return out;
 }
 
 const isProfile = (n: TreeNode) => n.role === 'link' && M.profileLink.test(n.href ?? '');
@@ -313,8 +360,13 @@ function messageOf(li: TreeNode, day: string | undefined): Group | string {
   }
   const label = closes[0]!.label;
   if (closes.some((c) => c.label !== label)) return 'a message with two different actions buttons';
-  return { speaker: speaker.name!, href: speaker.href!, time, closing: label, count: closes.length, between: [], ...(day !== undefined ? { day } : {}), ...(lead !== undefined ? { lead } : {}) };
+  const typedLinks = typedLinksPerMessage(li.children.slice(li.children.indexOf(speaker) + 1), closes.length);
+  return { speaker: speaker.name!, href: speaker.href!, time, closing: label, count: closes.length, between: [], typedLinks, ...(day !== undefined ? { day } : {}), ...(lead !== undefined ? { lead } : {}), ...(li.children.some(isReactionButton) ? { reacted: true as const } : {}) };
 }
+
+/** A reaction under a message (12/15): a button, not the actions button, named for a reaction or showing an emoji. */
+const isReactionButton = (b: TreeNode) => b.role === 'button' && actionsLabel(b) === undefined
+  && [b, ...descendants(b)].some((d) => d.name !== undefined && (/\breactions?\b/i.test(d.name) || /\p{Extended_Pictographic}/u.test(d.name)));
 
 /** A day header: a known form (`M.day`) or a date-shaped text (`M.dayDate`). Nothing else is ever a day (12/13). */
 const isDay = (t: string) => M.day.test(t) || M.dayDate.test(t);
@@ -588,6 +640,9 @@ function paneParse(read: PageRead, target: ThreadTarget, ref: RefMaker | undefin
         if (last && before?.role === 'listitem' && closes.length > 0 && !k.children.some((c) => isProfile(c))
           && closes.every((c) => actionsLabel(c) === last.closing) && !(firstText !== undefined && M.time.test(firstText))) {
           last.count += closes.length;
+          // Its messages' own links follow the group's (review of #13004, S3).
+          last.typedLinks = [...(last.typedLinks ?? []), ...typedLinksPerMessage(k.children, closes.length)];
+          if (k.children.some(isReactionButton)) last.reacted = true;
           continue;
         }
       }
@@ -629,6 +684,9 @@ function paneParse(read: PageRead, target: ThreadTarget, ref: RefMaker | undefin
       if (before?.role === 'presentation' && t.length <= M.dayMax) {
         skipped++;
         if (last) last.between.push(t);
+        // 12/15: right after a message (no day header since it), it may be a day header in a form not known here. The
+        // previous day's label would then be wrong for the messages after it: they get none (unknown) instead.
+        if (last && !last.dayAfter) day = undefined;
         continue;
       }
       return no('thread_ambiguous', 'an element of the message list that is neither a message nor a day header');
@@ -743,17 +801,20 @@ function paneParse(read: PageRead, target: ThreadTarget, ref: RefMaker | undefin
       messages.push({ speaker: who, time: g.time, text: THREAD_DELETED_TEXT, deleted: true, ...(g.day !== undefined ? { day: g.day } : {}) });
       from = closes[0]! + 1;
     }
+    let nth = 0;
     for (const close of g.deleted ? [] : closes) {
+      const links = g.typedLinks?.[nth++] ?? [];
       // The text's lines, with reaction lines at either end dropped (a copy artifact). When nothing else is left, the
       // reaction-shaped lines ARE the message (an emoji or a number sent on its own).
+      // 12/15: only in a group that shows a reaction button; otherwise such a line is the person's own ("Thanks" then 🙏).
       let first = from, last = close - 1;
-      while (first <= last && isReactionLine(ls[first]!.text)) first++;
-      while (last >= first && isReactionLine(ls[last]!.text)) last--;
+      while (g.reacted && first <= last && isReactionLine(ls[first]!.text)) first++;
+      while (g.reacted && last >= first && isReactionLine(ls[last]!.text)) last--;
       if (first > last) { first = from; last = close - 1; }
       for (let x = first; x <= last; x++) if (headAt(x)) return no('thread_ambiguous', 'a message whose text holds a message head');
       const text = first <= last ? read.pageText.slice(ls[first]!.start, ls[last]!.end) : THREAD_ATTACHMENT_TEXT;
       if (text.length > M.messageMax) return no('thread_ambiguous', 'a message longer than one message can be');
-      messages.push({ speaker: who, time: g.time, text, ...(g.day !== undefined ? { day: g.day } : {}) });
+      messages.push({ speaker: who, time: g.time, text, ...(g.day !== undefined ? { day: g.day } : {}), ...(links.length ? { links } : {}) });
       from = close + 1;
     }
     // Between this group's last closing line and the next group: only what the structure has there (day headers,
@@ -767,7 +828,24 @@ function paneParse(read: PageRead, target: ThreadTarget, ref: RefMaker | undefin
 
   // 7. The pane is the row's conversation as the list showed it.
   const newest = messages[messages.length - 1]!;
-  const thread: ThreadRead = { itemRef: target.itemRef, threadId, participant, participantHref: profileHref(titleId), messages, startMissing: !whole, ...(skipped ? { skippedLines: skipped } : {}) };
+  // Party keys P2 (12/20, a1): the other party's MEMBER id, case kept, from the pane's own title link and the links of
+  // the participant's own message groups only (never a card, a shared post or another speaker). Several different ids
+  // among them: none (never a guess). The title a vanity link: none.
+  const memberIds = new Set<string>();
+  const titleMember = memberIdOf(title.href);
+  if (titleMember !== null) {
+    memberIds.add(titleMember);
+    for (let i = 0; i < groups.length; i++) if (ids[i] === titleId) { const m = memberIdOf(groups[i]!.href); if (m !== null) memberIds.add(m); }
+  }
+  // Review of #13068 (S1): a FIRST bind (no conversation held for the row yet) attaches a member id only when the search's
+  // narrowed list shows exactly one conversation under the sender's name. The first bind itself rests on the row's preview
+  // (a prefix of the newest message); with a second conversation under the same name, a sender who copies the opening words
+  // could have the wrong conversation bound, and its id would become the row's identity. One row under that name means the
+  // search had no other conversation to open. A bound read (the edge holds this conversation's thread id and profile, and
+  // refuses another) needs no such check.
+  const firstBindAlone = target.bound === true || threadPaneOpened(read, target.sender).rowsNamed === 1;
+  const participantMemberId = memberIds.size === 1 && firstBindAlone ? [...memberIds][0]! : undefined;
+  const thread: ThreadRead = { itemRef: target.itemRef, threadId, participant, participantHref: profileHref(titleId), ...(participantMemberId !== undefined ? { participantMemberId } : {}), messages, startMissing: !whole, ...(skipped ? { skippedLines: skipped } : {}) };
   if (history) return { ok: true, thread };
   if (expectSelf) {
     // The outcome read: the same check, turned to the person. The newest message is under the person's own profile...

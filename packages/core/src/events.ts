@@ -125,12 +125,25 @@ import { EDIT_SOURCES, EDITS_PER_CARD_MAX, editClassAgrees } from './edit.ts';
  * says 8 only for a log that holds one. A verifier that reads versions 1 to 7 (0.21.0 and before) refuses a version-8 log
  * whole in one line ("a newer export (event vocabulary 8)"): the verifier that reads it (0.22.0) is published BEFORE any
  * ledger writes one (the plane writes it only while BANTUO_CARD_CLOSE is on).
+ *
+ * VERSION 9 (12/22, per-party keys P4: erase one third party).
+ * A name RESERVED since version 1, `key.shredded`, gets a payload: a party's key was destroyed, so every content sealed
+ * under it is unreadable for good. The key's random id, the word `party`, and the hashes of the act and the assertion the
+ * person approved it with. NOTHING ELSE: no item, no card, no count, no party. And nothing of the erased party's cards is
+ * written beside it (their cards leave the queue on the plane's side and expire at their own due dates), because events
+ * naming those items next to this one would group one party's items for anyone who holds the export. Its actor widens from
+ * `plane` to `person` and `plane`: the person erases (with a passkey, both hashes set); the plane only applies an erase
+ * AGAIN to a log that was put back from a backup (both hashes null, and only after a `log.restored`). Nothing else changed:
+ * a version-8 log is a version-9 log, and `vocabularyVersionOf` says 9 only for a log that holds one. The verifier that
+ * reads version 9 (0.24.0) is published BEFORE any ledger writes one (the plane writes it only while BANTUO_PARTY_ERASE is on).
  */
-export const VOCABULARY_VERSION = 8;
-/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`; a version-5 log has no `killswitch.on` or `killswitch.off`; a version-7 log has no `card.closed`. */
-export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+export const VOCABULARY_VERSION = 9;
+/** The vocabulary versions this code reads. A version-1 log has no `epoch.abandoned`; a version-2 log has no `adapt.started` or `adapt.stopped`; a version-3 log has no `receipt.issued` or `log.restored`; a version-4 log has no `skips.reported`; a version-5 log has no `killswitch.on` or `killswitch.off`; a version-7 log has no `card.closed`; a version-8 log has no `key.shredded`. */
+export const VOCABULARY_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 /** The most restores one log may record (`log.restored`). */
 export const LOG_RESTORES_MAX = 1000;
+/** What a `key.shredded` destroyed the key of (vocabulary version 9). */
+export const KEY_SHRED_SCOPES = ['party'] as const;
 /** The most times a log may switch adaptation. */
 export const ADAPT_SWITCHES_MAX = 10_000;
 
@@ -551,6 +564,18 @@ const payloads = {
    */
   'log.restored': z.strictObject({ n: z.int().min(1).max(LOG_RESTORES_MAX) }),
   /**
+   * Vocabulary version 9 (12/22, per-party keys P4): one party's key was destroyed (`what`: only a party's, for now).
+   * `keyId` is the key's random id: it says nothing of whose key it was, and no item names it (an item's link to its key is
+   * sealed). Both hashes when the person approved it with a passkey; both null when the ledger applied an erase again after a
+   * restore. The key: `key-shredded:<keyId>`, so a key is destroyed once.
+   */
+  'key.shredded': z.strictObject({
+    keyId: p.uuid(),
+    what: z.enum(KEY_SHRED_SCOPES),
+    actHash: p.hex256().nullable(),
+    assertionHash: p.hex256().nullable(),
+  }).refine((e) => (e.actHash === null) === (e.assertionHash === null), { message: 'an act and its assertion come together', path: ['assertionHash'] }),
+  /**
    * T4 P5, piece I (spec section 8, F12; `replay.ts`): one baseline replay, as COUNTS. The
    * edge ruled `items` already-resolved turns of conversations it holds, twice (run A, run B),
    * and says on how many the two runs gave the same would-be action (`agreeAB`), on how many
@@ -722,7 +747,8 @@ export const EVENTS = {
   'person.deleted': reserved('identity', ['person']),
   'party.merged': reserved('identity', ['plane']),
   'party.split': reserved('identity', ['person']),
-  'key.shredded': reserved('identity', ['plane']),
+  // Vocabulary version 9 (12/22, per-party keys P4): reserved since version 1, given a payload. No content.
+  'key.shredded': { group: 'identity', actors: ['person', 'plane'], payload: payloads['key.shredded'], content: 'none' },
   // Replays
   // T4 P5, piece I. No content (the reserved name said `optional`, and nothing was ever written
   // under it): counts only, and `validateEvent` refuses a content part.
@@ -757,7 +783,7 @@ export const IMPLEMENTED_EVENT_TYPES = Object.keys(payloads) as ImplementedEvent
 export type PayloadOf<T extends ImplementedEventType> = z.infer<(typeof payloads)[T]>;
 
 /** The event types each later vocabulary version added. Version 1 is every other name. */
-export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'] };
+export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> = { 2: ['epoch.abandoned'], 3: ['adapt.started', 'adapt.stopped'], 4: ['receipt.issued', 'log.restored'], 5: ['skips.reported'], 6: ['killswitch.on', 'killswitch.off'], 7: ['draft.redraft_requested', 'draft.redrafted', 'draft.edited'], 8: ['card.closed'], 9: ['key.shredded'] };
 
 /**
  * The lowest vocabulary version that holds every one of these event types: what an export
@@ -765,7 +791,7 @@ export const EVENT_TYPES_SINCE: Readonly<Record<number, readonly EventType[]>> =
  * only for a log that holds a `receipt.issued` or a `log.restored` (and no `skips.reported`);
  * 5 only for a log that holds a `skips.reported` (and no `killswitch.*`); 6 only for a log that holds a `killswitch.on` or
  * a `killswitch.off` (and no `draft.*`); 7 only for a log that holds a `draft.redraft_requested`, a `draft.redrafted` or a `draft.edited`
- * (and no `card.closed`); 8 only for a log that holds a `card.closed`.
+ * (and no `card.closed`); 8 only for a log that holds a `card.closed` (and no `key.shredded`); 9 only for a log that holds a `key.shredded`.
  */
 export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY_VERSIONS)[number] {
   const v2 = EVENT_TYPES_SINCE[2] as readonly string[];
@@ -775,10 +801,12 @@ export function vocabularyVersionOf(types: Iterable<string>): (typeof VOCABULARY
   const v6 = EVENT_TYPES_SINCE[6] as readonly string[];
   const v7 = EVENT_TYPES_SINCE[7] as readonly string[];
   const v8 = EVENT_TYPES_SINCE[8] as readonly string[];
+  const v9 = EVENT_TYPES_SINCE[9] as readonly string[];
   let v: (typeof VOCABULARY_VERSIONS)[number] = 1;
   for (const t of types) {
-    if (v8.includes(t)) return 8;
-    if (v7.includes(t)) v = 7;
+    if (v9.includes(t)) return 9;
+    if (v8.includes(t)) v = 8;
+    else if (v7.includes(t) && v < 7) v = 7;
     else if (v6.includes(t) && v < 6) v = 6;
     else if (v5.includes(t) && v < 5) v = 5;
     else if (v4.includes(t) && v < 4) v = 4;

@@ -9,6 +9,8 @@ import { onDoNotEngage } from './checks.ts';
 import type { EdgeConfig } from './config.ts';
 import { loadCorpus, readCorpusPage, type ThreadPaneParser } from './corpus.ts';
 import { draftFromAnswer, drafterPrompt, parseDrafterAnswer, rulingWantsDraft, screenDraftInput, threadDraftInput, type DraftDropped, type DrafterInput } from './draft.ts';
+import { campaignStage, linkKey, linkStartsWith, withCampaign, type CampaignConfig, type CampaignStage } from './campaign.ts';
+import { claimTokens } from './draft.ts';
 import { loadDraftNotes, NOTES_REFUSAL_WORDS, standingBlock, unsourcedRuleHits } from './draft-rules.ts';
 import { extractorPrompt, parseExtract } from './extract.ts';
 import { replyClassOf } from './outcome.ts';
@@ -66,6 +68,19 @@ export interface SimulateRow {
   /** The person's actual next messages (k+1 on, his own run), or none for the open turn. */
   readonly actual: readonly ThreadMessage[];
   readonly diff?: { draftClass: DraftClass; distancePct: number };
+  /** Campaign context (12/19): the stage the drafter was given, when it was given one. Local report only. */
+  readonly stage?: CampaignStage;
+}
+
+/**
+ * Campaign context in a simulate run (founder 12/19): counts only. `stages` counts the cut points run, by the stage code
+ * placed them at (`none`: no context). The rest counts the drafts made, by stage: how many carry an invite link or one of
+ * the person's own links, how many of the person's actual replies did, and in how many both did (`sameInvite`: the same
+ * invite link in both).
+ */
+export interface SimulateCampaign {
+  stages: Record<string, number>;
+  drafts: Record<string, { drafts: number; draftInvite: number; actualInvite: number; bothInvite: number; sameInvite: number; draftOwn: number; actualOwn: number; bothOwn: number; diff: Partial<Record<DraftClass, number>> }>;
 }
 
 export interface SimulateReport {
@@ -85,6 +100,8 @@ export interface SimulateReport {
   diff: Partial<Record<DraftClass, number>>;
   modelCalls: number;
   errors: Record<string, number>;
+  /** Present only when the config has `draft.campaign`. */
+  campaign?: SimulateCampaign;
   out?: string;
   rows: SimulateRow[];
 }
@@ -119,6 +136,21 @@ export interface SimulateDeps {
   readonly pack?: ChannelPack;
   /** Tests: the pane parser (the pack's by default). */
   readonly parse?: ThreadPaneParser;
+  /**
+   * `--campaign-only` (12/19): run only the cut points the campaign context places at a stage AND that the person answered
+   * (so each draft has an actual reply to be compared with). Needs `draft.campaign`.
+   */
+  readonly campaignOnly?: boolean;
+}
+
+/** The invite links and own links a text carries, as compared (`linkKey`). */
+export function campaignLinksIn(text: string, cfg: CampaignConfig): { invite: string[]; own: string[] } {
+  const urls = claimTokens(text).filter((t) => t.kind === 'url' && !t.joined).map((t) => t.text);
+  const own = new Set(cfg.ownLinks.map(linkKey));
+  return {
+    invite: urls.filter((u) => cfg.inviteLinks.some((p) => linkStartsWith(u, p))).map(linkKey),
+    own: urls.map(linkKey).filter((u) => own.has(u)),
+  };
 }
 
 const asStored = (ms: readonly ThreadMessage[]): StoredThreadMessage[] => ms.map((m, ord) => ({ ...m, ord, hash: '', gapBefore: false }));
@@ -157,7 +189,11 @@ export async function simulate(deps: SimulateDeps): Promise<SimulateReport> {
     if (!r.ok) { bump(report.unread, r.code); threads.push(null); continue; }
     threads.push({ messages: r.thread.messages, startMissing: r.thread.startMissing, participant: r.thread.participant, participantHref: r.thread.participantHref });
   }
-  const per = threads.map((t) => (t ? cutPoints(t.messages, turns) : []));
+  const camp = cfg.draft.campaign;
+  if (deps.campaignOnly && !camp) { report.status = 'refused'; report.stops.push('--campaign-only needs draft.campaign in the config'); return report; }
+  if (camp) report.campaign = { stages: {}, drafts: {} };
+  const per = threads.map((t) => (t ? cutPoints(t.messages, turns).filter((k) => !deps.campaignOnly
+    || (t.messages[k + 1]?.speaker === 'self' && campaignStage(t.messages.slice(0, k + 1), t.startMissing, camp) !== null)) : []));
   const all = scheduleCuts(per);
   report.cutPoints = all.length;
   const chosen = all.slice(0, limit);
@@ -220,14 +256,17 @@ export async function simulate(deps: SimulateDeps): Promise<SimulateReport> {
       const v = validateRuling(p.ruling, body, []);
       const ruling = { decisionType: v.decisionType, answer: v.answer, wouldBe: v.wouldBe, reason: v.reason, confidence: v.confidence, edgeChecks: [...v.edgeChecks], ...(p.code ? { invalid: p.code } : {}) };
       bump(report.rulings, v.answer === 'null' ? 'null' : `${v.decisionType}:${v.answer}`);
-      const prep = threadDraftInput(item, ex, { messages: asStored(upTo), startMissing: th.startMissing, summary: null, summaryStale: false }, cfg.draft.recentChars);
-      const row = (more: Partial<SimulateRow>) => report.rows.push({ ...base, shown: prep.input, ruling, ...more });
+      const { prep, block: campaignBlock, stage } = withCampaign(
+        threadDraftInput(item, ex, { messages: asStored(upTo), startMissing: th.startMissing, summary: null, summaryStale: false }, cfg.draft.recentChars),
+        { messages: upTo, startMissing: th.startMissing }, camp);
+      if (report.campaign) bump(report.campaign.stages, stage ?? 'none');
+      const row = (more: Partial<SimulateRow>) => report.rows.push({ ...base, shown: prep.input, ruling, ...(stage !== null ? { stage } : {}), ...more });
       const drop = (why: SimulateDraftDrop, more: Partial<SimulateRow> = {}) => { bump(report.dropped, why); row({ ...more, dropped: why }); };
       if (!rulingWantsDraft('dm', v)) { drop('notReply'); continue; }
       if (notesBroken) { drop('notes'); continue; }
       if (screenDraftInput(prep.input) !== null) { drop('inputScreened'); continue; }
       let out = null;
-      for (let attempt = 1; attempt <= 2 && !out && !stopped; attempt++) out = parseDrafterAnswer(await step('drafter', drafterStep(cfg.models.drafter), drafterPrompt(prep.input, standing)));
+      for (let attempt = 1; attempt <= 2 && !out && !stopped; attempt++) out = parseDrafterAnswer(await step('drafter', drafterStep(cfg.models.drafter), drafterPrompt(prep.input, standing + campaignBlock)));
       if (!out) { drop('failed'); continue; }
       const res = draftFromAnswer(out, prep.corpus);
       const note = res.contextNote ? { note: { stands: res.contextNote.stands, wants: res.contextNote.wants } } : {};
@@ -238,6 +277,20 @@ export async function simulate(deps: SimulateDeps): Promise<SimulateReport> {
       report.drafts++;
       const diff = actual.length ? replyClassOf(res.draft!, actual) : null;
       if (diff) bump(report.diff, diff.draftClass);
+      if (report.campaign && camp) {
+        const c = (report.campaign.drafts[stage ?? 'none'] ??= { drafts: 0, draftInvite: 0, actualInvite: 0, bothInvite: 0, sameInvite: 0, draftOwn: 0, actualOwn: 0, bothOwn: 0, diff: {} });
+        const d = campaignLinksIn(res.draft!, camp);
+        const a = campaignLinksIn(actual.map((m) => m.text).join('\n'), camp);
+        c.drafts++;
+        if (d.invite.length) c.draftInvite++;
+        if (a.invite.length) c.actualInvite++;
+        if (d.invite.length && a.invite.length) c.bothInvite++;
+        if (d.invite.some((u) => a.invite.includes(u))) c.sameInvite++;
+        if (d.own.length) c.draftOwn++;
+        if (a.own.length) c.actualOwn++;
+        if (d.own.length && a.own.length) c.bothOwn++;
+        if (diff) bump(c.diff, diff.draftClass);
+      }
       row({ draft: { text: res.draft!, marks, ...note }, ...(diff ? { diff } : {}) });
     }
   } finally {
@@ -287,7 +340,7 @@ export function simulateHtml(r: SimulateReport, keepUntil: string, at: Date): st
       ? `<div class="actual"><b>What you actually sent</b>${row.actual.map((m) => msgHtml('person', m)).join('')}</div>`
       : '<p class="note">No actual reply: the open turn (the conversation ends here).</p>';
     const diff = row.diff ? `<p><b>Draft vs actual:</b> ${esc(row.diff.draftClass)}-like (distance ${row.diff.distancePct}%)</p>` : '';
-    return `<section><h2>Conversation ${row.conversation}, cut at message ${row.k + 1} of ${row.messages.length}</h2><div class="cols"><div><b>The conversation up to the cut</b>${shown}</div><div>${ruling}${draft}${actual}${diff}</div></div></section>`;
+    return `<section><h2>Conversation ${row.conversation}, cut at message ${row.k + 1} of ${row.messages.length}${row.stage ? ` · campaign: ${esc(row.stage)}` : ''}</h2><div class="cols"><div><b>The conversation up to the cut</b>${shown}</div><div>${ruling}${draft}${actual}${diff}</div></div></section>`;
   }).join('\n');
   const counts = (o: Record<string, number | undefined>) => Object.entries(o).map(([k, n]) => `${esc(k)} ${n}`).join(', ') || 'none';
   return `<!doctype html>
@@ -324,6 +377,11 @@ export function simulateSummary(r: SimulateReport): string {
       `  drafts: ${r.drafts} made; no draft: ${counts(r.dropped)}`,
       `  draft vs actual: ${counts(r.diff)}`,
       `  model calls: ${r.modelCalls}; errors: ${counts(r.errors)}`,
+      ...(r.campaign ? [
+        `  campaign: cut points by stage: ${counts(r.campaign.stages)}`,
+        ...Object.entries(r.campaign.drafts).sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) =>
+          `  campaign ${k}: drafts ${c.drafts}; invite link in draft ${c.draftInvite}, in actual ${c.actualInvite}, both ${c.bothInvite}, same link ${c.sameInvite}; own link in draft ${c.draftOwn}, in actual ${c.actualOwn}, both ${c.bothOwn}; draft vs actual: ${counts(c.diff)}`),
+      ] : []),
       ...(r.out ? [`  report: ${r.out} (private: on this machine only)`] : []),
     ]),
     '  sent to the plane: nothing; store: not opened; LinkedIn: not read',

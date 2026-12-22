@@ -3,18 +3,20 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toWholeSecond } from '@bantuo/core';
-import { linkedin, linkedinPack } from '@bantuo/packs';
+import { keyedRef, linkedin, linkedinPack } from '@bantuo/packs';
 import { baselineSummary } from './baseline.ts';
 import { NOTES_FIX, NOTES_REFUSAL_WORDS } from './draft-rules.ts';
 import { PlaneClient } from './api.ts';
 import { deleteAllCaptures, deleteExpiredCaptures, deleteExpiredCorpora, formatAge, listCaptures, listCorpora, writePrivate, type BackupExcluder } from './captures.ts';
 import { captureOptionsProblem, captureThreads, captureThreadsExit, captureThreadsSummary, namesFromFile, NOT_ATTENDED, replayCorpus, replayExit, replayTable } from './corpus.ts';
 import { existsSync, renameSync } from 'node:fs';
+import { ERASED_ROUTE, erasedIdsFrom, foldedNameRef, forgetItems, ForgetRefused, forgetText, parseItemIds } from './forget.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { Journal, JournalRetired, journalPath, receiptsText } from './journal.ts';
-import { contentHashStatus, Store, type ContentHashStatus } from './store.ts';
+import { contentHashStatus, itemKey, Store, type ContentHashStatus } from './store.ts';
+import { refKey } from './crypto.ts';
 import { clearGuardRefusal, guardRefusalNotice, openWitness, WITNESS_GAP_WARNING } from './witness.ts';
-import { loadConfig } from './config.ts';
+import { loadConfig, type EdgeConfig } from './config.ts';
 import { acquireSweepLock, lockedMessage, unlockSweepLock } from './lock.ts';
 import { outcomeSummary } from './outcome.ts';
 import { SELF_CARDS_MAX } from './selfrows.ts';
@@ -24,7 +26,9 @@ import { KeychainSecrets, SECRET, storeKey, type SecretStore } from './secrets.t
 import { latestSettled, settledBefore, SettledLog } from './settled-log.ts';
 import { EXIT, newSweepId, sweep, THREAD_REASON_WITHHELD, type SweepReport } from './sweep.ts';
 import { xPack } from './x-read.ts';
+import { emailPack, emailSelfTest } from './email-read.ts';
 import { storeKeyScheme, StoreRekeyRefused, storeRekeyText, upgradeStoreKeys } from './rekey.ts';
+import { knownZone, localZone, setUnknownThreadZone, threadZoneStatus } from './thread-zone.ts';
 
 /**
  * bantuo-edge sweep [--capture]   run one sweep (config from BANTUO_EDGE_CONFIG or --config <file>).
@@ -44,7 +48,7 @@ import { storeKeyScheme, StoreRekeyRefused, storeRekeyText, upgradeStoreKeys } f
  *                                 offline: the current thread reader over a corpus. One row per
  *                                 conversation by index (never a name or text); exit 0 when every one
  *                                 read or was refused by design, 1 otherwise
- * bantuo-edge simulate <corpus-dir> [--limit N] [--turns all|last]
+ * bantuo-edge simulate <corpus-dir> [--limit N] [--turns all|last] [--campaign-only]
  *                                 offline: the extractor, ruler and drafter over the corpus's past
  *                                 conversations, cut at each message of the other person that you
  *                                 answered (and the open turn); at most N cut points (default 20, so
@@ -116,8 +120,17 @@ import { storeKeyScheme, StoreRekeyRefused, storeRekeyText, upgradeStoreKeys } f
  *                                 nothing is owed, then turn witnessing on. It also says whether settled logs from before the keyed build
  *                                 are still in the data folder (they hold unkeyed hashes). Reads
  *                                 only: no lock, no keychain, nothing sent, the store not changed
+ * bantuo-edge thread-zone status  12/19: how many held threads were stored in each time zone; a thread read in
+ *                                 another zone than its own has its messages moved to that zone first
+ *                                 (src/thread-zone.ts). Counts and zone names only. Reads only
+ * bantuo-edge thread-zone set-unknown <zone>
+ *                                 the zone (IANA, e.g. America/Los_Angeles) the threads stored before the
+ *                                 zone was kept were read in. Only threads with no zone are set. Takes the
+ *                                 sweep lock (exit 75)
  * bantuo-edge store-key status    GAP-198(e): which key scheme the store is on (1: the store key does every
  *                                 job; 2: a subkey per job). Reads only
+ * bantuo-edge forget [--check] <item-id>...   (after the person is erased on the plane: removes this machine's copy)
+ * bantuo-edge forget [--check] --refused   (every item the plane refused as erased when it was sent)
  * bantuo-edge store-key upgrade [--dry-run] [--backup <file>]
  *                                 the ONE-TIME move of a store made before per-job subkeys to them, keeping
  *                                 every item, party and thread (src/rekey.ts; the README,
@@ -142,7 +155,14 @@ import { storeKeyScheme, StoreRekeyRefused, storeRekeyText, upgradeStoreKeys } f
  * lock was removed or taken while it ran (`SWEEP_LOCK_LOST`): it stopped at once.
  */
 
-export const USAGE = 'usage: bantuo-edge sweep [--capture] [--channel linkedin|x] | x-key set (token on stdin) | settled | captures [--delete] | capture-threads --attended --keep-until YYYY-MM-DD [--max N] [--offset K] [--names <file>] | replay-threads <corpus-dir> | simulate <corpus-dir> [--limit N] [--turns all|last] | unlock [--force] | receipts export [--out <file>] [--no-hello] | hello | witness gap [--journal-lost] | witness earlier-record | witness retire [--no-hello] | content-hash status | store-key status | store-key upgrade [--dry-run] [--backup <file>] | notice [--session-start]   [--config <file>]\n';
+export const USAGE = 'usage: bantuo-edge sweep [--capture] [--channel linkedin|x|email] | x-key set (token on stdin) | settled | captures [--delete] | capture-threads --attended --keep-until YYYY-MM-DD [--max N] [--offset K] [--names <file>] | replay-threads <corpus-dir> | simulate <corpus-dir> [--limit N] [--turns all|last] [--campaign-only] | forget [--check] <item-id>... | unlock [--force] | receipts export [--out <file>] [--no-hello] | hello | witness gap [--journal-lost] | witness earlier-record | witness retire [--no-hello] | content-hash status | store-key status | store-key upgrade [--dry-run] [--backup <file>] | thread-zone status | thread-zone set-unknown <zone> | email self-test | notice [--session-start]   [--config <file>]\n';
+
+/** What `thread-zone status` prints. Counts and zone names only. */
+export function threadZoneStatusText(z: ReadonlyArray<{ zone: string | null; threads: number }> | null, here: string): string {
+  if (z === null || z.length === 0) return `thread zones: no thread held. This machine is on ${here}.\n`;
+  const lines = [`thread zones: this machine is on ${here}.`, ...z.map((r) => `  ${r.threads} thread(s) ${r.zone === null ? 'stored before the zone was kept (zone not known: not moved on a read; bantuo-edge thread-zone set-unknown <zone> sets it)' : `in ${r.zone}${r.zone === here ? '' : ': moved to this zone on their next read'}`}`)];
+  return `${lines.join('\n')}\n`;
+}
 
 /** What `content-hash status` prints. Counts only. */
 export function contentHashStatusText(s: ContentHashStatus | null, settled: { files: number; until: string | null } = { files: 0, until: null }): string {
@@ -236,11 +256,13 @@ export function summary(r: SweepReport): string {
     `  pages read: ${r.pagesRead.filter((p) => !linkedin.isCaptureOnlyPageId(p)).join(', ') || 'none'}${r.threadsOpened.length ? ` (threads opened: ${r.threadsOpened.length}; each is now marked read on LinkedIn, and LinkedIn may have shown the other person a "Seen" receipt under your name)` : ''}`,
     ...(r.pagesLoadedThenDropped.length ? [`  loaded and then dropped when this sweep lost its lock (nothing of it was kept; it may now be marked read on LinkedIn): ${r.pagesLoadedThenDropped.join(', ')}`] : []),
     ...r.mayMarkRead.map((m) => `  may be marked read on LinkedIn by the ${m.page} load: ${m.basis === 'unknown' ? 'its top conversation (not identified)' : `${m.threadId ? `thread ${m.threadId}` : `item ${m.itemRef}`} (${m.basis}${m.unread === undefined ? '' : m.unread ? ', was unread' : ', already read'})`}`),
-    ...(r.x ? [`  X: ${r.x.calls} call(s), ${r.x.items} item(s)${Object.keys(r.x.skips).length ? ` (skipped: ${Object.entries(r.x.skips).map(([k, n]) => `${k} ${n}`).join(', ')})` : ''}; spent $${r.x.costUsd.toFixed(3)} this sweep, $${r.x.spentThisMonthUsd.toFixed(2)} of $${r.x.capUsd} this month${r.x.stop ? `; stopped: ${r.x.stop}${r.x.status !== undefined ? ` ${r.x.status}` : ''}` : ''}${r.x.truncated ? `; ${r.x.truncated} read(s) cut at the page limit` : ''}${r.x.continued ? `; cut reads continued: ${r.x.continued.read}, still to read: ${r.x.continued.left}${r.x.continued.dropped ? `, given up: ${r.x.continued.dropped}` : ''}` : ''}`] : []),
+    ...(r.x ? [`  X: ${r.x.calls} call(s), ${r.x.items} item(s)${Object.keys(r.x.skips).length ? ` (skipped: ${Object.entries(r.x.skips).map(([k, n]) => `${k} ${n}`).join(', ')})` : ''}; spent $${r.x.costUsd.toFixed(3)} this sweep, $${r.x.spentThisMonthUsd.toFixed(2)} of $${r.x.capUsd} this month${r.x.stop ? `; stopped: ${r.x.stop}${r.x.status !== undefined ? ` ${r.x.status}` : ''}` : ''}${r.x.truncated ? `; ${r.x.truncated} read(s) cut at the page limit` : ''}${r.x.quotes ? `; quotes of your posts: ${r.x.quotes.reads} read(s), ${r.x.quotes.items} quote(s) in it not in the mentions or search answers (stored ones again included)` : ''}${r.x.continued ? `; cut reads continued: ${r.x.continued.read}, still to read: ${r.x.continued.left}${r.x.continued.dropped ? `, given up: ${r.x.continued.dropped}` : ''}` : ''}${r.x.images ? `; images: ${r.x.images.items} drafted item(s) shown ${r.x.images.fetched} image(s), ${r.x.images.failed} not fetched${r.x.images.overCap ? `, ${r.x.images.overCap} over the sweep's cap` : ''}` : ''}`] : []),
+    ...(r.email ? [`  email: ${r.email.threadsFound} thread(s) owed a word in the search, ${r.email.threadsRead} read, ${r.email.alreadyRead} already read, ${r.email.items} item(s); sender checked on ${r.email.senderChecked} (RAW refused on ${r.email.rawRefused})${r.email.notCalled ? `; ${r.email.notCalled} planned read(s) not made` : ''}${Object.keys(r.email.skipped).length ? `; skipped: ${Object.entries(r.email.skipped).map(([k, n]) => `${k} ${n}`).join(', ')}` : ''}${r.email.stop ? `; stopped: ${r.email.stop}` : ''}`] : []),
     ...(r.x?.answered ? [`  X answered by you: ${r.x.answered.notPosted + r.x.answered.noDraft} item(s) (${r.x.answered.notPosted} new, not posted; ${r.x.answered.noDraft} ruled, no draft)`
       + `${r.x.answered.closed ? `; ${r.x.answered.closed} card(s) taken out of the queue (closed by Bantuo, not counted as your answer)` : ''}`
       + `${r.x.answered.kept ? `; ${Object.values(r.x.answered.kept).reduce((t, n) => t + n, 0)} card(s) the plane kept open (${Object.entries(r.x.answered.kept).map(([c, n]) => `${c} ${n}`).join(', ')})` : ''}`
       + `${r.x.answered.closeFailed ? `; ${r.x.answered.closeFailed} close(s) not sent (sent again next sweep)` : ''}`
+      + `${r.x.answered.proofs ? `; ${r.x.answered.proofs.sent} link(s) to your reply sent to the plane${r.x.answered.proofs.failed ? `, ${r.x.answered.proofs.failed} not sent (sent again next sweep)` : ''}` : ''}`
       + `${r.x.answered.inQueue ? `; ${r.x.answered.inQueue} card(s) already in the queue to mark done` : ''}; ${r.x.answered.read} answered post(s) read now, ${r.x.answered.known} remembered${r.x.answered.incomplete ? '; your replies were not read whole (read again next sweep)' : ''}`] : []),
     `  items: ${r.items.new} new, ${r.items.changed} changed, ${r.items.unchanged} unchanged, ${r.items.dropped} dropped`,
     ...(r.threadsOpened.length || r.threadsWaiting || r.threadsBackedOff || r.threadPageFailures || Object.keys(r.threadRefused).length || r.threadSummaries || r.threadSummariesSkipped ? [
@@ -248,6 +270,10 @@ export function summary(r: SweepReport): string {
       + `${r.threadSummariesSkipped ? ` (${r.threadSummariesSkipped} waiting for the budget)` : ''}${r.threadSummaryInvalid ? ` (${r.threadSummaryInvalid} not usable)` : ''}${r.threadScreened ? `, held by the screen ${r.threadScreened}` : ''}`,
       ...(Object.keys(r.threadRefused).some((k) => k !== 'thread_mismatch') ? [`  threads not read: ${threadsNotReadCounts(r.threadRefused, r.threadRefusedReasons)}`] : []),
       ...(r.threadPageFailures ? [`  thread pages that failed this sweep: ${r.threadPageFailures}`] : []),
+      ...(r.forgotten ? [`  left out: ${r.forgotten} row(s) of people you had forgotten, or of somebody with the same name (bantuo-edge forget)`] : []),
+      ...(r.partyRefused ? [`  not taken by the ledger for the item's party key (the person is told on the plane): ${Object.entries(r.partyRefused).map(([c, n]) => `${n} ${c}`).join(', ')}`] : []),
+      ...(r.memberIds ? [`  LinkedIn member ids (party keys): ${r.memberIds.sent} sent; ${r.memberIds.waiting} post(s) waiting for one; ${r.memberIds.givenUp} sent without (the wait ran out); ${r.memberIds.none} sent without (no read could give one)${r.memberIds.conflicts ? `; ${r.memberIds.conflicts} conversation(s) whose reads named two ids: none kept` : ''}`] : []),
+      ...(r.threadZoneMoves ? [`  threads read in another time zone than they were stored in: ${r.threadZoneMoves.threads} (${r.threadZoneMoves.moved} held message(s) moved to this zone${r.threadZoneMoves.kept ? `, ${r.threadZoneMoves.kept} with no day or time to move, kept as they were` : ''})`] : []),
       ...(r.threadPossibleWall ? ['  a thread page was not the messaging page (a possible wall): no stop file written, no further thread opened; the next sweep\'s list pages decide'] : []),
       ...(r.threadsBackedOff ? [`  threads backed off (thread_backoff: the read failed twice or more; one attempt per 24 hours, whatever the row does): ${r.threadsBackedOff}`] : []),
     ] : []),
@@ -268,10 +294,12 @@ export function summary(r: SweepReport): string {
     ...(r.skipLine ? [`  skip line: ${r.skipLine.skipped} skipped, ${r.skipLine.sectionsUnread} section(s) unreadable, ${r.skipLine.notRead} expected section(s) not read; reported to the queue (${r.skipLine.status}${r.skipLine.code ? ` ${r.skipLine.code}` : ''})`] : []),
     ...(r.draftsOn ? [
       `  drafts: made ${r.drafts} (posted with their ruling ${r.draftsPosted}), notes ${r.contextNotes}${r.contextNotesCut ? ` (${r.contextNotesCut} cut or dropped for a link, an address or a number no message has)` : ''}${r.contextNotesCopied ? ` (${r.contextNotesCopied} dropped for copying the other person's words)` : ''}, marks ${r.draftMarks} (no source ${r.draftUnsourcedMarks}), rulings held back for a thread ${r.draftsHeldBack}`,
-      `  drafts skipped: held ${r.draftsSkipped.held}, do not engage ${r.draftsSkipped.doNotEngage}, input screened ${r.draftsSkipped.inputScreened}, list ${r.draftsSkipped.list}, budget ${r.draftsSkipped.budget}, no thread ${r.draftsSkipped.noThread}, given up ${r.draftsSkipped.givenUp}, screened ${r.draftsSkipped.screened}, over cap ${r.draftsSkipped.overCap}, over marks ${r.draftsSkipped.overMarks}, failed ${r.draftsSkipped.failed}, notes ${r.draftsSkipped.notes}, rules ${r.draftsSkipped.rules}, copied ${r.draftsSkipped.copied}`,
+      `  drafts skipped: held ${r.draftsSkipped.held}, do not engage ${r.draftsSkipped.doNotEngage}, input screened ${r.draftsSkipped.inputScreened}, list ${r.draftsSkipped.list}, budget ${r.draftsSkipped.budget}, no thread ${r.draftsSkipped.noThread}, given up ${r.draftsSkipped.givenUp}, screened ${r.draftsSkipped.screened}, over cap ${r.draftsSkipped.overCap}, over marks ${r.draftsSkipped.overMarks}, failed ${r.draftsSkipped.failed}, notes ${r.draftsSkipped.notes}, rules ${r.draftsSkipped.rules}, copied ${r.draftsSkipped.copied}${r.draftsSkipped.xBotOrPlug ? `, X bot or plug ${r.draftsSkipped.xBotOrPlug}` : ''}${r.draftsSkipped.xRepliedOnce ? `, X replied once (bot or plug) ${r.draftsSkipped.xRepliedOnce}` : ''}`,
       ...(r.draftsSkipped.rules ? [`  drafts dropped by the drafting rules (the ruling went without a draft; write that reply yourself): ${r.draftsSkipped.rules} (commitment ${r.draftRuleHits.commitment}, date or time ${r.draftRuleHits.date}, banned word ${r.draftRuleHits.banned}${r.draftRuleHits.offer ? `; an offer too in ${r.draftRuleHits.offer}` : ''})`] : []),
       ...(r.draftOfferMarks ? [`  drafts with an offer marked: ${r.draftOfferMarks.drafts} (${Object.entries(r.draftOfferMarks.labels).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${n}`).join(', ')}); posted, each offer marked "No source: check this before sending."`] : []),
       ...(r.draftNotes === 'loaded' ? ['  drafting notes (draft.notesFile): given to every drafter'] : []),
+      ...(r.campaignContext ? [`  campaign context (draft.campaign): ${Object.values(r.campaignContext).reduce((n, x) => n + (x ?? 0), 0)} drafter run(s) given a stage's guidance (${Object.entries(r.campaignContext).map(([k, n]) => `${k} ${n}`).join(', ')}); the stage stays on this machine`] : []),
+      ...(r.campaignScrubbed ? [`  campaign context: ${r.campaignScrubbed} note sentence(s) or change line(s) that mentioned the campaign taken out before posting`] : []),
       ...(r.draftNotes !== undefined && r.draftNotes !== 'loaded' ? [`  WARNING: the drafting notes (draft.notesFile) could not be used (${NOTES_REFUSAL_WORDS[r.draftNotes]}): no draft was made this sweep. ${NOTES_FIX}`] : []),
       ...(r.draftMarksOverBudget || r.draftMarksMerged ? [`  draft marks: ${r.draftMarksOverBudget} sent without their source (the quote budget was used up), ${r.draftMarksMerged} merge(s) of neighbouring marks to keep to 40; no mark was left out`] : []),
       ...(r.draftsStale ? [`  drafts not posted because their thread has a newer message than the one they answer: ${r.draftsStale} (each ruling was posted without one)`] : []),
@@ -425,9 +453,20 @@ async function helloBeforeExport(config: ReturnType<typeof loadConfig>, io: CliI
 }
 
 /** The flags each command takes; anything else is a usage error (so `--capture` exists only on `sweep`). */
-const FLAGS: Record<string, readonly string[]> = { 'capture-threads': ['--attended'], 'replay-threads': [], simulate: [], sweep: ['--capture'], 'x-key set': [], settled: [], captures: ['--delete'], unlock: ['--force'], 'receipts export': ['--no-hello'], hello: [], 'witness gap': ['--journal-lost'], 'witness retire': ['--no-hello'], 'witness earlier-record': [], 'content-hash status': [], 'store-key status': [], 'store-key upgrade': ['--dry-run'], notice: ['--session-start'] };
+const FLAGS: Record<string, readonly string[]> = { forget: ['--check', '--refused'], 'capture-threads': ['--attended'], 'replay-threads': [], simulate: ['--campaign-only'], sweep: ['--capture'], 'x-key set': [], settled: [], captures: ['--delete'], unlock: ['--force'], 'receipts export': ['--no-hello'], hello: [], 'witness gap': ['--journal-lost'], 'witness retire': ['--no-hello'], 'witness earlier-record': [], 'content-hash status': [], 'store-key status': [], 'store-key upgrade': ['--dry-run'], 'thread-zone status': [], 'thread-zone set-unknown': [], 'email self-test': [], notice: ['--session-start'] };
 /** The commands written as two words: the first word, and the second words it takes. */
-const TWO_WORDS: Readonly<Record<string, readonly string[]>> = { 'x-key': ['set'], receipts: ['export'], witness: ['gap', 'retire', 'earlier-record'], 'content-hash': ['status'], 'store-key': ['status', 'upgrade'] };
+const TWO_WORDS: Readonly<Record<string, readonly string[]>> = { 'x-key': ['set'], receipts: ['export'], witness: ['gap', 'retire', 'earlier-record'], 'content-hash': ['status'], 'store-key': ['status', 'upgrade'], 'thread-zone': ['status', 'set-unknown'], email: ['self-test'] };
+
+/** Who was forgotten, by the name a list row shows, for `capture-threads`. Null: no store, so nobody. */
+async function forgottenNames(config: EdgeConfig, secrets: SecretStore): Promise<{ has(name: string): boolean; close(): void } | null> {
+  const file = join(config.dataDir, 'store.sqlite');
+  if (!existsSync(file)) return null;
+  const key = Buffer.from((await secrets.get(SECRET.storeKey)) ?? '', 'base64');
+  if (key.length !== 32) throw new Error('the store key is not in the keychain');
+  const store = new Store(file, key);
+  const ref = keyedRef(refKey(key));
+  return { has: (name) => store.isForgotten(itemKey('linkedin', foldedNameRef(ref, name))), close: () => store.close() };
+}
 
 export async function main(argv: string[], io: CliIo = defaultIo): Promise<number> {
   let [cmd, ...rest] = argv;
@@ -443,17 +482,23 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
   /** `capture-threads`' options (each takes a value) and `replay-threads`' one folder. */
   const values: Partial<Record<'--keep-until' | '--max' | '--offset' | '--names' | '--limit' | '--turns', string>> = {};
   let corpusDir: string | undefined;
-  /** `sweep --channel linkedin|x` (12/14): which pack the sweep runs. Default LinkedIn. */
-  let channel: 'linkedin' | 'x' = 'linkedin';
+  /** `thread-zone set-unknown <zone>`'s zone. */
+  let zoneArg: string | undefined;
+  /** `forget`'s item ids. */
+  const idArgs: string[] = [];
+  /** `sweep --channel linkedin|x|email` (12/14; email 12/20, off until `email.enabled`): which pack the sweep runs. Default LinkedIn. */
+  let channel: 'linkedin' | 'x' | 'email' = 'linkedin';
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
-    if (cmd === 'sweep' && a === '--channel' && i + 1 < rest.length && (rest[i + 1] === 'linkedin' || rest[i + 1] === 'x')) { channel = rest[++i] as 'linkedin' | 'x'; continue; }
+    if (cmd === 'sweep' && a === '--channel' && i + 1 < rest.length && (rest[i + 1] === 'linkedin' || rest[i + 1] === 'x' || rest[i + 1] === 'email')) { channel = rest[++i] as 'linkedin' | 'x' | 'email'; continue; }
     if (a === '--config' && i + 1 < rest.length) { configFile = rest[++i]; continue; }
     if (cmd === 'capture-threads' && (a === '--keep-until' || a === '--max' || a === '--offset' || a === '--names') && i + 1 < rest.length && values[a] === undefined) { values[a] = rest[++i]!; continue; }
     if (cmd === 'simulate' && (a === '--limit' || a === '--turns') && i + 1 < rest.length && values[a] === undefined) { values[a] = rest[++i]!; continue; }
     if ((cmd === 'replay-threads' || cmd === 'simulate') && corpusDir === undefined && !a.startsWith('-')) { corpusDir = a; continue; }
     if (a === '--out' && cmd === 'receipts export' && i + 1 < rest.length) { outFile = rest[++i]; continue; }
     if (a === '--backup' && cmd === 'store-key upgrade' && i + 1 < rest.length) { backupFile = rest[++i]; continue; }
+    if (cmd === 'forget' && !a.startsWith('-')) { idArgs.push(a); continue; }
+    if (cmd === 'thread-zone set-unknown' && zoneArg === undefined && !a.startsWith('-')) { zoneArg = a; continue; }
     if (cmd && FLAGS[cmd]?.includes(a)) { flags.add(a); continue; }
     io.err(USAGE);
     return 64;
@@ -499,7 +544,7 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
       io.err(`simulate: give a corpus folder; --limit is a number from 0 to ${SIMULATE_LIMIT_MAX}; --turns is all or last\n${USAGE}`);
       return 64;
     }
-    const r = await simulate({ config, corpusDir, now, turns, ...(limit !== undefined ? { limit: Number(limit) } : {}) });
+    const r = await simulate({ config, corpusDir, now, turns, ...(limit !== undefined ? { limit: Number(limit) } : {}), ...(flags.has('--campaign-only') ? { campaignOnly: true } : {}) });
     io.out(simulateSummary(r));
     return r.status === 'ok' ? 0 : 1;
   }
@@ -512,7 +557,7 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
     }
     const r = await captureThreads({
       config, pack: linkedinPack, now, keepUntil: values['--keep-until'], max: num(values['--max']), offset: num(values['--offset']), names,
-      attended: flags.has('--attended'), ...(io.backupExclude ? { backupExclude: io.backupExclude } : {}),
+      attended: flags.has('--attended'), forgotten: () => forgottenNames(config, io.secrets ? io.secrets(config.keychainService) : new KeychainSecrets(config.keychainService)), ...(io.backupExclude ? { backupExclude: io.backupExclude } : {}),
     });
     io.out(captureThreadsSummary(r));
     return captureThreadsExit(r);
@@ -520,8 +565,8 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
   if (cmd === 'sweep') {
     const secrets = io.secrets ? io.secrets(config.keychainService) : new KeychainSecrets(config.keychainService);
     // X has no pages to capture: `--capture` is refused with it rather than silently ignored.
-    if (channel === 'x' && flags.has('--capture')) { io.err(`sweep: --capture reads LinkedIn pages; it does not apply to --channel x\n${USAGE}`); return 64; }
-    const r = await sweep({ config, secrets, pack: channel === 'x' ? xPack : linkedinPack, now, capture: flags.has('--capture'), ...(io.backupExclude ? { backupExclude: io.backupExclude } : {}) });
+    if (channel !== 'linkedin' && flags.has('--capture')) { io.err(`sweep: --capture reads LinkedIn pages; it does not apply to --channel ${channel}\n${USAGE}`); return 64; }
+    const r = await sweep({ config, secrets, pack: channel === 'x' ? xPack : channel === 'email' ? emailPack : linkedinPack, now, capture: flags.has('--capture'), ...(io.backupExclude ? { backupExclude: io.backupExclude } : {}) });
     io.out(`${summary(r)}\n`);
     return EXIT[r.status];
   }
@@ -565,6 +610,78 @@ export async function main(argv: string[], io: CliIo = defaultIo): Promise<numbe
       return 0;
     }
     catch (e) { io.err(`the store could not be read (${(e as Error).message}). Nothing was changed.\n`); return 1; }
+  }
+  if (cmd === 'email self-test') {
+    // Review of #13039 (#7): the email reader runs only on a Claude Code version it was seen working on. This starts the reader
+    // once with NO call planned (the model is told to make none, and the relay would refuse any), checks its startup exactly as
+    // a sweep does, and records the version. No Gmail tool is called and no mail is read. One model call.
+    const r = await emailSelfTest({ dataDir: config.dataDir, model: config.models.reader, bin: config.claudeBin, env: config.claudeEnv, passEnv: config.passEnv, allowPlugins: config.allowPlugins, timeoutMs: config.stepTimeoutMs });
+    if (r.ok) { io.out(`email self-test passed on Claude Code ${r.version}: exactly the three Gmail read tools at startup; this version is recorded for the email reader.\n`); return 0; }
+    io.err(`email self-test refused (${r.code}): the email reader will not run on this version until it passes.\n`);
+    return 1;
+  }
+  if (cmd === 'thread-zone status') {
+    // 12/19 (b). Reads only: counts and zone names, the store opened read-only, no key, no lock.
+    try {
+      const z = threadZoneStatus(join(config.dataDir, 'store.sqlite'));
+      io.out(threadZoneStatusText(z, localZone()));
+      return 0;
+    } catch (e) { io.err(`the store could not be read (${(e as Error).message}). Nothing was changed.\n`); return 1; }
+  }
+  if (cmd === 'thread-zone set-unknown') {
+    // 12/19 (b): under the sweep lock, as every command that writes the data folder. No key: the zone is not sealed.
+    if (zoneArg === undefined) { io.err(USAGE); return 64; }
+    if (!knownZone(zoneArg)) { io.err(`not a known time zone: ${JSON.stringify(zoneArg)} (an IANA name, such as America/Los_Angeles). Nothing was changed.\n`); return 64; }
+    const held = acquireSweepLock(config.dataDir, now());
+    if (!held.ok) { io.err(`${lockedMessage(held, now(), 'the store was not changed')}\n`); return EXIT_LOCKED; }
+    try {
+      const n = setUnknownThreadZone(join(config.dataDir, 'store.sqlite'), zoneArg);
+      io.out(`${n} thread(s) with no zone set to ${zoneArg}. A read in another zone now moves their messages to it.\n`);
+      return 0;
+    } catch (e) { io.err(`the store could not be changed (${(e as Error).message}). Nothing was changed.\n`); return 1; }
+    finally { held.release(); }
+  }
+  if (cmd === 'forget') {
+    // Per-party keys P4 (src/forget.ts; the README, "Forgetting a person"). Under the sweep lock. Every id is checked against
+    // the plane's own list of erased items before anything is changed.
+    const held = acquireSweepLock(config.dataDir, now());
+    if (!held.ok) { io.err(`${lockedMessage(held, now(), 'nothing was removed')}\n`); return EXIT_LOCKED; }
+    let store: Store | undefined;
+    try {
+      const refused = flags.has('--refused');
+      if (refused && idArgs.length > 0) throw new ForgetRefused('BAD_ID', '--refused takes no item ids');
+      const given = refused ? [] : parseItemIds(idArgs);
+      if (!existsSync(join(config.dataDir, 'store.sqlite'))) throw new ForgetRefused('NO_STORE', 'there is no store in this data folder');
+      const secrets = io.secrets ? io.secrets(config.keychainService) : new KeychainSecrets(config.keychainService);
+      // Read, never made: a new store key could open nothing here.
+      const have = await secrets.get(SECRET.storeKey);
+      const key = Buffer.from(have ?? '', 'base64');
+      if (key.length !== 32) throw new ForgetRefused('NO_STORE_KEY', 'the store key is not in the keychain');
+      const token = await secrets.get(SECRET.seatToken);
+      if (!token) throw new ForgetRefused('NO_SEAT', 'no seat token in the keychain, so the plane cannot be asked what it erased');
+      const client = new PlaneClient({ baseUrl: config.planeUrl, token, settled: new SettledLog(config.dataDir, newSweepId(now()), now), tries: config.post.tries, backoffMs: config.post.backoffMs, ...(io.fetch ? { fetch: io.fetch } : {}) });
+      store = new Store(join(config.dataDir, 'store.sqlite'), key);
+      const r = await client.get(ERASED_ROUTE);
+      if (!r.ok) throw new ForgetRefused('NO_LIST', `the plane did not say what it erased (${r.error})`);
+      const erased = erasedIdsFrom(r.body);
+      // What the plane itself refused as erased when it was sent: a plane restored from before the person's first item
+      // knows them so, and cannot list them.
+      const ids = refused ? store.erasedSaid() : given;
+      if (ids.length === 0) throw new ForgetRefused('NONE_REFUSED', 'the plane has refused no item of this store as erased');
+      const said = new Set(store.erasedSaid());
+      const unknown = ids.filter((i) => !erased.has(i) && !said.has(i)).length;
+      if (unknown > 0) throw new ForgetRefused('NOT_ERASED', `${unknown} of ${ids.length} id(s) are not among the items the plane erased. Erase the person there first. If the plane was restored from an old backup, run a sweep, then \`bantuo-edge forget --refused\``);
+      const apply = !flags.has('--check');
+      const p = forgetItems(store, config.dataDir, ids, { apply, now: now(), ref: keyedRef(refKey(key)) });
+      if (refused) io.out(`items the plane refused as erased:\n${ids.map((i) => `  ${i}`).join('\n')}\n`);
+      io.out(forgetText(p, apply));
+      if (apply && store.scrubOwed()) io.err('the store file is busy: its old bytes go at the next sweep.\n');
+      return p.failed.length > 0 ? 1 : 0;
+    } catch (e) {
+      if (!(e instanceof ForgetRefused)) throw e;
+      io.err(`refused (${e.code}): ${e.message}. Nothing was removed.\n`);
+      return EXIT.refused;
+    } finally { store?.close(); held.release(); }
   }
   if (cmd === 'store-key status') {
     // GAP-198(e). Reads only: the store opened read-only, no key, no lock.
